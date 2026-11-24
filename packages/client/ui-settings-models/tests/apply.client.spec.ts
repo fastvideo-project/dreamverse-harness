@@ -124,7 +124,7 @@ describe('ui-settings-models apply', () => {
     // The section claims its two extension seats in the same registration.
     expect(before.slots.spec('settings.models.provider-card')).toMatchObject({ kind: 'keyed', scope: 'root' })
     expect(before.slots.spec('settings.models.footer')).toMatchObject({ kind: 'list', scope: 'root' })
-    expect(before.slots.spec('settings.models.header')).toMatchObject({ kind: 'list', scope: 'root' })
+    expect(before.slots.spec('settings.models.header')).toMatchObject({ kind: 'single', scope: 'root' })
     // The nav label is a locale-following thunk; owners resolve at read time.
     expect(resolveSlotLabel(entry.options.label)).toBe('模型')
     const injected = (entry.inject as unknown as () => import('../src/client/ModelsSection.tsx').ModelsSectionInjected)()
@@ -235,17 +235,18 @@ describe('ui-settings-models apply', () => {
     const flush = () => Promise.resolve()
     expect(headers.getSnapshot()).toBe(0)
 
-    const first = b.slots.register({ name: 'settings.models.header', id: 'a', order: 0 } as never, () => null)
+    const first = b.slots.register({ name: 'settings.models.header' } as never, () => null)
     await flush()
     expect(headers.getSnapshot()).toBe(1)
     expect(seen).toHaveBeenCalledTimes(1)
-    const second = b.slots.register({ name: 'settings.models.header', id: 'b', order: 1 } as never, () => null)
+    // A shadowing registrant at another priority still counts; only the lowest priority renders.
+    const second = b.slots.register({ name: 'settings.models.header', priority: 1 } as never, () => null)
     await flush()
     expect(headers.getSnapshot()).toBe(2)
     expect(seen).toHaveBeenCalledTimes(2)
     // A same-count change (one entry swapped for another) does not notify.
     first()
-    const third = b.slots.register({ name: 'settings.models.header', id: 'c', order: 2 } as never, () => null)
+    const third = b.slots.register({ name: 'settings.models.header' } as never, () => null)
     await flush()
     expect(headers.getSnapshot()).toBe(2)
     expect(seen).toHaveBeenCalledTimes(2)
@@ -256,10 +257,20 @@ describe('ui-settings-models apply', () => {
     expect(seen).toHaveBeenCalledTimes(3)
 
     unsubscribe()
-    b.slots.register({ name: 'settings.models.header', id: 'd', order: 0 } as never, () => null)
+    b.slots.register({ name: 'settings.models.header' } as never, () => null)
     await flush()
     expect(headers.getSnapshot()).toBe(1)
     expect(seen).toHaveBeenCalledTimes(3)
+  })
+
+  it('refuses a second header registrant at the same priority, so one extension draws the provider list', async () => {
+    const b = await bench()
+    declare(b.slots)
+    await b.ctx.plugin({ inject: [...inject], apply }).await()
+    b.slots.register({ name: 'settings.models.header', id: 'dv-a' } as never, () => null)
+    expect(() => b.slots.register({ name: 'settings.models.header', id: 'dv-b' } as never, () => null))
+      .toThrow(/already has a registration/)
+    expect(b.slots.entries('settings.models.header')).toHaveLength(1)
   })
 
   it('registers the zh/en nav dictionaries and disposes everything with the fiber', async () => {

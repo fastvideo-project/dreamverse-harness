@@ -250,8 +250,8 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
 
 /**
  * The page when an extension draws the provider list: the title, the intro, the
- * header area with the join it needs, and the footer area. The core rows, add
- * controls, and delete dialog are not rendered.
+ * read-only notice, the header area with the join it needs, and the footer area.
+ * The core rows, add controls, and delete dialog are not rendered.
  */
 function HeaderOwnedSection({ injected, renderSlot }: { injected: ModelsSectionFace; renderSlot: ModelsRenderSlot }): ReactNode {
   const { controller, operations, schema, t } = injected
@@ -261,6 +261,7 @@ function HeaderOwnedSection({ injected, renderSlot }: { injected: ModelsSectionF
     <div className={styles['section']}>
       <h2 className={styles['title']}>{t('title')}</h2>
       <p className={styles['intro']}>{t('intro')}</p>
+      {!state.writable && state.status === 'ready' ? <p className={styles['notice']}>{t('readOnly')}</p> : null}
       {renderSlot('settings.models.header', {
         rows: state.rows,
         namespaces: state.namespaces,

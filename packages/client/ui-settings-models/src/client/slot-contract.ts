@@ -38,10 +38,13 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     /** Optional account login choice before the credential editor. */
     'settings.models.sign-in': { kind: 'single'; scope: 'root'; owner: { complete: () => void; useApiKey: () => void } }
     /**
-     * Ordered extension area after the page intro and before the provider rows.
-     * Without a registrant the area renders nothing.
+     * Single takeover seat for the provider list, after the page intro and the
+     * read-only notice. A registered entry replaces the section's own rows, add
+     * controls, saved notice, and `settings.models.provider-card` dispatch; a
+     * second registrant at the same priority throws, and one at another
+     * priority shadows it. Without a registrant the section draws its own list.
      */
-    'settings.models.header': { kind: 'list'; scope: 'root'; owner: ModelsHeaderOwnerProps }
+    'settings.models.header': { kind: 'single'; scope: 'root'; owner: ModelsHeaderOwnerProps }
     /**
      * Ordered extension area after the provider rows and the add controls.
      * Without a registrant the area renders nothing.

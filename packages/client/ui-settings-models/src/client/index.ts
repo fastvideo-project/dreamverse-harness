@@ -167,7 +167,7 @@ export function apply(ctx: ClientContext): void {
     inject: injected,
     children: {
       'settings.models.provider-card': { kind: 'keyed', scope: 'root' },
-      'settings.models.header': { kind: 'list', scope: 'root' },
+      'settings.models.header': { kind: 'single', scope: 'root' },
       'settings.models.footer': { kind: 'list', scope: 'root' },
     },
   }, ModelsSection))

@@ -340,6 +340,17 @@ describe('ModelsSection header seat', () => {
     expect(renderSlot.mock.calls.some(call => call[0] === 'settings.models.footer')).toBe(true)
   })
 
+  it('keeps the read-only notice when a registered header owns the provider list', async () => {
+    const scripted = scriptedFace()
+    scripted.face.settings.describe.mockImplementation(() => Promise.resolve(remoteOk({
+      writable: false, hasDocument: false, namespaces: wireNamespaces(),
+    })))
+    const { renderSlot } = await mountFace(scripted, 1)
+    expect(screen.getByText(en.readOnly)).toBeTruthy()
+    const header = renderSlot.mock.calls.find(call => call[0] === 'settings.models.header')!
+    expect(header[1]).toMatchObject({ writable: false, status: 'ready' })
+  })
+
   it('loads the join itself when a header owns the page before anything loaded it', async () => {
     const { renderSlot, controller } = await mountFace(scriptedFace(), 1, false)
     await waitFor(() => { expect(controller.store.getSnapshot().status).toBe('ready') })
