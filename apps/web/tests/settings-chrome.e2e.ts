@@ -206,8 +206,8 @@ describe('web e2e: settings modal and General preferences', () => {
     await last.waitFor()
     expect(await list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(false)
 
-    // A short viewport overflows the shipped sections without synthetic registrations.
-    await overflowPage.setViewportSize({ width: 1280, height: 240 })
+    // A short viewport overflows the shipped sections' 32px rows without synthetic registrations.
+    await overflowPage.setViewportSize({ width: 1280, height: 180 })
     expect(await list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
     const titleBefore = await title.boundingBox()
     const contentBefore = await options.innerText()

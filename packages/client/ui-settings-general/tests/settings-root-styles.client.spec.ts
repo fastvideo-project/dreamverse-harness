@@ -23,6 +23,12 @@ describe('Settings panel styles', () => {
     expect(css).not.toMatch(/^\.(overlay|mask) \{/m)
   })
 
+  it('scrolls the section list instead of shrinking its fixed-height rows', () => {
+    expect(block('.navList')).toContain('overflow-y: auto')
+    expect(block('.navCell')).toContain('flex: none')
+    expect(block('.navCell')).toContain('height: 32px')
+  })
+
   it('keeps the frame top clearance as the panel top margin', () => {
     expect(block('.panel')).toContain('padding-block-start: max(8px, var(--dsh-frame-top-clearance, 8px))')
     expect(css).toMatch(/@media \(max-width: 640px\) \{[^@]*\.panel \{[^}]*padding-block-start: var\(--dsh-frame-top-clearance, 0px\)/)
