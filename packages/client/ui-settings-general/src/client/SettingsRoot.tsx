@@ -34,9 +34,11 @@ const TABBABLE = 'a[href], button, input:not([type="hidden"]), select, textarea,
  * Keep Tab and Shift+Tab inside the open panel: `aria-modal` does not change
  * the browser's focus order, and the panel covers the app controls that would
  * otherwise receive focus. Tab wraps at the panel's first and last controls,
- * and Tab from outside the panel enters it. A Tab another handler already
- * consumed, such as a menu's, and focus inside another modal dialog, such as
- * a body-portaled one a section opened, keep their own order.
+ * and Tab from the page body or from an app control the panel covers enters
+ * it. Focus in an element another body child holds, such as a body-portaled
+ * menu, hover card, or modal dialog a section opened, and focus inside another
+ * modal dialog keep their own Tab handling, as does a Tab another handler
+ * already consumed.
  * @param event - the document keydown event.
  * @param panel - the open panel element.
  */
@@ -44,7 +46,12 @@ function containTab(event: KeyboardEvent, panel: HTMLElement) {
   if (event.key !== 'Tab' || event.defaultPrevented) return
   const focused = document.activeElement
   const inside = focused !== null && panel.contains(focused)
-  if (!inside && focused?.closest('[aria-modal="true"]') != null) return
+  if (!inside && focused !== null && focused !== document.body) {
+    // The body child that holds the panel is the app tree the panel covers.
+    let appRoot: HTMLElement = panel
+    while (appRoot.parentElement !== null && appRoot.parentElement !== document.body) appRoot = appRoot.parentElement
+    if (!appRoot.contains(focused) || focused.closest('[aria-modal="true"]') !== null) return
+  }
   const controls = [...panel.querySelectorAll<HTMLElement>(TABBABLE)].filter(element =>
     element.tabIndex >= 0 && !(element as HTMLButtonElement).disabled && element.closest('[hidden], [inert]') === null)
   const first = controls[0]

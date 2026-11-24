@@ -2,8 +2,10 @@
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SettingsRootComponentProps } from '../src/client/shell-contract.ts'
@@ -52,6 +54,7 @@ function mount({
     { id: 'welcome', order: -100 },
     { id: 'credential', order: 0 },
   ],
+  section,
 }: {
   wide?: boolean
   dictionary?: typeof en | typeof zh
@@ -61,6 +64,7 @@ function mount({
   mainView?: boolean
   rows?: Row[]
   steps?: Step[]
+  section?: ReactNode
 } = {}) {
   // Mutable row source standing in for the bound useSections hook; bump()
   // plays a ledger change through the same observable contract.
@@ -71,7 +75,7 @@ function mount({
   const reconnect = vi.fn()
   const renderSlot = vi.fn(
     ((key: string, _owner: unknown, opts?: { only?: string; fallback?: import('react').ReactNode }) => {
-      if (key === 'settings.section') return <div data-testid={`section-${opts?.only ?? 'all'}`} />
+      if (key === 'settings.section') return section ?? <div data-testid={`section-${opts?.only ?? 'all'}`} />
       return SEAT_CONTENT[key] ?? opts?.fallback
     }) as SettingsRootComponentProps['renderSlot'],
   )
@@ -357,6 +361,32 @@ describe('SettingsPanel close paths', () => {
     expect(fireEvent.keyDown(field, { key: 'Tab' })).toBe(true)
     expect(document.activeElement).toBe(field)
     nested.remove()
+  })
+
+  it('leaves Tab and Shift+Tab on a body-portaled menu row to the menu', () => {
+    const onSelect = vi.fn()
+    // A section's switcher, like the Plugins preset switcher, portals its list to document.body outside the panel.
+    function SwitcherSection() {
+      const [open, setOpen] = useState(false)
+      return (
+        <Menu open={open} portal autoFocus onClose={() => { setOpen(false) }}
+          items={[{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }]}
+          onSelect={(id) => { onSelect(id); setOpen(false) }}
+          anchor={<button type="button" onClick={() => { setOpen(true) }}>Switch</button>} />
+      )
+    }
+    mount({ section: <SwitcherSection /> })
+    openPanel()
+    const switcher = screen.getByRole('button', { name: 'Switch' })
+    fireEvent.click(switcher)
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Alpha' }), { key: 'Tab' })
+    expect(onSelect).toHaveBeenCalledWith('a')
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(switcher)
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Alpha' }), { key: 'Tab', shiftKey: true })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(switcher)
+    expect(onSelect).toHaveBeenCalledTimes(1)
   })
 
   it('lands focus on the close button when the dialog opens', () => {
