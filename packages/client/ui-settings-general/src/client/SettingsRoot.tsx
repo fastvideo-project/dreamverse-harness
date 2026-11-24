@@ -35,6 +35,40 @@ const TABBABLE = 'a[href], button, input:not([type="hidden"]), select, textarea,
   + 'details > summary:first-of-type, details:not(:has(> summary)), [tabindex], [contenteditable="true"]'
 
 /**
+ * Whether sequential focus navigation stops on a `TABBABLE` match. `audio`,
+ * `video`, and `details` report tabIndex -1 while still focusable, so only an
+ * explicit tabindex removes a match. Controls under a disabled fieldset, a
+ * hidden, inert, or unrendered ancestor, or inside a closed `details` other
+ * than its summary are skipped by the browser.
+ * @param element - a `TABBABLE` match inside the panel.
+ * @returns true when Tab can land on the element.
+ */
+function reachable(element: HTMLElement): boolean {
+  if ((element.hasAttribute('tabindex') && element.tabIndex < 0) || element.matches(':disabled') || element.closest('[hidden], [inert]') !== null) return false
+  for (let node: Element = element; node.parentElement !== null; node = node.parentElement) {
+    const parent = node.parentElement
+    if (parent instanceof HTMLDetailsElement && !parent.open && node !== parent.querySelector(':scope > summary')) return false
+  }
+  return rendered(element)
+}
+
+/**
+ * Whether the element renders: `checkVisibility` where the engine has it, else
+ * a computed-style walk for engines without it, such as jsdom.
+ * @param element - the element to check.
+ * @returns false under a `display: none` ancestor or with `visibility` other than visible.
+ */
+function rendered(element: HTMLElement): boolean {
+  // oxlint-disable-next-line typescript/no-unnecessary-condition -- jsdom has no checkVisibility.
+  if (element.checkVisibility !== undefined) return element.checkVisibility({ visibilityProperty: true })
+  if (getComputedStyle(element).visibility !== 'visible') return false
+  for (let node: Element | null = element; node !== null; node = node.parentElement) {
+    if (getComputedStyle(node).display === 'none') return false
+  }
+  return true
+}
+
+/**
  * Keep Tab and Shift+Tab inside the open panel: `aria-modal` does not change
  * the browser's focus order, and the panel covers the app controls that would
  * otherwise receive focus. Tab wraps at the panel's first and last controls,
@@ -56,9 +90,7 @@ function containTab(event: KeyboardEvent, panel: HTMLElement) {
     while (appRoot.parentElement !== null && appRoot.parentElement !== document.body) appRoot = appRoot.parentElement
     if (!appRoot.contains(focused) || focused.closest('[aria-modal="true"]') !== null) return
   }
-  // `audio`, `video`, and `details` report tabIndex -1 while still focusable, so only an explicit tabindex removes a match.
-  const controls = [...panel.querySelectorAll<HTMLElement>(TABBABLE)].filter(element =>
-    (!element.hasAttribute('tabindex') || element.tabIndex >= 0) && !(element as HTMLButtonElement).disabled && element.closest('[hidden], [inert]') === null)
+  const controls = [...panel.querySelectorAll<HTMLElement>(TABBABLE)].filter(reachable)
   const first = controls[0]
   const last = controls.at(-1)
   if (first === undefined || last === undefined) return

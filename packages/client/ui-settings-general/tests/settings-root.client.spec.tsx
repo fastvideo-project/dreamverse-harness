@@ -404,6 +404,40 @@ describe('SettingsPanel close paths', () => {
     expect(document.activeElement).toBe(load)
   })
 
+  // jsdom has no checkVisibility, so these cases exercise the computed-style fallback.
+  it.each([
+    ['a disabled fieldset', <fieldset disabled><button type="button">Inside</button></fieldset>],
+    ['a display:none ancestor', <div style={{ display: 'none' }}><button type="button">Inside</button></div>],
+    ['a visibility:hidden ancestor', <div style={{ visibility: 'hidden' }}><button type="button">Inside</button></div>],
+  ])('wraps Tab past a control inside %s, which the browser skips', (_name, skipped) => {
+    mount({ section: <><button type="button">Save</button>{skipped}</> })
+    openPanel()
+    const save = screen.getByRole('button', { name: 'Save' })
+    save.focus()
+    expect(fireEvent.keyDown(save, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(screen.getByRole('dialog').querySelector('button'))
+  })
+
+  it('wraps Tab from a closed details summary past the content it hides', () => {
+    mount({ section: <details><summary>More</summary><button type="button">Inside</button></details> })
+    openPanel()
+    const summary = screen.getByText('More')
+    summary.focus()
+    expect(fireEvent.keyDown(summary, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(screen.getByRole('dialog').querySelector('button'))
+  })
+
+  it('wraps Tab past a control that checkVisibility reports as unrendered', () => {
+    mount({ section: <><button type="button">Save</button><button type="button">Unrendered</button></> })
+    openPanel()
+    const unrendered = screen.getByRole('button', { name: 'Unrendered' })
+    unrendered.checkVisibility = () => false
+    const save = screen.getByRole('button', { name: 'Save' })
+    save.focus()
+    expect(fireEvent.keyDown(save, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(screen.getByRole('dialog').querySelector('button'))
+  })
+
   it('lands focus on the close button when the dialog opens', () => {
     mount()
     openPanel()
