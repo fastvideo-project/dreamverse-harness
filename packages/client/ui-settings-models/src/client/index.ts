@@ -97,14 +97,15 @@ export function apply(ctx: ClientContext): void {
   // Registration-time text (the nav label thunk) and the inject faces share
   // one bound translate; copy freshness rides the locale revision.
   const t = ctx.locale.bind(NS) as ModelsSectionInjected['t']
-  // Whether an extension draws the page's provider list. A registered header
-  // owns those rows and their add controls, so the section's own stop
-  // rendering; the count reaches the page as an observable because a plugin
-  // may register after the page first rendered.
-  let headerCount = ctx.slots.entries('settings.models.header').length
+  // Whether an extension draws the page's provider list. A header that still
+  // renders owns those rows and their add controls, so the section's own stop
+  // rendering; a header the renderer withdrew after a crash no longer counts,
+  // so the core list returns. The count reaches the page as an observable
+  // because a plugin may register, or crash, after the page first rendered.
+  let headerCount = ctx.slots.entriesOfSlot('settings.models.header').length
   const headerListeners = new Set<() => void>()
   ctx.effect(() => ctx.slots.subscribe('settings.models.header', () => {
-    const next = ctx.slots.entries('settings.models.header').length
+    const next = ctx.slots.entriesOfSlot('settings.models.header').length
     if (next === headerCount) return
     headerCount = next
     for (const listener of headerListeners) listener()

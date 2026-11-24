@@ -223,7 +223,7 @@ describe('ui-settings-models apply', () => {
     expect(b.slots.entries('settings.models.footer')).toHaveLength(0)
   })
 
-  it('publishes the header entry count to the page and notifies only on a change', async () => {
+  it('publishes the rendering header count to the page and notifies only on a change', async () => {
     const b = await bench()
     declare(b.slots)
     await b.ctx.plugin({ inject: [...inject], apply }).await()
@@ -239,28 +239,47 @@ describe('ui-settings-models apply', () => {
     await flush()
     expect(headers.getSnapshot()).toBe(1)
     expect(seen).toHaveBeenCalledTimes(1)
-    // A shadowing registrant at another priority still counts; only the lowest priority renders.
+    // A shadowing registrant at another priority waits behind the one that renders, so the count stays.
     const second = b.slots.register({ name: 'settings.models.header', priority: 1 } as never, () => null)
     await flush()
-    expect(headers.getSnapshot()).toBe(2)
-    expect(seen).toHaveBeenCalledTimes(2)
+    expect(headers.getSnapshot()).toBe(1)
+    expect(seen).toHaveBeenCalledTimes(1)
     // A same-count change (one entry swapped for another) does not notify.
     first()
     const third = b.slots.register({ name: 'settings.models.header' } as never, () => null)
     await flush()
-    expect(headers.getSnapshot()).toBe(2)
-    expect(seen).toHaveBeenCalledTimes(2)
+    expect(headers.getSnapshot()).toBe(1)
+    expect(seen).toHaveBeenCalledTimes(1)
     second()
     third()
     await flush()
     expect(headers.getSnapshot()).toBe(0)
-    expect(seen).toHaveBeenCalledTimes(3)
+    expect(seen).toHaveBeenCalledTimes(2)
 
     unsubscribe()
     b.slots.register({ name: 'settings.models.header' } as never, () => null)
     await flush()
     expect(headers.getSnapshot()).toBe(1)
-    expect(seen).toHaveBeenCalledTimes(3)
+    expect(seen).toHaveBeenCalledTimes(2)
+  })
+
+  it('hands the provider list back when the renderer withdraws a crashed header', async () => {
+    const b = await bench()
+    declare(b.slots)
+    await b.ctx.plugin({ inject: [...inject], apply }).await()
+    const injected = (b.slots.entries('settings.section')[0]!.inject as unknown as () => import('../src/client/ModelsSection.tsx').ModelsSectionInjected)()
+    const headers = injected.hooks.headerEntries
+    const seen = vi.fn()
+    headers.subscribe(seen)
+    b.slots.register({ name: 'settings.models.header' } as never, () => null)
+    await Promise.resolve()
+    expect(headers.getSnapshot()).toBe(1)
+    // The renderer's error boundary reports a crashed single-slot entry with abdication, through the ledger it reads.
+    const entry = b.slots.entries('settings.models.header')[0]!
+    b.slots['_core'].reportEntryError('settings.models.header', entry, new Error('header render crashed'), { abdicate: true })
+    await Promise.resolve()
+    expect(headers.getSnapshot()).toBe(0)
+    expect(seen).toHaveBeenCalledTimes(2)
   })
 
   it('refuses a second header registrant at the same priority, so one extension draws the provider list', async () => {

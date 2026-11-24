@@ -45,8 +45,9 @@ export interface ModelsSectionInjected {
     /** Page snapshot bound by the UI renderer as useSnapshot. */
     snapshot: ModelsSettingsStore['store']
     /**
-     * The registered `settings.models.header` entries, bound as useHeaderEntries; a nonzero count hands the
-     * provider list to them. Absent when the page renders without a slot ledger, which reads as no header.
+     * The `settings.models.header` entries that still render, bound as useHeaderEntries; a nonzero count hands the
+     * provider list to them, and a header withdrawn after a crash hands it back. Absent when the page renders
+     * without a slot ledger, which reads as no header.
      */
     headerEntries: HostObservable<number>
   }

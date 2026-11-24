@@ -53,7 +53,7 @@ Host 配置 `credentialOnboarding` 默认为 `true`。Electron preload 标记会
 
 ### 扩展 slot
 
-本分区为仓库外分发的插件声明三个席位，类型定义在 [`src/client/slot-contract.ts`](src/client/slot-contract.ts) 并从 `./client` 导出。`settings.models.provider-card`（keyed）渲染在每张展示目录行的卡片内部——已保存行的卡片、其首次运行 setup 形态、以及「添加提供商」草稿卡——以 `entryKey = settingsNs` 分发，owner props 携带该行的 `ConfigurableProviderView`、其 configured 状态与已确认的 api-key 凭据状态，因此以某适配器家族的 namespace 注册一次即可收到该家族的全部卡片，含手工声明的路由；手工声明的草稿卡尚无目录行，保存之前不分发。`settings.models.header`（single）渲染在页面简介、只读提示以及加载失败提示与其「重试」按钮之后，注册后即接管提供商列表：本分区自己的行、新增控件、保存提示与 provider-card 分发停止渲染，同一优先级的第二个注册方会抛错，owner props 携带该合并结果，以及删除用户新增 profile（连同本页为其管理的凭据）的 `remove` 写入。`settings.models.footer`（list）渲染在行列表与新增控件之后。注册方通过 `ctx.slots.inject` 激活，并以 type-only import 引入本包 `/client` 入口；没有注册方时三个席位均不渲染任何内容。自行绘制行的头部注册方可从 `./client` 复用 `CustomProviderCard`、`ProviderEditor`、`protocolChoices` 与 `providerUsable`；仅当本分区自己绘制行时才显示「LLM 提供商」小标题。
+本分区为仓库外分发的插件声明三个席位，类型定义在 [`src/client/slot-contract.ts`](src/client/slot-contract.ts) 并从 `./client` 导出。`settings.models.provider-card`（keyed）渲染在每张展示目录行的卡片内部——已保存行的卡片、其首次运行 setup 形态、以及「添加提供商」草稿卡——以 `entryKey = settingsNs` 分发，owner props 携带该行的 `ConfigurableProviderView`、其 configured 状态与已确认的 api-key 凭据状态，因此以某适配器家族的 namespace 注册一次即可收到该家族的全部卡片，含手工声明的路由；手工声明的草稿卡尚无目录行，保存之前不分发。`settings.models.header`（single）渲染在页面简介、只读提示以及加载失败提示与其「重试」按钮之后，有注册方正在渲染时即接管提供商列表：本分区自己的行、新增控件、保存提示与 provider-card 分发停止渲染，直到渲染器撤下崩溃的注册方，同一优先级的第二个注册方会抛错，owner props 携带该合并结果，以及删除用户新增 profile（连同本页为其管理的凭据）的 `remove` 写入。`settings.models.footer`（list）渲染在行列表与新增控件之后。注册方通过 `ctx.slots.inject` 激活，并以 type-only import 引入本包 `/client` 入口；没有注册方时三个席位均不渲染任何内容。自行绘制行的头部注册方可从 `./client` 复用 `CustomProviderCard`、`ProviderEditor`、`protocolChoices` 与 `providerUsable`；仅当本分区自己绘制行时才显示「LLM 提供商」小标题。
 
 -----
 
