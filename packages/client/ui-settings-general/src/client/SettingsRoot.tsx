@@ -27,8 +27,12 @@ const RECOVERY_CONFIRMATION_MS = 2_000
 /** Minimum visible time for the connecting pill; shorter attempts read as flicker. */
 const CONNECTING_MIN_VISIBLE_MS = 800
 
-/** Elements that take sequential keyboard focus when enabled and not removed with tabindex="-1". */
-const TABBABLE = 'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex], [contenteditable="true"]'
+/**
+ * Elements that take sequential keyboard focus when enabled and not removed with tabindex="-1".
+ * A `<details>` without a `<summary>` child takes focus through its built-in summary.
+ */
+const TABBABLE = 'a[href], button, input:not([type="hidden"]), select, textarea, iframe, audio[controls], video[controls], '
+  + 'details > summary:first-of-type, details:not(:has(> summary)), [tabindex], [contenteditable="true"]'
 
 /**
  * Keep Tab and Shift+Tab inside the open panel: `aria-modal` does not change
@@ -52,8 +56,9 @@ function containTab(event: KeyboardEvent, panel: HTMLElement) {
     while (appRoot.parentElement !== null && appRoot.parentElement !== document.body) appRoot = appRoot.parentElement
     if (!appRoot.contains(focused) || focused.closest('[aria-modal="true"]') !== null) return
   }
+  // `audio`, `video`, and `details` report tabIndex -1 while still focusable, so only an explicit tabindex removes a match.
   const controls = [...panel.querySelectorAll<HTMLElement>(TABBABLE)].filter(element =>
-    element.tabIndex >= 0 && !(element as HTMLButtonElement).disabled && element.closest('[hidden], [inert]') === null)
+    (!element.hasAttribute('tabindex') || element.tabIndex >= 0) && !(element as HTMLButtonElement).disabled && element.closest('[hidden], [inert]') === null)
   const first = controls[0]
   const last = controls.at(-1)
   if (first === undefined || last === undefined) return

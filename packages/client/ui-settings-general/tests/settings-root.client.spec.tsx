@@ -389,6 +389,21 @@ describe('SettingsPanel close paths', () => {
     expect(onSelect).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['a disclosure summary', <details><summary>Custom</summary><p>help</p></details>],
+    ['a details element without a summary', <details><p>help</p></details>],
+    ['an iframe', <iframe title="frame" />],
+    ['an audio element with controls', <audio controls />],
+    ['a video element with controls', <video controls />],
+  ])('leaves Tab toward %s as the panel\'s last control to the browser', (_name, last) => {
+    mount({ section: <><button type="button">Load</button>{last}<button type="button" tabIndex={-1}>Skipped</button></> })
+    openPanel()
+    const load = screen.getByRole('button', { name: 'Load' })
+    load.focus()
+    expect(fireEvent.keyDown(load, { key: 'Tab' })).toBe(true)
+    expect(document.activeElement).toBe(load)
+  })
+
   it('lands focus on the close button when the dialog opens', () => {
     mount()
     openPanel()
