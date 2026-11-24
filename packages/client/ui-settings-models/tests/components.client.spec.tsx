@@ -351,6 +351,20 @@ describe('ModelsSection header seat', () => {
     expect(header[1]).toMatchObject({ writable: false, status: 'ready' })
   })
 
+  it('keeps the load-failure notice and its Retry when a registered header owns the provider list', async () => {
+    const scripted = scriptedFace()
+    const listProviders = scripted.face.llm.listProviders
+    const working = listProviders.getMockImplementation()!
+    listProviders.mockImplementation(() => Promise.resolve(remoteFail('directory down', 'gateway/internal')) as never)
+    const { renderSlot } = await mountFace(scripted, 1)
+    expect(screen.getByText(/directory down/)).toBeTruthy()
+    listProviders.mockImplementation(working)
+    fireEvent.click(screen.getByRole('button', { name: en.retry }))
+    await waitFor(() => { expect(screen.queryByText(/directory down/)).toBeNull() })
+    const header = renderSlot.mock.calls.filter(call => call[0] === 'settings.models.header').at(-1)!
+    expect(header[1]).toMatchObject({ status: 'ready' })
+  })
+
   it('loads the join itself when a header owns the page before anything loaded it', async () => {
     const { renderSlot, controller } = await mountFace(scriptedFace(), 1, false)
     await waitFor(() => { expect(controller.store.getSnapshot().status).toBe('ready') })

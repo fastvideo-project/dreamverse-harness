@@ -249,9 +249,27 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
 }
 
 /**
+ * The load-failure notice and its Retry button. The store reloads on its own
+ * only from idle, so Retry is the page's only way out of a failed load.
+ */
+function LoadFailure({ controller, error, t }: Pick<ModelsSectionFace, 'controller' | 't'> & { error: string | null }): ReactNode {
+  /* v8 ignore next -- an error status always carries text; the fallback satisfies the nullable type */
+  const errorText = error ?? ''
+  return (
+    <>
+      <p className={styles['error']}>{`${t('loadFailed')}: ${errorText}`}</p>
+      <button type="button" className={styles['secondaryButton']} onClick={() => { void controller.load() }}>
+        {t('retry')}
+      </button>
+    </>
+  )
+}
+
+/**
  * The page when an extension draws the provider list: the title, the intro, the
- * read-only notice, the header area with the join it needs, and the footer area.
- * The core rows, add controls, and delete dialog are not rendered.
+ * read-only notice or the load-failure notice with its Retry button, the header
+ * area with the join it needs, and the footer area. The core rows, add
+ * controls, and delete dialog are not rendered.
  */
 function HeaderOwnedSection({ injected, renderSlot }: { injected: ModelsSectionFace; renderSlot: ModelsRenderSlot }): ReactNode {
   const { controller, operations, schema, t } = injected
@@ -262,6 +280,7 @@ function HeaderOwnedSection({ injected, renderSlot }: { injected: ModelsSectionF
       <h2 className={styles['title']}>{t('title')}</h2>
       <p className={styles['intro']}>{t('intro')}</p>
       {!state.writable && state.status === 'ready' ? <p className={styles['notice']}>{t('readOnly')}</p> : null}
+      {state.status === 'error' ? <LoadFailure controller={controller} error={state.error} t={t} /> : null}
       {renderSlot('settings.models.header', {
         rows: state.rows,
         namespaces: state.namespaces,
@@ -359,14 +378,9 @@ function CoreProviderList({ injected, renderSlot }: { injected: ModelsSectionFac
 
   if (state.status === 'idle') void controller.load()
   if (state.status === 'error') {
-    /* v8 ignore next -- an error status always carries text; the fallback satisfies the nullable type */
-    const errorText = state.error ?? ''
     return (
       <div className={styles['section']}>
-        <p className={styles['error']}>{`${t('loadFailed')}: ${errorText}`}</p>
-        <button type="button" className={styles['secondaryButton']} onClick={() => { void controller.load() }}>
-          {t('retry')}
-        </button>
+        <LoadFailure controller={controller} error={state.error} t={t} />
       </div>
     )
   }

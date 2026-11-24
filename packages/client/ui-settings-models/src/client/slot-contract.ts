@@ -73,7 +73,9 @@ export interface ModelsFooterOwnerProps {
  * Owner share of the header area: the page's provider join and the writes it
  * offers. A registered header takes over the provider list, because it draws
  * every provider row itself and the section's own rows and add controls stop
- * rendering.
+ * rendering. The section still renders the read-only notice and, after a
+ * failed join load, the load-failure notice with its Retry button above the
+ * header.
  */
 export interface ModelsHeaderOwnerProps {
   /** Every configurable or registered provider, with its credential state. */
