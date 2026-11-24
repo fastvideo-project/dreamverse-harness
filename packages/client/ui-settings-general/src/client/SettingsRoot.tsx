@@ -27,6 +27,38 @@ const RECOVERY_CONFIRMATION_MS = 2_000
 /** Minimum visible time for the connecting pill; shorter attempts read as flicker. */
 const CONNECTING_MIN_VISIBLE_MS = 800
 
+/** Elements that take sequential keyboard focus when enabled and not removed with tabindex="-1". */
+const TABBABLE = 'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex], [contenteditable="true"]'
+
+/**
+ * Keep Tab and Shift+Tab inside the open panel: `aria-modal` does not change
+ * the browser's focus order, and the panel covers the app controls that would
+ * otherwise receive focus. Tab wraps at the panel's first and last controls,
+ * and Tab from outside the panel enters it. A Tab another handler already
+ * consumed, such as a menu's, and focus inside another modal dialog, such as
+ * a body-portaled one a section opened, keep their own order.
+ * @param event - the document keydown event.
+ * @param panel - the open panel element.
+ */
+function containTab(event: KeyboardEvent, panel: HTMLElement) {
+  if (event.key !== 'Tab' || event.defaultPrevented) return
+  const focused = document.activeElement
+  const inside = focused !== null && panel.contains(focused)
+  if (!inside && focused?.closest('[aria-modal="true"]') != null) return
+  const controls = [...panel.querySelectorAll<HTMLElement>(TABBABLE)].filter(element =>
+    element.tabIndex >= 0 && !(element as HTMLButtonElement).disabled && element.closest('[hidden], [inert]') === null)
+  const first = controls[0]
+  const last = controls.at(-1)
+  if (first === undefined || last === undefined) return
+  const target = !inside ? (event.shiftKey ? last : first)
+    : event.shiftKey && focused === first ? last
+      : !event.shiftKey && focused === last ? first
+        : undefined
+  if (target === undefined) return
+  event.preventDefault()
+  target.focus()
+}
+
 /** Nav glyph by section id; unknown ids fall back to the settings gear. */
 function navIcon(id: string) {
   if (id === 'account') return <IconUserOutlineMedium className={css.navIcon} size={16} />
@@ -50,7 +82,7 @@ type PanelProps = {
  * section nav on the left and the header plus active section on the right.
  * There is no mask, so the only close paths are the header close control and
  * document-level Escape (mounted only while open, so the listener lifetime is
- * the panel's). The panel pads its top by the frame's published
+ * the panel's). The same listener keeps Tab focus inside the panel. The panel pads its top by the frame's published
  * `--dsh-frame-top-clearance` so the nav and close control stay out of the
  * macOS window drag strip.
  * @param props - section rows, the slot renderer, the active section id, and the select and close callbacks.
@@ -62,9 +94,11 @@ function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose }: PanelP
   const active = rows.find(r => r.id === activeId)?.id ?? rows[0]?.id
   const titleId = useId()
 
+  const panel = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
+      if (panel.current !== null) containTab(e, panel.current)
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown) }
@@ -75,7 +109,7 @@ function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose }: PanelP
   useEffect(() => { closeButton.current?.focus() }, [])
 
   return (
-    <div className={css.panel} role="dialog" aria-modal="true" aria-labelledby={titleId}>
+    <div ref={panel} className={css.panel} role="dialog" aria-modal="true" aria-labelledby={titleId}>
       <nav className={css.nav}>
         <div className={css.navTitle} id={titleId}>{renderSlot('settings.header', {})}</div>
         <div className={css.navList}>

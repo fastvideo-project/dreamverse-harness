@@ -316,6 +316,49 @@ describe('SettingsPanel close paths', () => {
     expect(screen.getByRole('dialog')).toBeTruthy()
   })
 
+  it('keeps Tab and Shift+Tab focus inside the open panel', () => {
+    mount()
+    const trigger = openPanel()
+    const dialog = screen.getByRole('dialog')
+    const controls = [...dialog.querySelectorAll<HTMLElement>('button')]
+    const first = controls[0]!
+    const last = controls.at(-1)!
+    // jsdom has no sequential focus navigation, so each press observes only the panel's own focus move.
+    const press = (shiftKey = false) => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Tab', shiftKey })
+    last.focus()
+    expect(press()).toBe(false)
+    expect(document.activeElement).toBe(first)
+    expect(press(true)).toBe(false)
+    expect(document.activeElement).toBe(last)
+    // A control the panel covers, such as the Settings trigger, hands Tab back to the panel.
+    trigger.focus()
+    expect(press()).toBe(false)
+    expect(document.activeElement).toBe(first)
+    first.blur()
+    expect(document.activeElement).toBe(document.body)
+    expect(press(true)).toBe(false)
+    expect(document.activeElement).toBe(last)
+  })
+
+  it('leaves Tab inside another modal dialog and between middle controls to the browser', () => {
+    mount()
+    openPanel()
+    const controls = [...screen.getByRole('dialog').querySelectorAll<HTMLElement>('button')]
+    controls[1]!.focus()
+    expect(fireEvent.keyDown(controls[1]!, { key: 'Tab' })).toBe(true)
+    expect(document.activeElement).toBe(controls[1])
+    const nested = document.createElement('div')
+    nested.setAttribute('role', 'dialog')
+    nested.setAttribute('aria-modal', 'true')
+    const field = document.createElement('input')
+    nested.append(field)
+    document.body.append(nested)
+    field.focus()
+    expect(fireEvent.keyDown(field, { key: 'Tab' })).toBe(true)
+    expect(document.activeElement).toBe(field)
+    nested.remove()
+  })
+
   it('lands focus on the close button when the dialog opens', () => {
     mount()
     openPanel()
