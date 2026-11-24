@@ -14,7 +14,7 @@ import { apply, inject, refreshIfLoaded } from '@deepseek-ai/dsh-client-ui-setti
 import {
   WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_SETTINGS_NAMESPACE, WELCOME_NOTICE_VERSION,
 } from '../src/onboarding-copy.ts'
-import { ModelsSection } from '../src/client/ModelsSection.tsx'
+import { ModelsSection, type ModelsSectionInjected } from '../src/client/ModelsSection.tsx'
 import { DeepSeekOnboardingDialog } from '../src/client/DeepSeekOnboardingDialog.tsx'
 import { WelcomeNotice } from '../src/client/WelcomeNotice.tsx'
 import type { IndexInjection } from '@deepseek-ai/dsh-host-webserver'
@@ -65,6 +65,12 @@ function declare(slots: SlotRegistry): () => void {
     } as never,
     () => null,
   )
+}
+
+/** Calls the registered Models section's inject thunk and reads its result as the face the section declares. */
+function modelsSectionInjected(slots: SlotRegistry): ModelsSectionInjected {
+  const injected: object = slots.entries('settings.section')[0]!.inject!()
+  return injected as ModelsSectionInjected
 }
 
 describe('ui-settings-models apply', () => {
@@ -227,7 +233,7 @@ describe('ui-settings-models apply', () => {
     const b = await bench()
     declare(b.slots)
     await b.ctx.plugin({ inject: [...inject], apply }).await()
-    const injected = (b.slots.entries('settings.section')[0]!.inject as unknown as () => import('../src/client/ModelsSection.tsx').ModelsSectionInjected)()
+    const injected = modelsSectionInjected(b.slots)
     const headers = injected.hooks.headerEntries
     const seen = vi.fn()
     const unsubscribe = headers.subscribe(seen)
@@ -267,7 +273,7 @@ describe('ui-settings-models apply', () => {
     const b = await bench()
     declare(b.slots)
     await b.ctx.plugin({ inject: [...inject], apply }).await()
-    const injected = (b.slots.entries('settings.section')[0]!.inject as unknown as () => import('../src/client/ModelsSection.tsx').ModelsSectionInjected)()
+    const injected = modelsSectionInjected(b.slots)
     const headers = injected.hooks.headerEntries
     const seen = vi.fn()
     headers.subscribe(seen)
