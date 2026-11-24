@@ -96,7 +96,8 @@ type PanelProps = {
  * document-level Escape (mounted only while open, so the listener lifetime is
  * the panel's). The same listener keeps Tab focus inside the panel. The panel pads its top by the frame's published
  * `--dsh-frame-top-clearance` so the nav and close control stay out of the
- * macOS window drag strip.
+ * macOS window drag strip, and by `--dsh-windows-titlebar-height` below the
+ * Windows Desktop caption strip.
  * @param props - section rows, the slot renderer, the active section id, and the select and close callbacks.
  * @returns the dialog panel.
  */

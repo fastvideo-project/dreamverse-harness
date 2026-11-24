@@ -240,6 +240,12 @@
   -webkit-app-region: no-drag;
 }
 
+/* Windows Electron: the Desktop caption strip (caption buttons, caption menu
+   and frame drag band) stays uncovered, so the panel content starts below it. */
+:global([data-windows-titlebar]) .panel {
+  padding-top: var(--dsh-windows-titlebar-height);
+}
+
 @media (max-width: 640px) {
   .panel { padding: 0; padding-block-start: var(--dsh-frame-top-clearance, 0px); gap: 0; }
   .nav { width: 124px; padding-inline: 6px; }

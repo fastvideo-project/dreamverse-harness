@@ -22,7 +22,7 @@ Use this package to give the dsh web client a Settings panel, connection-recover
 
 -----
 
-The Settings panel fills the viewport with a 232px navigation column beside the content column, and keeps the frame's top clearance as its top margin. It has no outside mask, so it closes only through its close control or Escape. While it is open, Tab and Shift+Tab stay inside it, and closing it returns focus to the Settings trigger. Longer sections scroll inside the content column; the Account entry uses the account icon.
+The Settings panel fills the viewport with a 232px navigation column beside the content column, and keeps the frame's top clearance as its top margin. In Windows Electron, its content starts below the Desktop caption strip, so the caption buttons, the caption menu and the window drag band stay uncovered. It has no outside mask, so it closes only through its close control or Escape. While it is open, Tab and Shift+Tab stay inside it, and closing it returns focus to the Settings trigger. Longer sections scroll inside the content column; the Account entry uses the account icon.
 
 <a id="use-this-package"></a>
 ## Use this package

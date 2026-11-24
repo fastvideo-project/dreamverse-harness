@@ -33,4 +33,12 @@ describe('Settings panel styles', () => {
     expect(block('.panel')).toContain('padding-block-start: max(8px, var(--dsh-frame-top-clearance, 8px))')
     expect(css).toMatch(/@media \(max-width: 640px\) \{[^@]*\.panel \{[^}]*padding-block-start: var\(--dsh-frame-top-clearance, 0px\)/)
   })
+
+  it('starts the panel content below the Desktop caption strip on Windows', () => {
+    // The strip holds the native caption buttons, the caption menu and the
+    // frame drag band; the attribute-scoped rule outranks both `.panel`
+    // paddings, so no panel control renders inside the strip at any width.
+    const rule = /^:global\(\[data-windows-titlebar\]\) \.panel \{([^}]*)\}/m.exec(css)
+    expect(rule?.[1] ?? '').toContain('padding-top: var(--dsh-windows-titlebar-height)')
+  })
 })
