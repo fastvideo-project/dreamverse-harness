@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
@@ -436,6 +436,31 @@ describe('SettingsPanel close paths', () => {
     save.focus()
     expect(fireEvent.keyDown(save, { key: 'Tab' })).toBe(false)
     expect(document.activeElement).toBe(screen.getByRole('dialog').querySelector('button'))
+  })
+
+  it('leaves Tab to the browser while the panel has no reachable control', () => {
+    mount()
+    openPanel()
+    const close = screen.getByRole('button', { name: 'Close' })
+    screen.getByRole('dialog').setAttribute('inert', '')
+    expect(fireEvent.keyDown(close, { key: 'Tab' })).toBe(true)
+    expect(document.activeElement).toBe(close)
+  })
+
+  it('leaves a Tab dispatched while the panel unmounts to the browser', () => {
+    let tabDuringTeardown: boolean | undefined
+    // React detaches the panel ref before its children's layout cleanups and before the panel's keydown listener is removed.
+    function TeardownTab() {
+      useLayoutEffect(() => () => {
+        tabDuringTeardown = document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      }, [])
+      return null
+    }
+    mount({ section: <TeardownTab /> })
+    openPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(tabDuringTeardown).toBe(true)
   })
 
   it('lands focus on the close button when the dialog opens', () => {
