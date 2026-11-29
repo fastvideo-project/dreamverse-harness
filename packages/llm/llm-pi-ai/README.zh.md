@@ -29,7 +29,7 @@ kind: "package-reference"
 
 适配器接受 LLM 服务的[仅供请求使用的 user 输入](../llm/README.zh.md#use-this-package)，并可将其与持久历史混用。user 身份与来源不会进入 pi-ai 内容；assistant 回放元数据和工具调用关联仍由持久消息携带。
 
-如果 pi-ai 的上下文估算会将较大的请求输出预算降为一个 token，适配器会在发送请求前返回 `CONTEXT_WINDOW_EXCEEDED`，以便自动压缩精简对话并重试。若重试仍失败，请压缩对话或更正模型配置的上下文窗口。显式请求一个输出 token 仍受支持。该估算并非服务端 token 计数。
+如果 pi-ai 的上下文估算会将较大的请求输出预算降为一个 token，适配器会在发送请求前返回 `CONTEXT_WINDOW_EXCEEDED`，以便自动压缩精简对话并重试。若重试仍失败，请压缩对话或更正模型配置的上下文窗口。显式请求一个输出 token 仍受支持。该估算适用于 pi-ai 的所有协议，包括托管和自托管路由，独立于服务端的 token 计数。如果服务端确实达到了输出上限，部分回答文本仍会保留在历史中。只包含推理或空白文本的截断消息会保留在对话记录中，后续 pi-ai 请求会省略该消息。
 
 ### 何时选择
 
@@ -104,7 +104,7 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每�
 
 `reasoningEfforts` 声明模型可选择的 thinking 等级：每个键都是选择器提供的等级，其值是分派时在协议中发送的拼写，因此 `max: ultra` 可以为拥有自有词汇的网关重命名等级。省略该字段时保留已安装目录条目的能力；`false` 声明非推理模型。对于 pi-ai 无法识别的端点，`compat` 开关重塑请求——哪个角色携带系统提示词、哪个字段限制输出、thinking 等级如何传递——可逐路由、逐模型配置。条目与已安装目录都没有尺寸的模型，会采用路由的 `defaultContextWindow` 与 `defaultMaxTokens` 回退值。
 
-对于自托管 Chat Completions 端点，`thinkingTokenBudgetField` 选择推理预算参数，`vllmPriority` 在服务端启用优先级调度时设置整数调度优先级。模板参数接受 `$var: thinking.budget`。`openai-responses` 网关可设置 `supportsMaxOutputTokens: false` 来省略 `max_output_tokens`；Azure 与 Codex 传输会忽略这个共享兼容字段。这些控制均需显式启用；目录拥有的 Anthropic effort 和回退能力不是可配置开关。
+对于自托管 Chat Completions 端点，`thinkingTokenBudgetField` 选择推理预算参数，`vllmPriority` 在服务端启用优先级调度时设置整数调度优先级。模板参数接受 `$var: thinking.budget`。`openai-responses` 网关可设置 `supportsMaxOutputTokens: false` 来省略 `max_output_tokens`；Azure 与 Codex 传输会忽略这个共享兼容字段。对于显式启用推理预算字段的路由，启用推理时输出上限必须超过 1,024 个 token，SDK 才能预留回答空间。如果配置的上限过小，适配器会提示提高上限或关闭推理。如果对话历史导致可用的输出预算降至 1,024 个 token 或更少，适配器会报告 `CONTEXT_WINDOW_EXCEEDED`，以便通过压缩恢复。这些控制均需显式启用；目录拥有的 Anthropic effort 和回退能力不是可配置开关。
 
 ### 运行时更改配置
 

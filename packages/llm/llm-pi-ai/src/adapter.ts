@@ -37,7 +37,8 @@ import type {
   SimpleStreamOptions,
   ThinkingLevel,
 } from '@earendil-works/pi-ai'
-import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options'
+import type { Context as PiContext, OpenAICompletionsCompat } from '@earendil-works/pi-ai'
+import { clampMaxTokensToContext, MIN_ANSWER_TOKENS } from '@earendil-works/pi-ai/api/simple-options'
 import {
   attributionHeaders,
   CONTEXT_WINDOW_EXCEEDED_CODE,
@@ -111,6 +112,37 @@ export interface PiAiAuthInjection {
   credentials: CredentialStore
   /** Ambient lookups a provider performs while resolving its own auth. */
   authContext: AuthContext
+}
+
+/** Refuse SDK ceilings that either make a useful response impossible or drop an opted-in reasoning budget. */
+function assertOutputBudget(
+  model: Model<Api>,
+  context: PiContext,
+  requestedMaxTokens: number,
+  reasoning: ModelThinkingLevel | undefined,
+): void {
+  if (requestedMaxTokens === 1) return
+
+  const compat = model.api === 'openai-completions'
+    ? model.compat as OpenAICompletionsCompat | undefined
+    : undefined
+  const needsReasoningRoom = reasoning !== undefined && reasoning !== 'off'
+    && (compat?.thinkingTokenBudgetField !== undefined || compat?.supportsThinkingTokenBudget === true)
+  const route = `"${model.provider}/${model.id}"`
+  if (needsReasoningRoom && requestedMaxTokens <= MIN_ANSWER_TOKENS) {
+    throw new LlmError(
+      `The ${requestedMaxTokens}-token output cap for ${route} cannot fit a reasoning budget and ${MIN_ANSWER_TOKENS} answer tokens. Increase maxTokens or turn reasoning off for this request.`,
+      'INVALID_REQUEST',
+    )
+  }
+
+  const effectiveMaxTokens = clampMaxTokensToContext(model, context, requestedMaxTokens)
+  if (effectiveMaxTokens === 1 || (needsReasoningRoom && effectiveMaxTokens <= MIN_ANSWER_TOKENS)) {
+    throw new LlmError(
+      `pi-ai estimated that the request leaves ${effectiveMaxTokens === 1 ? 'only one output token' : `only ${effectiveMaxTokens} output tokens`} in the configured ${model.contextWindow}-token context window for ${route}; compact the conversation or check the model's contextWindow configuration`,
+      CONTEXT_WINDOW_EXCEEDED_CODE,
+    )
+  }
 }
 
 /** Copy profile stream knobs into pi-ai's common option vocabulary. */
@@ -379,13 +411,7 @@ export class PiAiAdapter extends LlmAdapter {
             maxBytes: profile.requestImageMaxBytes,
           },
         }, onReplayDegrade)
-      const requestedMaxTokens = options.maxTokens ?? model.maxTokens
-      if (requestedMaxTokens > 1 && clampMaxTokensToContext(model, context, requestedMaxTokens) === 1) {
-        throw new LlmError(
-          `pi-ai estimated that the request leaves only one output token in the configured ${model.contextWindow}-token context window for "${model.provider}/${model.id}"; compact the conversation or check the model's contextWindow configuration`,
-          CONTEXT_WINDOW_EXCEEDED_CODE,
-        )
-      }
+      assertOutputBudget(model, context, options.maxTokens ?? model.maxTokens, reasoning)
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
         ...options.temperature === undefined ? {} : { temperature: options.temperature },

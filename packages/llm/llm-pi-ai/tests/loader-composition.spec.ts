@@ -1,6 +1,6 @@
 /** Profile patch edits and credential updates reach the next real adapter request. */
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
-import LlmRuntime, { CONTEXT_WINDOW_EXCEEDED_CODE, createMessage, createUserMessage, userAgent } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { CONTEXT_WINDOW_EXCEEDED_CODE, createMessage, createUserMessage, ReasoningEffortId, userAgent } from '@deepseek-ai/dsh-llm'
 import LocalCredentialProvider from '@deepseek-ai/dsh-credentials-local'
 import { profileComposition } from '../../../settings/settings/tests/profile-composition.ts'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
@@ -113,6 +113,53 @@ describe('llm-pi-ai real dormant composition', () => {
     expect(result.finish).toMatchObject({ kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE } })
     expect(server.requests).toHaveLength(0)
   }, 10_000)
+
+  it('sends the Spark recipe’s reasoning budget and rejects a ceiling that would omit it', async () => {
+    const server = await mockServer([
+      { events: textEvents }, { events: textEvents }, { events: textEvents },
+    ])
+    const { ctx, settingsPath } = await loadComposition()
+    const recipe = await readFile(new URL('../../../../scripts/video-harness/dgx-spark.md', import.meta.url), 'utf8')
+    const serverWindow = recipe.match(/--max-model-len (\d+)/)?.[1]
+    const configuration = recipe.match(/^- id: llm-pi-ai\n[\s\S]*?(?=^- id: dv-fastvideo$)/m)?.[0]
+    if (serverWindow === undefined || configuration === undefined) throw new Error('Spark recipe LLM example missing')
+    expect(configuration).toContain(`contextWindow: ${serverWindow}`)
+    await writeFile(settingsPath, configuration
+      .replace('DV_DEEPSEEK_API_KEY', 'PI_COMPOSITION_KEY')
+      .replace('http://127.0.0.1:8000/v1', server.url))
+    await vi.waitFor(() => {
+      expect(ctx.llm.listProviders().map(provider => provider.id)).toContain('deepseek-local')
+    }, { timeout: 5000 })
+
+    const request = { provider: 'deepseek-local', model: 'qwen3.8-27b', messages: [] }
+    const reasoningEffort = ReasoningEffortId('high')
+    await assemble(ctx, { ...request, reasoningEffort })
+    expect(server.requests[0]).toMatchObject({
+      max_completion_tokens: 8192,
+      thinking_token_budget: 4096,
+      chat_template_kwargs: { enable_thinking: true },
+    })
+
+    await assemble(ctx, { ...request, reasoningEffort, maxTokens: 2048 })
+    expect(server.requests[1]).toMatchObject({
+      max_completion_tokens: 2048,
+      thinking_token_budget: 1024,
+    })
+
+    const impossible = await assemble(ctx, { ...request, reasoningEffort, maxTokens: 1024 })
+    expect(impossible.finish).toMatchObject({
+      kind: 'error',
+      failure: { code: 'INVALID_REQUEST', message: expect.stringContaining('Increase maxTokens') },
+    })
+    expect(server.requests).toHaveLength(2)
+
+    await assemble(ctx, { ...request, reasoningEffort: ReasoningEffortId('off'), maxTokens: 128 })
+    expect(server.requests[2]).toMatchObject({
+      max_completion_tokens: 128,
+      chat_template_kwargs: { enable_thinking: false },
+    })
+    expect(server.requests[2]).not.toHaveProperty('thinking_token_budget')
+  })
 
   it('boots with zero routes and registers one the moment settings supply a profile', async () => {
     vi.stubEnv('PI_COMPOSITION_KEY', '')

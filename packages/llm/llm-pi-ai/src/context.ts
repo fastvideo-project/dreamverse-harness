@@ -180,6 +180,10 @@ function appendAssistant(
   onReplayDegrade?: (reason: string) => void,
 ): void {
   const assistant = toPiAssistant(message, onReplayDegrade)
+  // A capped attempt with only reasoning has no answer to resume. Keep it in
+  // the transcript, but do not condition the next request on that attempt.
+  if (assistant.stopReason === 'length'
+    && assistant.content.every(block => block.type === 'thinking' || (block.type === 'text' && block.text.trim() === ''))) return
   for (const block of assistant.content) {
     if (block.type === 'toolCall') toolNames.set(brandString<ToolCallId>(block.id), block.name)
   }

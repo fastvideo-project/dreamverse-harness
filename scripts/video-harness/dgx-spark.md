@@ -121,6 +121,8 @@ pnpm install && pnpm run build
 
 Create the profile, then write its patch. The patch replaces the bundle's agent route and FastVideo servers, and turns off the rows that point at cluster servers.
 
+Keep `contextWindow` equal to the server's `--max-model-len`. The 8,192-token response cap covers both reasoning and the answer. This profile uses vLLM's `thinking_token_budget` to cap High at 4,096 reasoning tokens when the full response fits. Use a vLLM build that supports this request field with the Qwen3 reasoning parser.
+
 ```bash
 export DSH_HOME=$HOME/.local/state/dsh-video-harness
 scripts/video-harness/setup-profile.sh
@@ -134,10 +136,15 @@ cat > "$DSH_HOME/profiles/video-harness/cordis.patch.yml" <<'EOF'
         baseURL: http://127.0.0.1:8000/v1
         compat:
           supportsDeveloperRole: false
+          thinkingFormat: qwen-chat-template
+          thinkingTokenBudgetField: thinking_token_budget
+        thinkingBudgets: { low: 1024, medium: 2048, high: 4096 }
         models:
           - id: qwen3.8-27b
             name: Qwen 3.8 27B (local)
             input: [text]
+            contextWindow: 65536
+            maxTokens: 8192
             reasoningEfforts: { 'off': none, low: low, medium: medium, high: high }
 - id: dv-fastvideo
   disabled: false
