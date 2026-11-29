@@ -114,6 +114,55 @@ describe('PiAiAdapter provider routing', () => {
     expect(server.requests).toHaveLength(0)
   })
 
+  it.each([
+    ['chat-template', 'chatTemplateKwargs', 'chat_template_kwargs'],
+    ['baseten', 'chatTemplateArgs', 'chat_template_args'],
+  ] as const)('reserves answer room for the %s reasoning budget variable', async (thinkingFormat, field, wireField) => {
+    const server = await mockServer([{ events: textEvents }, { events: textEvents }])
+    const ctx = await harness(server.url, {
+      api: 'openai-completions',
+      compat: { thinkingFormat },
+      models: [
+        {
+          id: 'computed-budget',
+          reasoningEfforts: { high: 'high' },
+          compat: { [field]: { reasoning_budget: { $var: 'thinking.budget' } } },
+        },
+        {
+          id: 'static-budget',
+          reasoningEfforts: { high: 'high' },
+          compat: { [field]: { reasoning_budget: 64 } },
+        },
+      ],
+    })
+    const request = { reasoningEffort: ReasoningEffortId('high'), messages: [] }
+    const impossible = await assemble(ctx, { ...request, model: 'computed-budget', maxTokens: 1024 })
+    expect(impossible.finish).toMatchObject({ kind: 'error', failure: { code: 'INVALID_REQUEST' } })
+    expect(server.requests).toHaveLength(0)
+
+    await assemble(ctx, { ...request, model: 'computed-budget', maxTokens: 2048 })
+    expect(server.requests[0]).toMatchObject({ [wireField]: { reasoning_budget: 1024 } })
+
+    await assemble(ctx, { ...request, model: 'static-budget', maxTokens: 128 })
+    expect(server.requests[1]).toMatchObject({ [wireField]: { reasoning_budget: 64 } })
+  })
+
+  it.each([0, -1, 2.5])('refuses an opted-in reasoning budget of %s before sending', async (high) => {
+    const server = await mockServer([])
+    const ctx = await harness(server.url, {
+      api: 'openai-completions',
+      compat: { thinkingTokenBudgetField: 'thinking_token_budget' },
+      thinkingBudgets: { high },
+      models: [{ id: 'budget-test', reasoningEfforts: { high: 'high' } }],
+    })
+    const result = await assemble(ctx, { model: 'budget-test', reasoningEffort: ReasoningEffortId('high'), messages: [] })
+    expect(result.finish).toMatchObject({
+      kind: 'error',
+      failure: { code: 'INVALID_REQUEST', message: expect.stringContaining('positive integer') },
+    })
+    expect(server.requests).toHaveLength(0)
+  })
+
   it('resolves a catalog model dynamically and uses a private endpoint', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(server.url)

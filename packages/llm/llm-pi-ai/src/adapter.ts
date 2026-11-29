@@ -35,10 +35,11 @@ import type {
   ModelThinkingLevel,
   MutableModels,
   SimpleStreamOptions,
+  ThinkingBudgets,
   ThinkingLevel,
 } from '@earendil-works/pi-ai'
 import type { Context as PiContext, OpenAICompletionsCompat } from '@earendil-works/pi-ai'
-import { clampMaxTokensToContext, MIN_ANSWER_TOKENS } from '@earendil-works/pi-ai/api/simple-options'
+import { clampMaxTokensToContext, MIN_ANSWER_TOKENS, thinkingBudgetForLevel } from '@earendil-works/pi-ai/api/simple-options'
 import {
   attributionHeaders,
   CONTEXT_WINDOW_EXCEEDED_CODE,
@@ -114,21 +115,41 @@ export interface PiAiAuthInjection {
   authContext: AuthContext
 }
 
+/** True when the configured request sends a budget computed by pi-ai. */
+function usesReasoningBudget(compat: OpenAICompletionsCompat | undefined): boolean {
+  if (compat === undefined) return false
+  if (compat.thinkingTokenBudgetField !== undefined || compat.supportsThinkingTokenBudget === true) return true
+  const template = compat.thinkingFormat === 'chat-template'
+    ? compat.chatTemplateKwargs
+    : compat.thinkingFormat === 'baseten' ? compat.chatTemplateArgs : undefined
+  return Object.values(template ?? {}).some(value => value !== null
+    && typeof value === 'object' && value.$var === 'thinking.budget')
+}
+
 /** Refuse SDK ceilings that either make a useful response impossible or drop an opted-in reasoning budget. */
 function assertOutputBudget(
   model: Model<Api>,
   context: PiContext,
   requestedMaxTokens: number,
   reasoning: ModelThinkingLevel | undefined,
+  thinkingBudgets: ThinkingBudgets | undefined,
 ): void {
   if (requestedMaxTokens === 1) return
 
   const compat = model.api === 'openai-completions'
     ? model.compat as OpenAICompletionsCompat | undefined
     : undefined
-  const needsReasoningRoom = reasoning !== undefined && reasoning !== 'off'
-    && (compat?.thinkingTokenBudgetField !== undefined || compat?.supportsThinkingTokenBudget === true)
+  const needsReasoningRoom = reasoning !== undefined && reasoning !== 'off' && usesReasoningBudget(compat)
   const route = `"${model.provider}/${model.id}"`
+  if (needsReasoningRoom) {
+    const budget = thinkingBudgetForLevel(reasoning, thinkingBudgets)
+    if (!Number.isSafeInteger(budget) || budget <= 0) {
+      throw new LlmError(
+        `The reasoning budget for ${route} with ${reasoning} effort must be a positive integer. Check thinkingBudgets or turn reasoning off for this request.`,
+        'INVALID_REQUEST',
+      )
+    }
+  }
   if (needsReasoningRoom && requestedMaxTokens <= MIN_ANSWER_TOKENS) {
     throw new LlmError(
       `The ${requestedMaxTokens}-token output cap for ${route} cannot fit a reasoning budget and ${MIN_ANSWER_TOKENS} answer tokens. Increase maxTokens or turn reasoning off for this request.`,
@@ -411,7 +432,7 @@ export class PiAiAdapter extends LlmAdapter {
             maxBytes: profile.requestImageMaxBytes,
           },
         }, onReplayDegrade)
-      assertOutputBudget(model, context, options.maxTokens ?? model.maxTokens, reasoning)
+      assertOutputBudget(model, context, options.maxTokens ?? model.maxTokens, reasoning, profile.thinkingBudgets)
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
