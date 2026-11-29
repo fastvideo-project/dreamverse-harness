@@ -66,16 +66,17 @@ export PATH=$HOME/qwen-vllm/bin:/usr/local/cuda/bin:$PATH CUDA_HOME=/usr/local/c
 vllm serve ~/models/Qwen3.8-27B-NVFP4 --served-model-name qwen3.8-27b --host 127.0.0.1 --port 8000 \
   --kv-cache-dtype fp8_e4m3 --max-model-len 65536 \
   --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_coder \
-  --gpu-memory-utilization 0.32 --max-num-seqs 4 --max-num-batched-tokens 8192 --enable-chunked-prefill
+  --gpu-memory-utilization 0.32 --max-num-seqs 1 --max-num-batched-tokens 8192 --enable-chunked-prefill
 ```
 
-`--gpu-memory-utilization 0.32` caps vLLM near 39 GB so FastH3 fits beside it. The first start compiles kernels for several minutes and briefly uses most of the memory, so start vLLM before the video server.
+`--gpu-memory-utilization 0.32` caps vLLM near 39 GB so FastH3 fits beside it. Use one concurrent LLM sequence when one operator shares the box with FastH3. The first start compiles kernels for several minutes and briefly uses most of the memory, so start vLLM before the video server.
 
-**Verify:** a tool call comes back as a structured `tool_calls` entry.
+**Verify the tool parser:** a request with thinking off returns a structured `tool_calls` entry.
 
 ```bash
 curl -s http://127.0.0.1:8000/v1/chat/completions -H 'content-type: application/json' -d '{
   "model": "qwen3.8-27b", "max_tokens": 256,
+  "chat_template_kwargs": {"enable_thinking": false},
   "messages": [{"role": "user", "content": "Call the weather tool for Paris."}],
   "tools": [{"type": "function", "function": {"name": "get_weather",
     "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
@@ -121,18 +122,7 @@ pnpm install && pnpm run build
 
 Create the profile, then write its patch. The patch replaces the bundle's agent route and FastVideo servers, and turns off the rows that point at cluster servers.
 
-Keep `contextWindow` equal to the server's `--max-model-len`. The 8,192-token response cap covers both reasoning and the answer. This profile uses vLLM's `thinking_token_budget` to cap High at 4,096 reasoning tokens when the full response fits. Use a vLLM build that supports this request field with the Qwen3 reasoning parser.
-
-For an existing route with `contextWindow: 65536`, `maxTokens: 4096`, and High mapped to `xhigh`, add the following to the existing provider profile. Merge the `compat` key into its existing values and keep the model's effort mapping. When the full response fits, this caps reasoning at 2,048 tokens and leaves the other half of the response cap for the answer and tool calls.
-
-```yaml
-compat:
-  thinkingTokenBudgetField: thinking_token_budget
-thinkingBudgets:
-  high: 2048
-```
-
-Confirm the installed vLLM build honors the field with a reasoning-enabled request to the served model before relying on it. If the build rejects or ignores the field, use a build with [reasoning-budget support](https://docs.vllm.ai/en/latest/features/reasoning_outputs.html) or select Off if the server honors the model's thinking toggle.
+Keep `contextWindow` equal to the server's `--max-model-len`. For one operator, start at Medium with an 8,192-token response cap. The reasoning caps are 512 for Low, 1,024 for Medium, and 2,048 for High. The rest of the response cap is available for the answer and tool calls. Use a vLLM build that honors `thinking_token_budget` with the Qwen3 reasoning parser.
 
 ```bash
 export DSH_HOME=$HOME/.local/state/dsh-video-harness
@@ -145,11 +135,12 @@ cat > "$DSH_HOME/profiles/video-harness/cordis.patch.yml" <<'EOF'
         apiKeyEnv: DV_DEEPSEEK_API_KEY
         api: openai-completions
         baseURL: http://127.0.0.1:8000/v1
+        reasoning: medium
         compat:
           supportsDeveloperRole: false
           thinkingFormat: qwen-chat-template
           thinkingTokenBudgetField: thinking_token_budget
-        thinkingBudgets: { low: 1024, medium: 2048, high: 4096 }
+        thinkingBudgets: { low: 512, medium: 1024, high: 2048 }
         models:
           - id: qwen3.8-27b
             name: Qwen 3.8 27B (local)
@@ -188,12 +179,28 @@ EOF
 
 **Verify:** `node --import tsx/esm apps/cli/src/bin.ts --profile video-harness --dump-config` shows `qwen3.8-27b` under `deepseek-local` and `http://127.0.0.1:18000` under `dv-fastvideo`.
 
+**Verify the reasoning cap:** Use a reasoning-enabled Chat Completions request that reaches the cap, with `max_tokens: 512`, `chat_template_kwargs.enable_thinking: true`, and `thinking_token_budget: 64`. Repeat with a budget of 128. Check that the reasoning length follows the cap and the response contains an answer. Use `usage.completion_tokens_details.reasoning_tokens` if the server reports it, or count the returned `reasoning_content` with the served tokenizer. Allow for the parser's reasoning-boundary tokens. If the server rejects or ignores the field, use a build with [reasoning-budget support](https://docs.vllm.ai/en/latest/features/reasoning_outputs.html) or select Off if the server honors the thinking toggle.
+
+#### Option for an existing 4,096-token profile
+
+For an existing route with `contextWindow: 65536`, `maxTokens: 4096`, and High mapped to `xhigh`, add the following to the existing provider profile. Merge the `compat` key into its existing values and keep the model's effort mapping. When the full response fits, this caps reasoning at 2,048 tokens and leaves the other half of the response cap for the answer and tool calls.
+
+```yaml
+compat:
+  thinkingTokenBudgetField: thinking_token_budget
+thinkingBudgets:
+  high: 2048
+```
+
+Run the same reasoning-cap check against the existing endpoint.
+
 ### 1.6 Start the harness
 
 ```bash
 export DV_PROJECTS_FOLDER=$HOME/dreamverse-projects DV_FFMPEG=$(command -v ffmpeg) DV_FFPROBE=$(command -v ffprobe)
 export DV_DEEPSEEK_BASE_URL=http://127.0.0.1:8000/v1 DV_DEEPSEEK_API_KEY=none
-export DV_AGENT_PROVIDER=deepseek-local DV_AGENT_MODEL=qwen3.8-27b DV_AGENT_VISION=0 DV_ENV_FILE=/dev/null
+export DV_AGENT_PROVIDER=deepseek-local DV_AGENT_MODEL=qwen3.8-27b DV_AGENT_REASONING=medium
+export DV_AGENT_VISION=0 DV_ENV_FILE=/dev/null
 scripts/video-harness/launch.sh web
 ```
 

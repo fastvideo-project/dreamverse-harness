@@ -115,15 +115,14 @@ describe('llm-pi-ai real dormant composition', () => {
   }, 10_000)
 
   it('sends the Spark recipe’s reasoning budget and rejects a ceiling that would omit it', async () => {
-    const server = await mockServer([
-      { events: textEvents }, { events: textEvents }, { events: textEvents },
-    ])
+    const server = await mockServer(Array.from({ length: 5 }, () => ({ events: textEvents })))
     const { ctx, settingsPath } = await loadComposition()
     const recipe = await readFile(new URL('../../../../scripts/video-harness/dgx-spark.md', import.meta.url), 'utf8')
     const serverWindow = recipe.match(/--max-model-len (\d+)/)?.[1]
     const configuration = recipe.match(/^- id: llm-pi-ai\n[\s\S]*?(?=^- id: dv-fastvideo$)/m)?.[0]
     if (serverWindow === undefined || configuration === undefined) throw new Error('Spark recipe LLM example missing')
     expect(configuration).toContain(`contextWindow: ${serverWindow}`)
+    expect(recipe).toContain('DV_AGENT_REASONING=medium')
     await writeFile(settingsPath, configuration
       .replace('DV_DEEPSEEK_API_KEY', 'PI_COMPOSITION_KEY')
       .replace('http://127.0.0.1:8000/v1', server.url))
@@ -132,16 +131,25 @@ describe('llm-pi-ai real dormant composition', () => {
     }, { timeout: 5000 })
 
     const request = { provider: 'deepseek-local', model: 'qwen3.8-27b', messages: [] }
-    const reasoningEffort = ReasoningEffortId('high')
-    await assemble(ctx, { ...request, reasoningEffort })
+    await expect(ctx.llm.resolveModelInfo(request.provider, request.model)).resolves.toMatchObject({
+      reasoning: { defaultEffort: ReasoningEffortId('medium') },
+    })
+    await assemble(ctx, request)
     expect(server.requests[0]).toMatchObject({
       max_completion_tokens: 8192,
-      thinking_token_budget: 4096,
+      thinking_token_budget: 1024,
       chat_template_kwargs: { enable_thinking: true },
     })
 
+    await assemble(ctx, { ...request, reasoningEffort: ReasoningEffortId('low') })
+    expect(server.requests[1]).toMatchObject({ max_completion_tokens: 8192, thinking_token_budget: 512 })
+
+    const reasoningEffort = ReasoningEffortId('high')
+    await assemble(ctx, { ...request, reasoningEffort })
+    expect(server.requests[2]).toMatchObject({ max_completion_tokens: 8192, thinking_token_budget: 2048 })
+
     await assemble(ctx, { ...request, reasoningEffort, maxTokens: 2048 })
-    expect(server.requests[1]).toMatchObject({
+    expect(server.requests[3]).toMatchObject({
       max_completion_tokens: 2048,
       thinking_token_budget: 1024,
     })
@@ -151,14 +159,14 @@ describe('llm-pi-ai real dormant composition', () => {
       kind: 'error',
       failure: { code: 'INVALID_REQUEST', message: expect.stringContaining('Increase maxTokens') },
     })
-    expect(server.requests).toHaveLength(2)
+    expect(server.requests).toHaveLength(4)
 
     await assemble(ctx, { ...request, reasoningEffort: ReasoningEffortId('off'), maxTokens: 128 })
-    expect(server.requests[2]).toMatchObject({
+    expect(server.requests[4]).toMatchObject({
       max_completion_tokens: 128,
       chat_template_kwargs: { enable_thinking: false },
     })
-    expect(server.requests[2]).not.toHaveProperty('thinking_token_budget')
+    expect(server.requests[4]).not.toHaveProperty('thinking_token_budget')
   })
 
   it('caps High mapped to xhigh for a 4,096-token reply with 35,500 input tokens', async () => {
