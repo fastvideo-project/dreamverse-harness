@@ -1,5 +1,5 @@
 ---
-description: "Browser half of the DreamVerse shot render: the shot nodes of shot.render on the canvas with their card, editor and Retry action, the chat card of a dv_shot_render call, and the History row of shot.render records, declared with defineGenerationUi, and the parameter bar of shot.render in the node editor's composer."
+description: "Browser half of the DreamVerse shot render: the shot nodes of shot.render on the canvas with their card, editor and Retry action, the chat card of a dv_shot_render call, and the History row of shot.render records, declared with defineGenerationUi, the parameter bar of shot.render in the node editor's composer, and the verification and prompt history sections of the shot editor."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Use this package to show the shots of the shot render operation `shot.render` on the DreamVerse canvas and in the History panel, and the calls of its agent tool `dv_shot_render` as chat cards. The package is a `defineGenerationUi` declaration of [`@dv/ui-generation`](../ui-generation/README.md) and a parameter bar: the kit supplies the shot card and editor, the 重试 / Retry action, the chat card, and the History row; the declaration supplies the label 镜头 / Shot, the status words, and the version's preview still; the bar supplies the editor's chips and words.
+Use this package to show the shots of the shot render operation `shot.render` on the DreamVerse canvas and in the History panel, and the calls of its agent tool `dv_shot_render` as chat cards. The package is a `defineGenerationUi` declaration of [`@dv/ui-generation`](../ui-generation/README.md) and a parameter bar: the kit supplies the shot card and editor, the 重试 / Retry action, the chat card, and the History row; the declaration supplies the label 镜头 / Shot, the status words, and the version's preview still; the bar supplies the editor's chips and words; the editor section adds the clip's verification and the prompt history.
 
 ## Table of Contents
 
@@ -38,7 +38,7 @@ The Host half registers nothing. The browser half registers the following entrie
 | `dvCanvas.nodeTypes` | The node type `shot` (key `shot`, the kind that `@dv/shot-render` registers), labeled 镜头 / Shot, colored `var(--dv-node-3)`. While the newest version runs, its node shows 渲染中… / Rendering…; a node whose newest version failed shows 生成失败 / Render failed |
 | `dvCanvas.actions` | `@dv/ui-shot-render:shot:retry`, 重试 / Retry on a node whose newest version failed: it reruns that version's operation with its inputs and params and `based_on` set to it, so the new version joins the node |
 | `dv.canvas.card` key `shot` | The newest version's last still (its image output), else its first output, drawn through `dv.media` at purpose `card` in a 16:9 frame |
-| `dv.canvas.editor` key `shot` | The node editor of `@dv/ui-generation` at the version that the editor's version strip selects: the video through `dv.media` at purpose `loop` with the still as its poster, the model and generation task, and the `dv.prompt` composer of `@dv/ui-composer` over the version's call, with this package's parameter bar |
+| `dv.canvas.editor` key `shot` | The node editor of `@dv/ui-generation` at the version that the editor's version strip selects: the video through `dv.media` at purpose `loop` with the still as its poster, the model and generation task, the `dv.prompt` composer of `@dv/ui-composer` over the version's call, with this package's parameter bar, and the declaration's `editorSection`: the verification section, then the prompt history |
 | `dvComposer.paramBars` key `shot.render` | `shotRenderBar` of `src/client/param-bar.ts`, the declaration's `bar`, which the kit registers while `@dv/ui-composer` is loaded. Under the selected video model's `schema()`, its chips are 画幅 / Aspect ratio over `aspect_ratios`, 清晰度 / Resolution over `resolutions`, and 时长 / Duration over the whole seconds from the `min` to the `max` of `duration_sec`, which write `aspect_ratio`, `resolution`, and `duration_sec`. Its `@` filter takes the media types of the schema's `reference` input, listed or keyed, and its `max`. A schema that the catalog does not know gives no chip and no filter, so the node editor shows the declared params' chips and offers every media type. Its words are 描述画面，输入 @ 引用素材 / Describe the shot; type @ to cite an item, 渲染新版本 / Render new version, and the kind's running words 渲染中… / Rendering… |
 | `tool.call.toolview` key `dv_shot_render` | The chat card, at the default priority 0. `@dv/ui-composer` registers a row for every operation tool at priority 1 and a row for every `DV_TOOL_LABELS` tool at priority 0.5, so the card renders in their place |
 | `dvHistory.rows` match `shot.render` | The History row: no subject, and the record's last still as the thumbnail, else its first output |
@@ -54,6 +54,12 @@ The Host half registers nothing. The browser half registers the following entrie
 
 The card shows what it has while the arguments stream. Until the two lists load, or when a read fails, the title falls back as the table says and the model line shows the task name.
 
+The verification section (片段验证 / Clip verification) shows while `GET /api/dv/operations` declares `inspect.verify` of [`@dv/inspector`](../inspector/README.md) and the shown version has a video output. Its 验证片段 / Verify clip button runs `inspect.verify` on that video through `host.run` without `fresh_checks`, so the operation reuses the checks of an earlier verification of the same prompt and makes new ones only for a prompt not verified before; the button reads 重新验证 / Verify again once the video has a verification and 验证中… / Verifying… while the newest one runs. Under it the newest `inspect.verify` record of the video shows its failure, or the count of each verdict after a dot in its colour (green N 项符合 / N met, red N 项不符合 / N not met, grey N 项看不出 / N unsure), where its checks came from (问题沿用自 {time} 的验证 / Checks reused from the verification of {time}, or 这次新生成了 N 个问题 / This verification made N new checks), the checks not met or unsure, and a 查看详情 / Details button. The button's hover text says whether it reuses the checks and about how long it takes. The details cover the whole editor panel as a second page with ← 返回 / ← Back, which Escape also presses: the frame picture, which opens the asset preview; where the checks came from; a folded 问题检查 / Check review that lists each change of the review with its kind (删掉 / Removed, 改写 / Rewritten, 拆分 / Split, 移到声音 / Moved to sound, 补充 / Added), the check, its replacements, and the reason, or reads 问题没有修改 / no check changed; every visual check with its verdict and evidence; and 未检查（需要听声音） / Not checked (needs the sound) with the sound checks. A report that lacks a field the section shows is not shown.
+
+While `inspect.improve_prompt` is declared and the newest verification found a check not met or unsure, 优化 prompt / Improve prompt runs it on that verification and reads 优化中… / Improving… while it runs. The newest such record shows its failure, or 查看 prompt / View prompt, which opens its list of changes, the version's prompt against the new one word by word (removed words red and struck through, added words green), and 更新当前 prompt / Update current prompt. That button hands the new prompt to the editor's composer through `replacePrompt`, which sends nothing, and says 已替换上方的 prompt，点生成新版本即可渲染。 / The prompt above is replaced; render a new version to use it.
+
+The prompt history, folded under Prompt 历史（N） / Prompt history (N), lists newest first one entry per version of the node with that version's prompt and time (渲染 v{n} / Rendered v{n}, the first marked 原始 / original); a prompt that `inspect.improve_prompt` rewrote has an entry only once a version renders it. The entry equal to the prompt that the composer was lent (the prompt last handed to it, else the version's own; edits typed since do not count) reads 当前 / Current; every other entry offers 对比 / Compare, that prompt against the entry word by word, and 使用这个 / Use this one, which hands the entry's prompt to the composer, which starts over from it without any unsent draft. A version without a prompt has no history.
+
 -----
 
 <a id="understand-the-implementation"></a>
@@ -66,6 +72,11 @@ The card shows what it has while the arguments stream. Until the two lists load,
 | [`src/index.ts`](src/index.ts) | The inert Host Loader entry |
 | [`src/client/index.ts`](src/client/index.ts) | The `defineGenerationUi` declaration of the `shot` nodes, with the parameter bar |
 | [`src/client/param-bar.ts`](src/client/param-bar.ts) | The parameter bar of `shot.render` |
+| [`src/client/ShotSections.tsx`](src/client/ShotSections.tsx) | The declaration's `editorSection`: the verification section, then the prompt history |
+| [`src/client/VerifySection.tsx`](src/client/VerifySection.tsx) | The verification section, its details page, and the prompt rewrite |
+| [`src/client/PromptHistory.tsx`](src/client/PromptHistory.tsx) | The prompt history |
+| [`src/client/PromptDiff.tsx`](src/client/PromptDiff.tsx) | One prompt against another, word by word, through `diffWordsWithSpace` of the `diff` package |
+| [`src/client/FoldArrow.tsx`](src/client/FoldArrow.tsx) | The arrow of the folding headings: right while folded, down while open |
 
 -----
 
@@ -73,6 +84,7 @@ The card shows what it has while the arguments stream. Until the two lists load,
 ## Further Exploration
 
 - [`@dv/shot-render`](../shot-render/README.md): the `shot.render` operation and its agent tool.
+- [`@dv/inspector`](../inspector/README.md): `inspect.verify` and `inspect.improve_prompt`, which the verification section runs.
 - [`@dv/ui-generation`](../ui-generation/README.md): `defineGenerationUi`, the node card and editor, and the chat card.
 - [`@dv/ui-canvas`](../ui-canvas/README.md): the canvas node contract that the `shot` node type fills.
 - [`@dv/ui-composer`](../ui-composer/README.md): the tool rows and the tool names in the chat, and the `dv.prompt` composer that draws the parameter bar.
@@ -82,11 +94,11 @@ The card shows what it has while the arguments stream. Until the two lists load,
 <a id="model-experience"></a>
 ## Model Experience
 
-None, as browser-side canvas nodes and a tool card; it shows the calls and results of `dv_shot_render`, and its 重试 / Retry and 渲染新版本 / Render new version write `shot.render` records as user canvas writes, which reach the model only through [`@dv/project`](../project/README.md).
+None, as browser-side canvas nodes and a tool card; it shows the calls and results of `dv_shot_render`, and its 重试 / Retry and 渲染新版本 / Render new version write `shot.render` records, and its 验证片段 / Verify clip and 优化 prompt / Improve prompt write `inspect.verify` and `inspect.improve_prompt` records, as user canvas writes, which reach the agent's model only through [`@dv/project`](../project/README.md). The model requests of those two operations are described in `@dv/inspector`.
 
 #### KV Cache effect
 
-None; the package sends nothing to a model.
+None; the package sends nothing to a model itself.
 
 ## Known Limitations and Deferred Work
 

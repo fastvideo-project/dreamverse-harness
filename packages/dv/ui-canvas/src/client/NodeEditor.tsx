@@ -2,11 +2,11 @@
  * The editor shell that a canvas node opens: a movable, resizable panel over a dimmed canvas. One position and size,
  * shared by every node, is kept in `localStorage` and fitted into the canvas when restored. The body is the entry of
  * the node's type in `dv.canvas.editor`; a type without an entry shows only the header. A node with several versions
- * shows a version strip above the body: selecting a version shows it in the editor, and the card keeps the newest. The
- * header shows the node's type and newest version above its title; a click on the title, or F2 on the canvas, turns the
- * title into the name field. The header's trash button removes the node from the canvas. A node whose type has `open`
- * has no editor body, so its editor is the name panel: a small fixed panel with the node's type, its name and a close
- * button, which closes when the name field does.
+ * shows a version strip between the header and the body, outside the body's scrolling: selecting a version shows it in
+ * the editor, and the card keeps the newest. The header shows the node's type and newest version above its title; a
+ * click on the title, or F2 on the canvas, turns the title into the name field. The header's trash button removes the
+ * node from the canvas. A node whose type has `open` has no editor body, so its editor is the name panel: a small fixed
+ * panel with the node's type, its name and a close button, which closes when the name field does.
  */
 import { useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
@@ -483,6 +483,17 @@ function EditorPanel(props: NodeEditorProps): ReactNode {
           </button>
         </div>
       </header>
+      {/* The version strip stays above the scrolling body, so every version shows however far the body scrolls. */}
+      {node.versions.length > 1
+        ? (
+          <div style={{ flex: 'none', padding: '12px 16px', borderBottom: '1px solid var(--dv-line)' }}>
+            <VersionStrip
+              node={node} version={version} viewAt={props.viewAt} state={props.state} t={t} onChoose={setChosen}
+              renderFactorySlot={props.renderFactorySlot}
+            />
+          </div>
+        )
+        : null}
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: 16 }}>
         {staleRecord !== null
           ? (
@@ -492,14 +503,6 @@ function EditorPanel(props: NodeEditorProps): ReactNode {
                 {t('editor.keepAnyway')}
               </button>
             </p>
-          )
-          : null}
-        {node.versions.length > 1
-          ? (
-            <VersionStrip
-              node={node} version={version} viewAt={props.viewAt} state={props.state} t={t} onChoose={setChosen}
-              renderFactorySlot={props.renderFactorySlot}
-            />
           )
           : null}
         {/* Each version mounts its own body, so a draft of one version never carries over to another. */}
@@ -553,7 +556,7 @@ function VersionStrip({ node, version, viewAt, state, t, onChoose, renderFactory
     border: 'none', cursor: 'pointer', fontFamily: 'var(--dv-font-mono)', fontSize: 12,
   }
   return (
-    <div data-testid="dv-canvas-version-strip" style={{ margin: '0 0 12px' }}>
+    <div data-testid="dv-canvas-version-strip">
       <span style={{ display: 'block', fontSize: 12, lineHeight: '16px', fontWeight: 500, color: 'var(--dv-text-2)', margin: '0 0 6px' }}>{t('editor.versions')}</span>
       <div role="listbox" aria-label={t('editor.versions')} style={{ display: 'flex', gap: 6, overflowX: 'auto' }}>
         {node.versions.map((record, at) => {

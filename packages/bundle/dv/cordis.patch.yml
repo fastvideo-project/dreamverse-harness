@@ -7,7 +7,8 @@
 #   DV_AGENT_PROVIDER / DV_AGENT_MODEL / DV_AGENT_REASONING  the agent's model route
 #   DV_DEEPSEEK_BASE_URL  the OpenAI-compatible SGLang endpoint that serves DeepSeek (default http://10.244.6.153:30000/v1)
 #   DV_DEEPSEEK_API_KEY   bearer token for that endpoint; the launch script exports `none` when unset
-#   DV_AGENT_VISION       `0` makes inspect.image report that images are unsupported instead of calling the model
+#   DV_AGENT_VISION       `0` makes inspect.image report that images are unsupported instead of calling the model,
+#                         and makes inspect.verify fail
 #   GROQ_API_KEY          key of the documented fallback route
 
 - insert:

@@ -12,6 +12,9 @@
       "path": "../../../vendor/cordis"
     },
     {
+      "path": "../../client/ui-primitives"
+    },
+    {
       "path": "../ui-canvas"
     },
     {
