@@ -123,6 +123,17 @@ Create the profile, then write its patch. The patch replaces the bundle's agent 
 
 Keep `contextWindow` equal to the server's `--max-model-len`. The 8,192-token response cap covers both reasoning and the answer. This profile uses vLLM's `thinking_token_budget` to cap High at 4,096 reasoning tokens when the full response fits. Use a vLLM build that supports this request field with the Qwen3 reasoning parser.
 
+For an existing route with `contextWindow: 65536`, `maxTokens: 4096`, and High mapped to `xhigh`, add the following to the existing provider profile. Merge the `compat` key into its existing values and keep the model's effort mapping. When the full response fits, this caps reasoning at 2,048 tokens and leaves the other half of the response cap for the answer and tool calls.
+
+```yaml
+compat:
+  thinkingTokenBudgetField: thinking_token_budget
+thinkingBudgets:
+  high: 2048
+```
+
+Confirm the installed vLLM build honors the field with a reasoning-enabled request to the served model before relying on it. If the build rejects or ignores the field, use a build with [reasoning-budget support](https://docs.vllm.ai/en/latest/features/reasoning_outputs.html) or select Off if the server honors the model's thinking toggle.
+
 ```bash
 export DSH_HOME=$HOME/.local/state/dsh-video-harness
 scripts/video-harness/setup-profile.sh

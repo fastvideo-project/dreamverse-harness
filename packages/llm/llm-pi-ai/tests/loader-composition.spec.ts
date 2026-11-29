@@ -161,6 +161,72 @@ describe('llm-pi-ai real dormant composition', () => {
     expect(server.requests[2]).not.toHaveProperty('thinking_token_budget')
   })
 
+  it('caps High mapped to xhigh for a 4,096-token reply with 35,500 input tokens', async () => {
+    const server = await mockServer([
+      {
+        events: [
+          '{"choices":[{"delta":{"reasoning_content":"unfinished thought"},"index":0,"finish_reason":null}]}',
+          '{"choices":[{"delta":{},"index":0,"finish_reason":"length"}],"usage":{"prompt_tokens":35500,"completion_tokens":4096}}',
+          '[DONE]',
+        ],
+      },
+      { events: textEvents },
+    ])
+    const { ctx, settingsPath } = await loadComposition()
+    const common = {
+      apiKeyEnv: 'PI_COMPOSITION_KEY',
+      api: 'openai-completions',
+      baseURL: server.url,
+      models: [{
+        id: 'qwen3.8-27b',
+        contextWindow: 65536,
+        maxTokens: 4096,
+        reasoningEfforts: { off: null, high: 'xhigh' },
+      }],
+    }
+    await writeFile(settingsPath, JSON.stringify([{
+      id: 'llm-pi-ai',
+      config: {
+        providers: {
+          original: common,
+          budgeted: {
+            ...common,
+            compat: { thinkingTokenBudgetField: 'thinking_token_budget' },
+            thinkingBudgets: { high: 2048 },
+          },
+        },
+      },
+    }]))
+    await vi.waitFor(() => {
+      expect(ctx.llm.listProviders().map(provider => provider.id)).toEqual(['original', 'budgeted'])
+    }, { timeout: 5000 })
+    const model = 'qwen3.8-27b'
+    const request = {
+      model,
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: [createUserMessage({
+        content: [{ type: 'text', text: 'word '.repeat(28400) }],
+        source: { kind: 'user' },
+      })],
+    }
+
+    const uncapped = await assemble(ctx, { ...request, provider: 'original' })
+    expect(server.requests[0]).toMatchObject({ max_completion_tokens: 4096, reasoning_effort: 'xhigh' })
+    expect(server.requests[0]).not.toHaveProperty('thinking_token_budget')
+    expect(uncapped.finish).toEqual({ kind: 'max-tokens' })
+    expect(uncapped.usage).toMatchObject({ inputTokens: 35500, outputTokens: 4096 })
+    expect(uncapped.message.content).toEqual([{ type: 'reasoning', text: 'unfinished thought' }])
+
+    const capped = await assemble(ctx, { ...request, provider: 'budgeted' })
+    expect(server.requests[1]).toMatchObject({
+      max_completion_tokens: 4096,
+      reasoning_effort: 'xhigh',
+      thinking_token_budget: 2048,
+    })
+    expect(capped.message.content).toEqual([{ type: 'text', text: 'hello' }])
+    expect(capped.finish).toEqual({ kind: 'stop' })
+  })
+
   it('boots with zero routes and registers one the moment settings supply a profile', async () => {
     vi.stubEnv('PI_COMPOSITION_KEY', '')
     const server = await mockServer([{ events: textEvents }])
