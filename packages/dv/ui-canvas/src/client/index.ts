@@ -4,7 +4,8 @@
  * register the canvas as the 画布 view of the workspace center (`dv.center.view`). The tab body and the center view
  * each render a `dv.canvas` occurrence. A mounted canvas answers the `dv_canvas_read` reads of its project through the
  * canvas stream that `CanvasViews` holds open. While `dvHistory` is loaded, the History rows of `canvas.node_position`,
- * `canvas.node_remove` and `canvas.node_rename` name each move, resize, removal and rename.
+ * `canvas.node_remove`, `canvas.node_rename` and `canvas.node_current` name each move, resize, removal, rename and
+ * choice of a current version.
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -21,7 +22,7 @@ import { CanvasFactory } from './CanvasFactory.tsx'
 import type { CanvasFactoryInjected } from './CanvasFactory.tsx'
 import { CANVAS_ID, canvasDefinition } from './definition.ts'
 import { createDvCanvas } from './dv-canvas.ts'
-import { positionRow, removeRow, renameRow } from './history-row.ts'
+import { currentRow, positionRow, removeRow, renameRow } from './history-row.ts'
 import { en, NS, zh } from './locales.ts'
 
 export type { DvCanvasKey } from './locales.ts'
@@ -75,5 +76,6 @@ export function apply(ctx: ClientContext): void {
     history.effect(() => history.dvHistory.rows.register(positionRow(canvas.nodeTypes)), 'ui-canvas: history row')
     history.effect(() => history.dvHistory.rows.register(removeRow(canvas.nodeTypes)), 'ui-canvas: removal history row')
     history.effect(() => history.dvHistory.rows.register(renameRow(canvas.nodeTypes)), 'ui-canvas: rename history row')
+    history.effect(() => history.dvHistory.rows.register(currentRow(canvas.nodeTypes)), 'ui-canvas: current version history row')
   })
 }

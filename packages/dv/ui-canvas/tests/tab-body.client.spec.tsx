@@ -72,7 +72,8 @@ describe('canvas tab body and center view', () => {
       const records = state.components.proj.records
       state.components.proj.records = records.map(entry => entry.id === 'g1' ? { ...entry, status: 'failed' as const, outputs: [] } : entry)
       const g1 = state.components.canvas.nodes['g1']
-      if (g1 !== undefined) g1.versions = ['g1']
+      // As the server's reducer does, a node whose only version failed shows it and has no current version.
+      if (g1 !== undefined) Object.assign(g1, { versions: ['g1'], current: null, shown: 'g1' })
     }
     const { runtime, node, server } = await mountCanvas({ surfaces: ['tab'], edit: failG1 })
     const retry = await waitFor(() => within(node('g1', 'tab')).getByRole('button', { name: '重试' }))

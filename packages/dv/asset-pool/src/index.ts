@@ -457,7 +457,7 @@ export default class DvAssetPool extends Service {
       summarize: record => `placed ${String(record.inputs.length)} asset(s) on the canvas`,
       precondition: (request, state): Promise<void> => {
         const assets = request.inputs.flatMap(input => input.role === 'asset' && 'asset' in input.ref ? [input.ref.asset] : [])
-        // An asset counts as on the canvas while any node shows it.
+        // An asset counts as on the canvas while any node holds it, as its placed asset or an output of any version.
         const placed = state.components.canvas.assets
         // The records are read only when an asset was not created by a record of the current state.
         const imported = assets.every(asset => asset in state.components.proj.created_by)

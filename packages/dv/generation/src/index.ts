@@ -227,7 +227,9 @@ export function defineGeneration<P extends PrimitiveId>(spec: GenerationSpec<P>)
       ctx.effect(() => ctx.dvModels.whileServing(tasks, () => ctx.dvProject.registerOperation(this.operation())),
         `${spec.service} ${spec.operation}`)
       ctx.inject(['dvCanvasNodes'], (canvas) => {
-        canvas.effect(() => canvas.dvCanvasNodes.registerMaker({ operations: [spec.operation], ...spec.node }), `${spec.service} canvas nodes`)
+        // A generation node's versions are takes of one result, so the user or the agent may pick the take a timeline uses.
+        const maker = { operations: [spec.operation], ...spec.node, chooseCurrent: true }
+        canvas.effect(() => canvas.dvCanvasNodes.registerMaker(maker), `${spec.service} canvas nodes`)
       })
     }
 

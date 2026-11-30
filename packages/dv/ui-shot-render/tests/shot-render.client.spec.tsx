@@ -380,7 +380,7 @@ describe('the verification section of the shot editor', () => {
     expect(done.view.view.getByRole('status').textContent).toBe('已替换上方的 prompt，点生成新版本即可渲染。')
     // The rewritten prompt is not rendered yet, so no version's prompt in the history is current.
     fireEvent.click(done.view.view.getByRole('button', { name: /Prompt 历史/ }))
-    expect(within(done.view.view.getByTestId('dv-prompt-history')).queryByText('当前')).toBeNull()
+    expect(within(done.view.view.getByTestId('dv-prompt-history')).queryByText('输入框中')).toBeNull()
     fireEvent.click(done.view.view.getByRole('button', { name: '收起 prompt' }))
     expect(done.view.view.queryByTestId('dv-improved-prompt')).toBeNull()
     cleanup()
@@ -424,14 +424,14 @@ describe('the prompt history of the shot editor', () => {
     expect(rows().map(row => [row.getAttribute('data-entry'), row.querySelector('span')?.textContent])).toEqual([
       ['g3', '渲染 v2'], ['g1', '渲染 v1（原始）'],
     ])
-    expect(within(rows()[1]!).getByText('当前')).toBeTruthy()
+    expect(within(rows()[1]!).getByText('输入框中')).toBeTruthy()
     fireEvent.click(within(rows()[0]!).getByRole('button', { name: '对比' }))
     expect([...rows()[0]!.querySelectorAll('[data-change]')].map(part => [part.getAttribute('data-change'), part.textContent]))
       .toEqual([['added', ','], ['removed', 'through the rain at night in the city'], ['added', 'wider']])
     fireEvent.click(within(rows()[0]!).getByRole('button', { name: '收起对比' }))
     expect(rows()[0]!.querySelector('[data-testid="dv-prompt-diff"]')).toBeNull()
     fireEvent.click(within(rows()[0]!).getByRole('button', { name: '使用这个' }))
-    expect(within(rows()[0]!).getByText('当前')).toBeTruthy()
+    expect(within(rows()[0]!).getByText('输入框中')).toBeTruthy()
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
     fireEvent.click(toggle)
     expect(view.view.getByTestId('dv-prompt-history').querySelector('ol')).toBeNull()
@@ -443,6 +443,18 @@ describe('the prompt history of the shot editor', () => {
     state.components.proj.records = state.components.proj.records.map(entry => entry.id === 'g2' ? { ...entry, params: { ...entry.params, prompt: 7 } } : entry)
     view.update({ node: shotsOf(canvas, state).get('g2')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
     await waitFor(() => { expect(view.view.queryByTestId('dv-prompt-history')).toBeNull() })
+  })
+
+  it('marks only the version on show of two versions with the same prompt', async () => {
+    document.documentElement.lang = 'zh-CN'
+    const { runtime: mounted, canvas } = await mountShotRender()
+    const state = fixtureState()
+    const g1Prompt = state.components.proj.records.find(entry => entry.id === 'g1')?.params['prompt']
+    state.components.proj.records = state.components.proj.records.map(entry => entry.id === 'g3' ? { ...entry, params: { ...entry.params, prompt: g1Prompt } } : entry)
+    const view = mounted.renderSlot('dv.canvas.editor', { node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
+    fireEvent.click(view.view.getByRole('button', { name: 'Prompt 历史（2）' }))
+    const rows = [...view.view.getByTestId('dv-prompt-history').querySelectorAll('li')]
+    expect(rows.map(row => [row.getAttribute('data-entry'), within(row).queryByText('输入框中') !== null])).toEqual([['g3', false], ['g1', true]])
   })
 
   it('starts the composer over from each used prompt, without an unsent edit of the same prompt', async () => {

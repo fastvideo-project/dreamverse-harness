@@ -135,7 +135,7 @@ export default class DvChatReferences extends Service {
     const mentioned = promptAssets(message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'))
     if (mentioned.length === 0) return
     const state = project.getState(projectId)
-    // An asset that any canvas node shows is on the canvas already.
+    // An asset that any canvas node holds, as its placed asset or an output of any version, is on the canvas already.
     const placed = state.components.canvas.assets
     const imported = importedAssets(project.listRecords(projectId))
     const assets = mentioned.filter(asset => placeable(state, imported, asset) && placed[asset] === undefined)

@@ -35,8 +35,18 @@ export interface CanvasNode {
   kind: string
   /** The name the user gave the node; null shows the title that the node type computes. */
   name: string | null
-  /** The records the node shows, oldest first; the card shows the newest. A failed record is a version too. */
+  /** The records the node holds, oldest first. A failed record is a version too. */
   versions: RecordId[]
+  /**
+   * The current version: the version whose output a timeline should use for the node. It is the newest finished
+   * version, unless a `canvas.node_current` record made later chose another; null while no version has finished.
+   */
+  current: RecordId | null
+  /**
+   * The version the card shows: the newest version in any status, so a running or failed rerun shows its state, unless
+   * a `canvas.node_current` record made later chose another.
+   */
+  shown: RecordId
   /** The placed asset of a node that a placement made. */
   asset?: AssetId
   position: NodePosition
@@ -47,7 +57,7 @@ export interface CanvasState {
   nodes: Record<NodeId, CanvasNode>
   /** The node IDs in creation order. */
   order: NodeId[]
-  /** The node that shows each asset: the placed asset of a placement node, and the outputs of each node's newest version. */
+  /** The node that holds each asset: the placed asset of a placement node, and the outputs of every version of a node. */
   assets: Record<AssetId, NodeId>
 }
 
@@ -69,6 +79,13 @@ export interface NodeMaker {
   /** Whether a record of the operations makes a node; absent means every record does. */
   makes?(record: { params: Record<string, unknown>; status: RecordStatus }): boolean
   /**
+   * Whether `canvas.node_current` may make another finished version of the nodes current, for a kind whose versions
+   * are takes of one result, such as the renders of a shot. Only a record of an operation that a maker of the kind
+   * names becomes a version of such a node. Absent means the choice is refused, so the newest finished version stays
+   * current, and any record based on a version of the node becomes a version.
+   */
+  chooseCurrent?: boolean
+  /**
    * The operation that renames the item that a node of this kind shows, such as `timeline.rename` for a timeline. A
    * node of such a kind has no name of its own, so its card always shows the item's name: `canvas.node_rename` refuses
    * a name for it and names this operation, and the reducer leaves the node's name null.
@@ -78,7 +95,7 @@ export interface NodeMaker {
 
 /**
  * The operation that puts assets on the canvas: a finished `place` record makes one node of `kind` per input asset that
- * no node shows yet. `canvas.node_remove` takes such a node off the canvas, as any other node.
+ * no node holds yet. `canvas.node_remove` takes such a node off the canvas, as any other node.
  */
 export interface AssetPlacement {
   place: string

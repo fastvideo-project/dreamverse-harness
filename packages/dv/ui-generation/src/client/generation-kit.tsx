@@ -119,7 +119,7 @@ export function defineGenerationUi(spec: GenerationUiSpec): UiPlugin {
   const nodeType: NodeType = {
     id: spec.id, type: spec.type, label: () => pickText(...spec.label), color: spec.color,
     status: { running: () => pickText(...spec.status.running), failed: () => pickText(...spec.status.failed) },
-    entry,
+    entry, choosesCurrent: true,
   }
   const retry: NodeAction = {
     id: `${spec.id}:${spec.type}:retry`,

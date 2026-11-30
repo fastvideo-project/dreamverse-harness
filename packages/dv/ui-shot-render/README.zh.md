@@ -58,7 +58,7 @@ Host 半边不注册任何东西。浏览器半边注册下列条目，全部通
 
 在声明了 `inspect.improve_prompt`、且最新一次验证有不符合或看不出的检查项时，优化 prompt / Improve prompt 对这次验证运行它，运行期间显示 优化中… / Improving…。最新一条这样的记录显示失败原因，或 查看 prompt / View prompt；点开后显示修改列表、该版本的 prompt 与新 prompt 的逐词对比（删掉的词红色加删除线，新增的词绿色），以及 更新当前 prompt / Update current prompt。这个按钮经 `replacePrompt` 把新 prompt 交给编辑器的输入框，不发送任何东西，并提示 已替换上方的 prompt，点生成新版本即可渲染。 / The prompt above is replaced; render a new version to use it.
 
-prompt 历史折叠在 Prompt 历史（N） / Prompt history (N) 下，按从新到旧为节点的每个版本列出一条，带该版本的 prompt 和时间（渲染 v{n} / Rendered v{n}，第一个标 原始 / original）；`inspect.improve_prompt` 改写的 prompt 只有在某个版本用它渲染后才有条目。与交给输入框的 prompt（最近一次交给它的 prompt，没有则为该版本自己的；之后在输入框里打的修改不算）相同的条目显示 当前 / Current；其他条目提供 对比 / Compare，即该 prompt 与该条目的逐词对比，以及 使用这个 / Use this one，把该条目的 prompt 交给输入框，输入框从它重新开始，不带任何未发送的草稿。没有 prompt 的版本没有历史。
+prompt 历史折叠在 Prompt 历史（N） / Prompt history (N) 下，按从新到旧为节点的每个版本列出一条，带该版本的 prompt 和时间（渲染 v{n} / Rendered v{n}，第一个标 原始 / original）；`inspect.improve_prompt` 改写的 prompt 只有在某个版本用它渲染后才有条目。一个条目显示 输入框中 / In the composer：输入框仍是最近一次交给它的条目的 prompt 时标那一条，否则输入框是所显示版本自己的 prompt 时标该版本那一条；之后在输入框里打的修改不算，改写后的 prompt 不标任何条目。其他条目提供 对比 / Compare，即输入框的 prompt 与该条目的逐词对比，以及 使用这个 / Use this one，把该条目的 prompt 交给输入框，输入框从它重新开始，不带任何未发送的草稿。没有 prompt 的版本没有历史。
 
 -----
 

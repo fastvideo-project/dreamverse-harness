@@ -42,7 +42,7 @@ Mount the plugin after `@dv/project` and `@dv/ffmpeg`. Other plugins inject `dvA
 | `asset.import` | `dv_asset_import` | params `path` (a file on this machine) or `base64` (the bytes), `mime` (required), `name` (default: the file name), `place` (true also puts the asset on the canvas) | `asset` |
 | `asset.grab_still` | `dv_asset_grab_still` | input `video`, param `at`: `first`, `last` (default), or a time in seconds | `still` (PNG) |
 | `asset.cut_segment` | `dv_asset_cut_segment` | input `video`, params `in_sec` and `out_sec` (both required, seconds from the video's start); refused with `invalid_params` unless `0 <= in_sec < out_sec`; the record fails when the range holds no video frame | `segment` (MP4 with its sound, pixel size, and duration) |
-| `asset.place` | `dv_asset_place` | input `asset` (one or more); refused with `invalid_inputs` for an asset that is neither imported by a record of the project (discarded records included) nor made by a step of the current state, and with `invalid_params` when every asset is already on the canvas, that is shown by a canvas node | none |
+| `asset.place` | `dv_asset_place` | input `asset` (one or more); refused with `invalid_inputs` for an asset that is neither imported by a record of the project (discarded records included) nor made by a step of the current state, and with `invalid_params` when every asset is already on the canvas, that is held by a canvas node as its placed asset or an output of any of its versions | none |
 
 | Method | Behavior |
 | --- | --- |

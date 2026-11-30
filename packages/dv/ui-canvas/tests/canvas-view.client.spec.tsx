@@ -104,7 +104,11 @@ function addNode(state: FixtureState, id: string, node: ReturnType<typeof canvas
  */
 const withVersions = (id: string, versions: string[]) => (state: FixtureState): void => {
   const node = state.components.canvas.nodes[id]
-  if (node !== undefined) node.versions = versions
+  if (node === undefined) return
+  node.versions = versions
+  // As the server's reducer does, the newest finished version is current, and the card shows the newest version.
+  node.current = versions.findLast(version => state.components.proj.records.find(entry => entry.id === version)?.status === 'done') ?? null
+  node.shown = versions.at(-1) ?? node.shown
 }
 
 /** A node type whose node is 117 units tall while its version renders and 400 once it is done. */
@@ -378,6 +382,7 @@ describe('the canvas over the real kinds', () => {
       edit: (state) => {
         if (!finished) return
         state.components.proj.records = state.components.proj.records.map(entry => entry.id === 'g3' ? { ...entry, status: 'done' as const, outputs: ['shot2.mp4'], finished_at: '2026-10-06T00:00:00Z' } : entry)
+        withVersions('g1', ['g1', 'g3'])(state)
       },
     })
     await waitFor(() => { node('g1') })
@@ -1791,6 +1796,71 @@ describe('node versions', () => {
     server.notify()
     await waitFor(() => { expect(editor.textContent).toContain('hero sits down') })
     expect(within(editor).getByTestId('dv-canvas-version-strip').textContent).toContain('第 2 / 2 版')
+    await runtime.dispose()
+  })
+
+  it('marks the current version in the strip and offers to make a finished version on show current, which writes canvas.node_current', async () => {
+    const { runtime, open, server } = await mountCanvas({ edit: threeVersions })
+    const editor = await open('g1')
+    const strip = within(editor).getByTestId('dv-canvas-version-strip')
+    const marked = (): Array<string | null> => [...strip.querySelectorAll('[data-version-current]')].map(badge => badge.closest('[data-version]')?.getAttribute('data-version') ?? null)
+    expect(marked()).toEqual(['g4'])
+    // The current version on show offers nothing.
+    expect(within(strip).queryByRole('button', { name: zh['editor.setCurrent'] })).toBeNull()
+    fireEvent.click(within(strip).getByRole('option', { name: 'v1' }))
+    const set = within(strip).getByRole('button', { name: zh['editor.setCurrent'] })
+    expect(set.title).toBe(zh['editor.setCurrentHint'])
+    // The button stays disabled from the first click until the write settles, so a double click writes once.
+    fireEvent.click(set)
+    expect(set).toHaveProperty('disabled', true)
+    fireEvent.click(set)
+    await waitFor(() => {
+      expect(operationsOf(server.writes)).toEqual([{
+        operation: 'canvas.node_current', params: { node: 'g1', version: 'g1' }, intent: 'make version 1 of shot.render current',
+        project: 'p1', surface: 'canvas', session: 's5',
+      }])
+    })
+    await runtime.dispose()
+  })
+
+  it('offers no choice of a version that has not finished', async () => {
+    const { runtime, open } = await mountCanvas()
+    const editor = await open('g1')
+    const strip = within(editor).getByTestId('dv-canvas-version-strip')
+    // g3 renders, so the editor opens at it, and g1 stays current.
+    expect(within(strip).getByRole('option', { name: 'v2' }).getAttribute('aria-selected')).toBe('true')
+    expect(within(strip).queryByRole('button', { name: zh['editor.setCurrent'] })).toBeNull()
+    expect([...strip.querySelectorAll('[data-version-current]')].map(badge => badge.closest('[data-version]')?.getAttribute('data-version'))).toEqual(['g1'])
+    await runtime.dispose()
+  })
+
+  it('marks no current version and offers no choice for a type that does not choose current versions', async () => {
+    const { runtime, open } = await mountCanvas({
+      edit: (state) => {
+        state.components.proj.records.push(record({ id: 'e2', operation: 'test_ref.update', based_on: 'e1', params: { test_ref: 'hero', name: 'Hero' } }))
+        withVersions('e1', ['e1', 'e2'])(state)
+      },
+    })
+    const editor = await open('e1')
+    const strip = within(editor).getByTestId('dv-canvas-version-strip')
+    fireEvent.click(within(strip).getByRole('option', { name: 'v1' }))
+    expect([strip.querySelector('[data-version-current]'), within(strip).queryByRole('button', { name: zh['editor.setCurrent'] })]).toEqual([null, null])
+    await runtime.dispose()
+  })
+
+  it('draws the card at the current version, and at the newest while it renders', async () => {
+    let chosen = false
+    const { runtime, node, server } = await mountCanvas({
+      edit: (state) => {
+        threeVersions(state)
+        const g1 = state.components.canvas.nodes['g1']
+        if (chosen && g1 !== undefined) Object.assign(g1, { current: 'g1', shown: 'g1' })
+      },
+    })
+    await waitFor(() => { expect(within(node('g1')).getByText('v3 · 5.0s')).toBeTruthy() })
+    chosen = true
+    server.notify()
+    await waitFor(() => { expect(within(node('g1')).getByText('v3 · 4.0s')).toBeTruthy() })
     await runtime.dispose()
   })
 
