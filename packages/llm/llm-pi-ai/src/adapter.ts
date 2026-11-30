@@ -125,6 +125,8 @@ function isAnthropicMessagesModel(model: Model<Api>): model is Model<'anthropic-
   return model.api === 'anthropic-messages'
 }
 
+// Mirrors `supportsAdaptiveThinking` in `@earendil-works/pi-ai` (`api/bedrock-converse-stream`);
+// keep aligned on pi-ai upgrades so adaptive Bedrock Claude models keep bypassing budget checks.
 const BEDROCK_ADAPTIVE_CLAUDE_MARKERS = [
   'opus-4-6',
   'opus-4-7',
@@ -192,13 +194,13 @@ function assertOutputBudget(
   }
 
   const enabledReasoning: ThinkingLevel | undefined = reasoning === 'off' ? undefined : reasoning
-  const reasoningBudgetMode: ReasoningBudgetMode = enabledReasoning === undefined
-    ? 'none'
-    : reasoningBudgetModeOf(model)
-  if (enabledReasoning !== undefined && reasoningBudgetMode !== 'none') {
-    const intrinsicCeiling = reasoningBudgetMode === 'adjusted'
-      ? adjustMaxTokensForThinking(requestedMaxTokens, model.maxTokens, enabledReasoning, thinkingBudgets).maxTokens
-      : requestedMaxTokens
+  const budgetMode: ReasoningBudgetMode = enabledReasoning === undefined ? 'none' : reasoningBudgetModeOf(model)
+  const adjustCeiling = enabledReasoning !== undefined && budgetMode === 'adjusted'
+    ? (cap: number) => adjustMaxTokensForThinking(cap, model.maxTokens, enabledReasoning, thinkingBudgets).maxTokens
+    : undefined
+
+  if (budgetMode !== 'none') {
+    const intrinsicCeiling = adjustCeiling === undefined ? requestedMaxTokens : adjustCeiling(requestedMaxTokens)
     if (intrinsicCeiling <= MIN_ANSWER_TOKENS) {
       throw new LlmError(
         `The ${intrinsicCeiling}-token output cap for ${route} cannot fit a reasoning budget and ${MIN_ANSWER_TOKENS} answer tokens. Increase maxTokens or turn reasoning off for this request.`,
@@ -208,17 +210,13 @@ function assertOutputBudget(
   }
 
   const baseMaxTokens = clampMaxTokensToContext(model, context, requestedMaxTokens)
-  const effectiveMaxTokens = enabledReasoning !== undefined && reasoningBudgetMode === 'adjusted'
-    ? clampMaxTokensToContext(
-      model,
-      context,
-      adjustMaxTokensForThinking(baseMaxTokens, model.maxTokens, enabledReasoning, thinkingBudgets).maxTokens,
-    )
-    : baseMaxTokens
+  const effectiveMaxTokens = adjustCeiling === undefined
+    ? baseMaxTokens
+    : clampMaxTokensToContext(model, context, adjustCeiling(baseMaxTokens))
   if ((requestedMaxTokens !== 1 && effectiveMaxTokens === 1)
-    || (reasoningBudgetMode !== 'none' && effectiveMaxTokens <= MIN_ANSWER_TOKENS)) {
+    || (budgetMode !== 'none' && effectiveMaxTokens <= MIN_ANSWER_TOKENS)) {
     throw new LlmError(
-      `pi-ai estimated that the request leaves ${effectiveMaxTokens === 1 ? 'only one output token' : `only ${effectiveMaxTokens} output tokens`} in the configured ${model.contextWindow}-token context window for ${route}; compact the conversation or check the model's contextWindow configuration`,
+      `pi-ai estimated that the request leaves only ${effectiveMaxTokens === 1 ? 'one output token' : `${effectiveMaxTokens} output tokens`} in the configured ${model.contextWindow}-token context window for ${route}; compact the conversation or check the model's contextWindow configuration`,
       CONTEXT_WINDOW_EXCEEDED_CODE,
     )
   }
