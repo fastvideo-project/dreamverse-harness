@@ -1,10 +1,11 @@
 /**
  * The Audio component of DreamVerse as the `dvAudioGenerate` Cordis service. It declares the `audio` generation
  * primitive and task `t2a` in the catalog of `@dv/models`, and owns one operation, `audio.generate` (tool
- * `dv_audio_generate`): one audio clip from a prompt, rendered by the catalog entry whose key the call names. The prompt
- * is the text to speak in the model's own markup, which the model's prompt skill describes. The clip becomes the
- * record's one output with its duration. The operation has no seed, because the speech backends draw their own; every
- * call is a new take. The operation exists while the catalog holds a model of task `t2a`.
+ * `dv_audio_generate`): one audio clip, such as speech, music or a sound effect, from a prompt, rendered by the catalog
+ * entry whose key the call names. The prompt is written as the model's prompt skill describes: the text to speak for a
+ * speech model, a description of the sound for other models. The clip becomes the record's one output with its
+ * duration. The operation draws and reports a seed; an entry whose backend takes no seed ignores it, so each of its
+ * calls is a new take. The operation exists while the catalog holds a model of task `t2a`.
  *
  * @module @dv/audio-generate
  */
@@ -40,9 +41,11 @@ export interface AudioModelFacts {
   modelId: string
 }
 
-/** One audio request: the text to speak in the model's markup, and the model's own parameters. */
+/** One audio request: the prompt, the seed, and the model's own parameters. */
 export interface AudioRequest {
   prompt: string
+  /** The call's `seed` param, else a random one; an entry whose backend takes no seed ignores it. */
+  seed: number
   /** Values of the model's own parameters, which the entry's `schema()` describes. */
   extra: Record<string, unknown>
 }
@@ -58,10 +61,33 @@ export interface GeneratedAudio {
   durationSec: number
 }
 
-function audioRequest(params: Record<string, unknown>): AudioRequest {
+/**
+ * The duration of a PCM WAV file from its header: the size of its `data` chunk divided by the byte rate of its `fmt `
+ * chunk. It walks the chunks by their sizes, with the pad byte of an odd size, so a chunk such as `LIST` before `data`
+ * is skipped, and it stops at a chunk that the bytes do not hold in full.
+ * @param wav - the bytes of the file.
+ * @returns the seconds; null when the bytes are not RIFF/WAVE or hold no complete `data` chunk after a `fmt ` chunk of at
+ *   least the 16 bytes of PCM.
+ */
+export function wavDurationSec(wav: Uint8Array): number | null {
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength)
+  const tag = (at: number): string => String.fromCharCode(...wav.subarray(at, at + 4))
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null
+  let byteRate = 0
+  for (let at = 12; at + 8 <= wav.byteLength;) {
+    const size = view.getUint32(at + 4, true)
+    if (at + 8 + size > wav.byteLength) return null
+    if (tag(at) === 'fmt ') byteRate = size >= 16 ? view.getUint32(at + 16, true) : 0
+    if (tag(at) === 'data') return byteRate > 0 ? size / byteRate : null
+    at += 8 + size + size % 2
+  }
+  return null
+}
+
+function audioRequest(params: Record<string, unknown>, seed: number): AudioRequest {
   const prompt = typeof params['prompt'] === 'string' ? params['prompt'].trim() : ''
-  if (prompt === '') throw new Error('The prompt is empty; write the text to speak.')
-  return { prompt, extra: (params['extra'] ?? {}) as Record<string, unknown> }
+  if (prompt === '') throw new Error('The prompt is empty; write the text to speak or the sound to make.')
+  return { prompt, seed, extra: (params['extra'] ?? {}) as Record<string, unknown> }
 }
 
 async function storeAudio(_ctx: Context, run: OperationContext, result: Promise<GeneratedAudio>,
@@ -85,21 +111,24 @@ export default class DvAudioGenerate extends defineGeneration({
   primitive: 'audio',
   tasks: { t2a: { zh: '文字生成音频', en: 'Audio from text' } },
   label: { zh: '生成音频', en: 'Generate audio' },
-  description: 'Generate one audio clip from the prompt with a t2a model from dv_models_list; modality, task, provider '
-    + 'and model name it and are required. Before the first call for a model, load the prompt skill that dv_models_list '
-    + 'names for it, because the prompt is written in the model\'s own markup. dv_models_get lists the model\'s own '
-    + 'parameters for extra. The clip is the one output; the result gives its duration. You cannot hear the clip, so '
-    + 'ask the user which take to keep. Every call is a new take, and the same prompt gives a different clip.',
+  description: 'Generate one audio clip, such as speech, music or a sound effect, from the prompt with a t2a model from '
+    + 'dv_models_list; modality, task, provider and model name it and are required. Choose the model by its '
+    + 'description: a speech model speaks the prompt, and a music or sound-effect model makes the sound the prompt '
+    + 'describes. Before the first call for a model, load the prompt skill that dv_models_list names for it, because '
+    + 'each model reads the prompt in its own way. dv_models_get lists the model\'s own parameters for extra. The clip is '
+    + 'the one output; the result gives its duration. You cannot hear the clip, so ask the user which take to keep. A '
+    + 'model whose description says that it takes a seed gives the same clip for the same prompt, seed and extra; '
+    + 'other models give a new take on every call.',
   params: {
     prompt: {
       type: 'string', required: true,
-      description: 'The text to speak, in the markup of the prompt skill that dv_models_list names for the model.',
+      description: 'The prompt, written as the prompt skill that dv_models_list names for the model says: the text to '
+        + 'speak for a speech model, a description of the sound for other models.',
     },
   },
   inputs: {},
   outputs: [{ role: 'audio', type: 'audio' }],
-  seed: false,
-  toRequest: (_facts, params) => audioRequest(params),
+  toRequest: (_facts, params, _inputs, seed) => audioRequest(params, seed),
   toOutputs: storeAudio,
   summarize,
 }) {}

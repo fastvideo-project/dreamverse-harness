@@ -145,7 +145,8 @@ describe('dv-vllm-omni', () => {
 
   it('refuses speech with unknown or invalid extra values, or with a voice the server lacks', async () => {
     const { speech, fixture } = await boot()
-    const problems = (prompt: string, extra: Record<string, unknown> = {}) => fixture.speech().validateGenerationRequest({ prompt, extra })
+    const problems = (prompt: string, extra: Record<string, unknown> = {}) =>
+      fixture.speech().validateGenerationRequest({ prompt, seed: 1, extra })
     expect(await problems('Hello.', { voice: 'vivian', language: 'English', instructions: 'calm', speed: 1.2 })).toEqual([])
     expect(await problems('Hello.', { pitch: 2 })).toEqual(['This model takes no extra parameter pitch; it takes voice, language, instructions, speed.'])
     expect(await problems('Hello.', { speed: 'fast', language: 'Klingon', instructions: 4 })).toEqual([
@@ -195,7 +196,7 @@ describe('dv-vllm-omni', () => {
 
   it('fails speech that the server cut, that is not WAV, without a duration, or after an abort', async () => {
     const { speech, fixture } = await boot()
-    const render = (signal?: AbortSignal) => fixture.speech().render({ prompt: 'Hello.', extra: {} }, signal)
+    const render = (signal?: AbortSignal) => fixture.speech().render({ prompt: 'Hello.', seed: 1, extra: {} }, signal)
     speech.answers['POST /v1/audio/speech'] = { status: 200, headers: speechHeaders('30.000', 'true'), body: WAV }
     await expect(render()).rejects.toThrow('The server stopped the clip at its token budget before the text ended; split the text into shorter clips.')
     speech.answers['POST /v1/audio/speech'] = { status: 200, headers: speechHeaders('1.000'), body: Buffer.from('ID3') }

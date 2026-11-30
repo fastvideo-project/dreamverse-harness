@@ -64,6 +64,7 @@ Constructing the client throws an `Error` that names the inconsistency of facts 
 - `facts` holds the derived facts from construction on, without a request; `model()` returns the same facts once the backend confirms the served alias.
 - `model()` sends `GET /v1/model_info` and returns the derived facts after the first answer whose `served_model_name` equals `modelFacts.modelId`. A status other than 200 throws an `Error` that names the route and the status; a body that is not JSON throws an `Error` that names the route; a missing or different `served_model_name` throws an `Error` that names both aliases.
 - `generateSegment(request)` sends one `POST /v1/videos/sync` and resolves `{video, mime, timings}` with the whole MP4. The request has no client-side headers timeout, because the backend sends its headers only after the whole video is generated. The body keeps the global dispatcher's body timeout, because the backend sends the body from the finished MP4 file. Aborting `request.signal` cancels the HTTP request and rejects with `signal.reason`.
+- `fetchUntimed(url, init)` sends one request through the same dispatcher, without a headers timeout, and resolves the response of any status; `@dv/fastvideo` sends its audio renders through it.
 
 ### Backend API
 

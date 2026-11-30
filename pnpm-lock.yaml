@@ -7516,6 +7516,9 @@ importers:
       '@dv/asset-pool':
         specifier: workspace:*
         version: link:../asset-pool
+      '@dv/audio-generate':
+        specifier: workspace:*
+        version: link:../audio-generate
       '@dv/fastvideo-generation-client':
         specifier: workspace:*
         version: link:../fastvideo-generation-client

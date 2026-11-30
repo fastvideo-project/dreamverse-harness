@@ -40,6 +40,9 @@
     },
     {
       "path": "../hardware"
+    },
+    {
+      "path": "../audio-generate"
     }
   ]
 }

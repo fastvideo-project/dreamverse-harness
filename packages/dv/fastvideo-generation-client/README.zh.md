@@ -64,6 +64,7 @@ FastVideo 不提供能力路由，因此操作者写出所服务模型的事实�
 - `facts` 从构造起持有推导出的事实，不发送请求；`model()` 在后端确认所服务的别名后返回同一组事实。
 - `model()` 发送 `GET /v1/model_info`，在第一次 `served_model_name` 等于 `modelFacts.modelId` 的回答之后返回推导出的事实。状态不是 200 时抛出指明路由和状态的 `Error`；响应体不是 JSON 时抛出指明路由的 `Error`；`served_model_name` 缺失或不同时抛出指明两个别名的 `Error`。
 - `generateSegment(request)` 发送一个 `POST /v1/videos/sync`，以完整 MP4 解析为 `{video, mime, timings}`。该请求没有客户端的响应头超时，因为后端在整个视频生成后才发送响应头。响应体保留全局 dispatcher 的响应体超时，因为后端从已完成的 MP4 文件发送响应体。中止 `request.signal` 会取消 HTTP 请求，并以 `signal.reason` 拒绝。
+- `fetchUntimed(url, init)` 通过同一个 dispatcher 发送一个请求，没有响应头超时，以任意状态的响应解析；`@dv/fastvideo` 通过它发送音频渲染请求。
 
 ### 后端 API
 
