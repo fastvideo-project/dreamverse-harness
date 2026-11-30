@@ -109,20 +109,13 @@ describe('request image policy bounds', () => {
 })
 
 describe('thinkingBudgets schema and service bounds', () => {
-  it('accepts positive safe integer budgets across all levels and ignores undefined entries', () => {
+  it('accepts positive safe integer budgets across all levels', () => {
     const valid = routeWith({
       thinkingBudgets: { minimal: 1, low: 512, medium: 1024, high: 2048 },
     })() as Options
     expect(() => { assertServiceable(valid) }).not.toThrow()
-    const resolved = resolveProfiles({
-      'acme-gateway': {
-        api: 'openai-completions',
-        baseURL: 'https://acme.test',
-        models: [{ id: 'm' }],
-        thinkingBudgets: { low: undefined, high: 2048 },
-      },
-    })
-    expect(resolved.get('acme-gateway')?.thinkingBudgets).toEqual({ low: undefined, high: 2048 })
+    const resolved = resolveProfiles(valid.providers)
+    expect(resolved.get('acme-gateway')?.thinkingBudgets).toEqual({ minimal: 1, low: 512, medium: 1024, high: 2048 })
   })
 
   it.each(['minimal', 'low', 'medium', 'high'] as const)(

@@ -6,13 +6,18 @@
  */
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { Config as FastVideoConfig } from '@dv/fastvideo'
 import { deriveModelFacts } from '@dv/fastvideo-generation-client'
 import type { AssetId, OperationToolValue, ProjectId, RecordId } from '@dv/project'
 import { formatModelKey } from '@dv/models'
+import * as yaml from 'js-yaml'
 import { afterEach, describe, expect, it } from 'vitest'
-import { bootBundle, bundleRows, fasth3, fastVideo, insertRows, renderer, uniserve } from './bundle.ts'
+import { resolveCompactSpec, resolveConfig as resolveCompactionConfig, resolveTargetPolicy } from '../../../compaction/compaction-basic/src/config.ts'
+import type { BasicCompactionConfig } from '../../../compaction/compaction-basic/src/types.ts'
+import { bootBundle, bundleRows, fasth3, fastVideo, insertRows, renderer, uniserve, type Row } from './bundle.ts'
 
 const disposers: Array<() => Promise<void> | void> = []
 
@@ -115,6 +120,37 @@ describe('DreamVerse bundle composition', () => {
     const ids = insertRows().map(row => row.id)
     const nouns = ids.filter(id => /^dv-(ui-)?(character|location|style)$/.test(id))
     expect(nouns).toEqual(['dv-character', 'dv-location', 'dv-style', 'dv-ui-character', 'dv-ui-location', 'dv-ui-style'])
+  })
+
+  it('configures compaction-basic headroom so 65,536-token local models keep a positive pressure budget', () => {
+    type PatchEntry = { id?: string; disabled?: unknown; config?: unknown; insert?: Row[] }
+    const patch = yaml.load(
+      readFileSync(fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)), 'utf8'),
+      { schema: entryListSchema },
+    ) as PatchEntry[]
+
+    const topLevelRow = patch.find(entry => entry.id === 'compaction-basic')
+    expect(topLevelRow).toBeDefined()
+    expect(topLevelRow?.disabled).toBeUndefined()
+
+    const presetRow = patch.flatMap(entry => entry.insert ?? []).find(row => row.id === 'preset-dreamverse')
+    const presetPlugins = (presetRow?.config as { plugins?: Row[] } | undefined)?.plugins ?? []
+    const compactionGroup = presetPlugins.find(row => row.id === 'compaction')
+    const presetCompactionRow = (compactionGroup?.config as Row[] | undefined)?.find(row => row.id === 'compaction-basic')
+    expect(presetCompactionRow).toBeDefined()
+
+    const target = { provider: 'deepseek-local', model: 'qwen3.8-27b' }
+    for (const row of [topLevelRow, presetCompactionRow]) {
+      const resolved = resolveCompactionConfig(row?.config as BasicCompactionConfig | undefined)
+      expect(resolved.headroomTokens).toBe(8192)
+      expect(resolved.maxTokens).toBe(4096)
+      const policy = resolveTargetPolicy(resolved, target)
+      for (const outputCap of [8192, 4096]) {
+        const spec = resolveCompactSpec(policy, 65_536, outputCap)
+        expect(spec.thresholdTokens).toBeGreaterThan(spec.retainTokens)
+        expect(spec.thresholdTokens).toBeGreaterThan(0)
+      }
+    }
   })
 
   it('pins the definitions of the text node tools that the agent sees', async () => {

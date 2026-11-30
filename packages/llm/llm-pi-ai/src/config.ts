@@ -446,8 +446,8 @@ export function resolveProfiles(
     if (!Number.isSafeInteger(requestImageMaxBytes) || requestImageMaxBytes <= 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" requestImageMaxBytes must be a positive safe integer`)
     }
-    for (const [level, budget] of Object.entries(source.thinkingBudgets ?? {})) {
-      if (budget !== undefined && (!Number.isSafeInteger(budget) || budget <= 0)) {
+    for (const [level, budget] of Object.entries(source.thinkingBudgets ?? {}) as [string, number][]) {
+      if (!Number.isSafeInteger(budget) || budget <= 0) {
         throw new Error(`llm-pi-ai: provider "${provider}" thinkingBudgets.${level} must be a positive safe integer`)
       }
     }

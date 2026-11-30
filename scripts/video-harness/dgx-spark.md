@@ -122,7 +122,7 @@ pnpm install && pnpm run build
 
 Create the profile, then write its patch. The patch replaces the bundle's agent route and FastVideo servers, and turns off the rows that point at cluster servers.
 
-Keep `contextWindow` equal to the server's `--max-model-len`. For one operator, start at Medium with an 8,192-token response cap. The reasoning caps are 512 for Low, 1,024 for Medium, and 2,048 for High. The rest of the response cap is available for the answer and tool calls. Use a vLLM build that honors `thinking_token_budget` with the Qwen3 reasoning parser.
+Keep `contextWindow` equal to the server's `--max-model-len`. For one operator, start at Medium with an 8,192-token response cap; `DV_AGENT_REASONING=medium` below sets the agent's default effort without forcing reasoning onto short auxiliary calls such as title generation. The reasoning caps are 512 for Low, 1,024 for Medium, and 2,048 for High. The rest of the response cap is available for the answer and tool calls. Use a vLLM build that honors `thinking_token_budget` with the Qwen3 reasoning parser.
 
 ```bash
 export DSH_HOME=$HOME/.local/state/dsh-video-harness
@@ -135,7 +135,6 @@ cat > "$DSH_HOME/profiles/video-harness/cordis.patch.yml" <<'EOF'
         apiKeyEnv: DV_DEEPSEEK_API_KEY
         api: openai-completions
         baseURL: http://127.0.0.1:8000/v1
-        reasoning: medium
         compat:
           supportsDeveloperRole: false
           thinkingFormat: qwen-chat-template

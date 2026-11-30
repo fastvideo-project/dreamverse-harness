@@ -279,8 +279,12 @@
               compaction: true
               toolResultPruner: true
             config:
+              # The default 65,536-token headroom leaves no pressure budget on 65,536-token local models.
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  headroomTokens: 8192
+                  maxTokens: 4096
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
@@ -289,6 +293,12 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+
+# Match preset-dreamverse's compaction headroom in headless mode without altering Web mode's disabled state.
+- id: compaction-basic
+  config:
+    headroomTokens: 8192
+    maxTokens: 4096
 
 # The agent model: DeepSeek V4.1 served by SGLang on the cluster through its OpenAI-compatible API. No installed pi-ai
 # catalog describes that server, so the route is declared by hand with the model's modalities and thinking levels; the
