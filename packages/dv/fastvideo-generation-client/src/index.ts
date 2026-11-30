@@ -66,6 +66,7 @@ function untimedDispatcher(): Dispatcher {
  * @throws as undici `fetch` throws: the signal's reason on abort, TypeError when the server cannot be reached.
  */
 export function fetchUntimed(url: URL, init: NativeRequestInit = {}): Promise<Response> {
+  // proxy-exempt: untimedDispatcher composes the installed global dispatcher, so the request keeps its proxy routing.
   return fetch(url, { ...init, dispatcher: untimedDispatcher() })
 }
 

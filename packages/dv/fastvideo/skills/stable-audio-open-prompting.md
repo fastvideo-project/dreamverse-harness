@@ -18,7 +18,9 @@ Set `extra.duration_sec` to the length that the clip must fill: the length of th
 
 ## Takes
 
-The model takes a seed. To change one part of a take that the user liked, call again with the seed from its report and change only the prompt or `extra`. To get a different take, leave out the seed.
+The model takes a seed: the same prompt, seed and `extra` give the same clip. To vary a take that the user liked, call again with the seed from its report and change the prompt or `extra`. The new take often stays close to the old one, but any change can alter the whole clip, so do not promise the user that the rest stays the same. To get a different take, leave out the seed.
+
+You cannot hear a take, so describe it by what you asked for, not by how it sounds.
 
 ## Sources
 
