@@ -51,6 +51,7 @@ export default class DvCanvasNodes extends Service {
     const registered = {
       maker: (operation: string) => this.makers.get(operation),
       placement: (operation: string) => this.placements.get(operation),
+      blank: (kind: string) => [...this.makers.values()].some(maker => maker.blank === true && maker.kind === kind),
     }
     ctx.effect(() => ctx.dvProject.registerComponent('canvas'), 'dvCanvasNodes component')
     ctx.effect(() => ctx.dvProject.registerReducer('canvas', canvasReducer(registered)), 'dvCanvasNodes reducer')

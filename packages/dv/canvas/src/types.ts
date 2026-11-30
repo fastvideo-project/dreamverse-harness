@@ -63,6 +63,12 @@ export interface NodeMaker {
   column: number
   /** Whether a record of the operations makes a node; absent means every record does. */
   makes?(record: { params: Record<string, unknown>; status: RecordStatus }): boolean
+  /**
+   * Whether the nodes of `kind` are blank: the first record based on such a node becomes its next version whatever
+   * maker names that record's operation, and the node takes that maker's kind, so a blank node that an image generation
+   * fills becomes an image node. Absent means false.
+   */
+  blank?: boolean
 }
 
 /**

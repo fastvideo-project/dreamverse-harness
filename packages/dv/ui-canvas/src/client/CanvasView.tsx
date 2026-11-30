@@ -6,7 +6,10 @@
  * of a resize from a corner handle of the selected node writes one `canvas.node_position` record, so undo reverts it; the
  * canvas draws the new box at once and drops it again when the write is refused. A node's right-click menu, the trash
  * button of its editor, and Delete or Backspace on the selected node remove it from the canvas with one
- * `canvas.node_remove` record after the user confirms. F2 on the selected node, its menu's Rename item, or a click on
+ * `canvas.node_remove` record after the user confirms. A right click on the empty canvas opens the canvas's menu:
+ * Upload imports local files as canvas imports with their nodes at the click point, and Add node opens a page of the
+ * registered node creators (`dvCanvas.creators`), whose write makes a blank node that the canvas moves to the click
+ * point. F2 on the selected node, its menu's Rename item, or a click on
  * the editor's title renames the node with one `canvas.node_rename` record, drawn at once the same way. The viewport
  * is view state, stored
  * per project through `/api/dv/canvas/layout`. The opened versions are kept per project in `localStorage` for the unseen
@@ -28,7 +31,7 @@ import { useZoomPresence } from '@dv/ui-kit/zoom.ts'
 import type { CanvasViewport, NodePosition, NodeSpot } from '../canvas-layout.ts'
 import { cardsOf } from './agent-canvas.ts'
 import type { CanvasViews } from './agent-canvas.ts'
-import type { CanvasRequest, EditorHost, NodeAction, NodeHost, NodeView, RerunRequest } from './contract/index.ts'
+import type { CanvasRequest, EditorHost, NodeAction, NodeCreator, NodeHost, NodeView, RerunRequest } from './contract/index.ts'
 import { boxOf as storedBox, buildCanvasGraph, isFinished, previewOf, withNames } from './graph.ts'
 import type { CanvasEdge, CanvasNode, CanvasRegistrations } from './graph.ts'
 import { cardHeight, edgeAnchorY, NodeCard, NodeMenu, textScaleAt, TypeLabelBody } from './NodeCard.tsx'
@@ -42,6 +45,7 @@ import type { ResizeCorner } from './resize.ts'
 /** The registered descriptors that the canvas draws with. */
 export interface CanvasDescriptors extends CanvasRegistrations {
   actions: readonly NodeAction[]
+  creators: readonly NodeCreator[]
 }
 
 /** Props of {@link CanvasView}. */
@@ -285,6 +289,11 @@ export function CanvasView(
   const [seen, setSeen] = useState<{ project: string; seen: Seen } | null>(null)
   // The node whose right-click menu is open, at the click point in px from the canvas's top-left corner.
   const [menu, setMenu] = useState<{ node: string; x: number; y: number } | null>(null)
+  // The empty canvas's right-click menu: the click point in px, the canvas point under it, and the page it shows.
+  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number; point: NodeSpot; page: 'root' | 'add' } | null>(null)
+  // The file chooser of the menu's Upload item, and the canvas point its files go to.
+  const uploadInput = useRef<HTMLInputElement | null>(null)
+  const uploadPoint = useRef<NodeSpot | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const container = useRef<HTMLDivElement | null>(null)
@@ -305,6 +314,8 @@ export function CanvasView(
   const autoFit = useRef(false)
   // Imported or dropped assets waiting for their node to appear, with the canvas point they were dropped at.
   const pendingDrops = useRef(new Map<string, NodeSpot>())
+  // Nodes that the menu's Add node created, by node ID, waiting to appear, with the canvas point of the right click.
+  const pendingNodes = useRef(new Map<string, NodeSpot>())
   const [dragOver, setDragOver] = useState(false)
   // The node the user last dragged or dropped is drawn above the others.
   const [topNode, setTopNode] = useState<string | null>(null)
@@ -412,17 +423,21 @@ export function CanvasView(
     return () => { window.removeEventListener('keydown', onKey) }
   }, [editing, stacked])
 
-  // A press outside the node menu, Escape, and a pan or zoom close the menu.
+  // A press outside the open menu, Escape, and a pan or zoom close the menu.
+  const menuOpen = menu !== null || canvasMenu !== null
   useEffect(() => {
-    if (menu === null) return
+    if (!menuOpen) return
     const close = (event: Event): void => {
-      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !(event.target instanceof Node && menuRef.current?.contains(event.target) === true)) setMenu(null)
+      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !(event.target instanceof Node && menuRef.current?.contains(event.target) === true)) {
+        setMenu(null)
+        setCanvasMenu(null)
+      }
     }
     window.addEventListener('pointerdown', close)
     window.addEventListener('keydown', close)
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close) }
-  }, [menu])
-  useEffect(() => { setMenu(null) }, [viewport])
+  }, [menuOpen])
+  useEffect(() => { setMenu(null); setCanvasMenu(null) }, [viewport])
 
   // A node that leaves the list, such as after a removal, takes its selection, editor and menu with it.
   useEffect(() => {
@@ -579,6 +594,12 @@ export function CanvasView(
       pendingDrops.current.delete(assetId)
       placeNode(node, spot)
     }
+    for (const [id, spot] of pendingNodes.current) {
+      const node = current.nodes.find(entry => entry.id === id)
+      if (node === undefined) continue
+      pendingNodes.current.delete(id)
+      placeNode(node, spot)
+    }
   }, [placeNode])
   useEffect(() => { placePending() }, [graph, placePending])
 
@@ -687,13 +708,15 @@ export function CanvasView(
     const current = gesture.current
     gesture.current = null
     if (current === null) return
-    // A click on a node selects it; a second click on the same node soon after opens its editor.
+    // A click on a node selects it; a second click on the same node soon after opens its editor, and so does one click on
+    // a node whose type opens on click.
     if (current.kind === 'node' && !current.moved) {
       setSelected(current.id)
       const previous = lastClick.current
       const at = Date.now()
       lastClick.current = { id: current.id, at }
-      if (previous !== null && previous.id === current.id && at - previous.at <= DOUBLE_CLICK_MS) {
+      const opensOnClick = graph?.nodes.find(candidate => candidate.id === current.id)?.nodeType.opensOnClick === true
+      if (opensOnClick || (previous !== null && previous.id === current.id && at - previous.at <= DOUBLE_CLICK_MS)) {
         lastClick.current = null
         setEditing(current.id)
       }
@@ -775,17 +798,73 @@ export function CanvasView(
     removeNode(node)
   }
   /**
-   * A right click on a node selects it and opens its menu at the pointer; elsewhere the browser's menu opens.
+   * The canvas point under a pointer event, raised by `DROP_OFFSET_Y` so that a node placed there has its caption under
+   * the pointer.
+   * @param event - the pointer event inside the canvas.
+   * @param element - the canvas element.
+   * @returns the point in canvas units.
+   */
+  const pointAt = (event: { clientX: number; clientY: number }, element: Element): NodeSpot => {
+    const rect = element.getBoundingClientRect()
+    const view = viewportRef.current
+    return { x: (event.clientX - rect.left - view.x) / view.zoom, y: (event.clientY - rect.top - view.y) / view.zoom - DROP_OFFSET_Y }
+  }
+  /**
+   * A right click on a node selects it and opens its menu at the pointer. A right click on the empty canvas, while no
+   * editor is open, opens the canvas's menu there; on the zoom bar, a menu or a notice the browser's menu opens.
    * @param event - the right click inside the canvas.
    */
   const onContextMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
-    const card = (event.target as Element).closest('[data-node-id]')
+    const target = event.target as Element
+    const card = target.closest('[data-node-id]')
     const node = graph?.nodes.find(candidate => candidate.id === card?.getAttribute('data-node-id'))
-    if (node === undefined) return
-    event.preventDefault()
     const rect = event.currentTarget.getBoundingClientRect()
-    setSelected(node.id)
-    setMenu({ node: node.id, x: event.clientX - rect.left, y: event.clientY - rect.top })
+    const at = { x: event.clientX - rect.left, y: event.clientY - rect.top }
+    if (node !== undefined) {
+      event.preventDefault()
+      setSelected(node.id)
+      setCanvasMenu(null)
+      setMenu({ node: node.id, ...at })
+      return
+    }
+    if (graph === null || card !== null || editing !== null || stacked !== null) return
+    if (target.closest('[role="toolbar"], [role="menu"], [role="alert"]') !== null) return
+    event.preventDefault()
+    setMenu(null)
+    setCanvasMenu({ ...at, point: pointAt(event, event.currentTarget), page: 'root' })
+  }
+  /**
+   * Import local files as canvas imports, which put each asset on the canvas, and move each new node to a point that
+   * starts at `point` and steps down and right per file.
+   * @param files - the files.
+   * @param point - the canvas point of the first node.
+   */
+  const importAt = (files: readonly File[], point: NodeSpot): void => {
+    files.forEach((file, index) => {
+      const position = { x: point.x + index * 32, y: point.y + index * 32 }
+      void run(async () => {
+        // An import from the canvas also puts the asset on the canvas.
+        const assetId = (await client.importAsset(projectId, file, 'canvas', session)).asset
+        pendingDrops.current.set(assetId, position)
+        placePending()
+      })
+    })
+  }
+  /**
+   * Run a node creator's write and move its node to a canvas point once it appears.
+   * @param creator - the creator.
+   * @param point - the canvas point of the right click.
+   */
+  const createNode = (creator: NodeCreator, point: NodeSpot): void => {
+    if (graph === null) return
+    const request = creator.request(graph.state)
+    void run(async () => {
+      const record = await client.runOperation(canvasRequest(request))
+      const failure = record.error?.message
+      if (failure !== undefined) throw new Error(failure)
+      pendingNodes.current.set(record.id, point)
+      placePending()
+    })
   }
   /**
    * Start a rerun of a version and wait for the node's new version, which the canvas reveals as soon as the project
@@ -839,12 +918,7 @@ export function CanvasView(
     if (!accepts(event)) return
     event.preventDefault()
     event.stopPropagation()
-    const rect = event.currentTarget.getBoundingClientRect()
-    const view = viewportRef.current
-    const point = {
-      x: (event.clientX - rect.left - view.x) / view.zoom,
-      y: (event.clientY - rect.top - view.y) / view.zoom - DROP_OFFSET_Y,
-    }
+    const point = pointAt(event, event.currentTarget)
     setNotice(null)
     const assetId = event.dataTransfer.getData(DV_ASSET_DRAG_TYPE)
     if (assetId !== '') {
@@ -855,14 +929,7 @@ export function CanvasView(
       void run(() => placeAsset(assetId))
       return
     }
-    Array.from(event.dataTransfer.files).forEach((file, index) => {
-      const position = { x: point.x + index * 32, y: point.y + index * 32 }
-      void run(async () => {
-        // An import from the canvas also puts the asset on the canvas.
-        const assetId = (await client.importAsset(projectId, file, 'canvas', session)).asset
-        pendingDrops.current.set(assetId, position)
-      })
-    })
+    importAt(Array.from(event.dataTransfer.files), point)
   }
 
   // The surface is the app background under a dot grid that pans and zooms with the nodes.
@@ -978,6 +1045,7 @@ export function CanvasView(
       },
       openNode: setStacked,
       close,
+      importInto: (basedOn, file) => { void run(() => client.importAsset(projectId, file, 'canvas', session, basedOn)) },
     }
     const shown = (action: string | null): NodeHost['rerun'] => (request) => { void run(() => rerun(request, action)) }
     const editor: Omit<EditorHost, 'pickAssets'> = {
@@ -991,7 +1059,8 @@ export function CanvasView(
         return imported
       },
     }
-    return { card: { run: services.run, rerun: shown(null) }, action: id => ({ ...services, rerun: shown(id) }), editor }
+    const card = { run: services.run, rerun: shown(null), importInto: services.importInto }
+    return { card, action: id => ({ ...services, rerun: shown(id) }), editor }
   }
   /**
    * The items of a node's right-click menu: the node actions that show on it, then 从画布移除. Every menu item of the
@@ -1012,6 +1081,23 @@ export function CanvasView(
     ]
   }
   const menuNode = menu === null ? undefined : graph?.nodes.find(node => node.id === menu.node)
+  /**
+   * The items of the empty canvas's menu: Upload and Add node on its first page, the node creators by `order` on the
+   * Add node page.
+   * @param open - the open menu.
+   * @returns the items, top first.
+   */
+  const canvasMenuItems = (open: NonNullable<typeof canvasMenu>): NodeMenuItem[] => {
+    if (open.page === 'add') {
+      return descriptors.creators.toSorted((a, b) => a.order - b.order).map(creator => ({
+        id: creator.id, label: creator.label(), run: () => { setCanvasMenu(null); createNode(creator, open.point) },
+      }))
+    }
+    return [
+      { id: 'upload', label: t('canvasMenu.upload'), run: () => { setCanvasMenu(null); uploadPoint.current = open.point; uploadInput.current?.click() } },
+      { id: 'add', label: t('canvasMenu.addNode'), opensPage: true, disabled: descriptors.creators.length === 0, run: () => { setCanvasMenu({ ...open, page: 'add' }) } },
+    ]
+  }
   /** The props that the editor of the open node and the stacked editor share. */
   const sharedEditorProps = (shown: NonNullable<typeof graph>, node: CanvasNode, close: () => void) => {
     const view = viewFor(node)
@@ -1049,6 +1135,22 @@ export function CanvasView(
       {menu !== null && menuNode !== undefined
         ? <NodeMenu key={`${menu.node}@${String(menu.x)},${String(menu.y)}`} at={menu} area={area} items={menuItems(menuNode)} label={t('menu.label')} menuRef={menuRef} />
         : null}
+      {canvasMenu !== null
+        ? (
+          <NodeMenu
+            key={`canvas:${canvasMenu.page}@${String(canvasMenu.x)},${String(canvasMenu.y)}`} at={canvasMenu} area={area}
+            items={canvasMenuItems(canvasMenu)} label={t(canvasMenu.page === 'add' ? 'canvasMenu.addLabel' : 'canvasMenu.label')} menuRef={menuRef}
+          />
+        )
+        : null}
+      <input
+        ref={uploadInput} type="file" multiple hidden data-testid="dv-canvas-upload" tabIndex={-1}
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? [])
+          event.currentTarget.value = ''
+          if (files.length > 0 && uploadPoint.current !== null) importAt(files, uploadPoint.current)
+        }}
+      />
       {notice !== null ? <p role="alert" style={{ position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)', margin: 0, padding: '6px 10px', borderRadius: 'var(--dv-radius-md)', background: 'var(--dv-surface-1)', border: '1px solid var(--dv-danger)', color: 'var(--dv-danger)', fontSize: 13, lineHeight: '20px', zIndex: 12 }}>{notice}</p> : null}
       <div role="toolbar" aria-label={t('canvas.zoom')} style={{ ...floating, position: 'absolute', left: 16, bottom: 16, display: 'flex', alignItems: 'center', gap: 2, padding: 4, borderRadius: 10 }} onPointerDown={(event) => { event.stopPropagation() }}>
         <button type="button" className="dv-canvas-btn" aria-label={t('canvas.zoomOut')} title={t('canvas.zoomOut')} style={toolButton} onClick={() => { zoomBy(1 / 1.2) }}>

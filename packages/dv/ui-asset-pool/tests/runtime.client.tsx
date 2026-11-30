@@ -92,6 +92,7 @@ export function recordingHost(calls: string[]): EditorHost {
     pickAssets: (chosen) => { log('pickAssets', ...chosen) },
     preview: (asset) => { log('preview', asset) },
     importFiles: (files) => { log('importFiles', ...files.map(file => file.name)); return Promise.resolve([]) },
+    importInto: (basedOn, file) => { log('importInto', basedOn, file.name) },
     openNode: (nodeId) => { log('openNode', nodeId) },
     close: () => { log('close') },
   }

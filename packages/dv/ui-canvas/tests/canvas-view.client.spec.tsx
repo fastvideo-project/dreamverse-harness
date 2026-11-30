@@ -657,8 +657,8 @@ describe('removing a node', () => {
     await runtime.dispose()
   })
 
-  it('closes the menu on Escape, on a press outside it, and on a zoom, and opens none on empty canvas', async () => {
-    const { runtime, view, node, canvasOf } = await mountCanvas()
+  it('closes the menu on Escape, on a press outside it, and on a zoom', async () => {
+    const { runtime, view, node } = await mountCanvas()
     await waitFor(() => { node('g1') })
     const open = (): void => { fireEvent.contextMenu(node('g1'), { clientX: 300, clientY: 200 }) }
     open()
@@ -674,9 +674,63 @@ describe('removing a node', () => {
     open()
     fireEvent.click(view.getByRole('button', { name: zh['canvas.zoomIn'] }))
     expect(view.queryByRole('menu')).toBeNull()
+    await runtime.dispose()
+  })
+
+  it('opens the canvas menu on the empty canvas, whose Add node page makes a blank node of a creator at the click point', async () => {
+    const { runtime, view, node, server, canvasOf } = await mountCanvas()
+    await waitFor(() => { node('g1') })
     const empty = createEvent.contextMenu(canvasOf(), { clientX: 700, clientY: 500 })
     fireEvent(canvasOf(), empty)
-    expect([view.queryByRole('menu'), empty.defaultPrevented]).toEqual([null, false])
+    const labels = (): Array<string | null> => within(menuOf(view)).getAllByRole('menuitem').map(item => item.textContent)
+    expect([empty.defaultPrevented, menuOf(view).getAttribute('aria-label'), labels()])
+      .toEqual([true, zh['canvasMenu.label'], [zh['canvasMenu.upload'], `${zh['canvasMenu.addNode']}›`]])
+    fireEvent.click(within(menuOf(view)).getByRole('menuitem', { name: zh['canvasMenu.addNode'] }))
+    // The asset pool UI registers its empty image, video and audio nodes.
+    expect([menuOf(view).getAttribute('aria-label'), labels()]).toEqual([zh['canvasMenu.addLabel'], ['图片', '视频', '音频']])
+    fireEvent.click(within(menuOf(view)).getByRole('menuitem', { name: '视频' }))
+    expect(view.queryByRole('menu')).toBeNull()
+    await waitFor(() => { expect(server.positionWrites.length).toBe(1) })
+    const write = server.writes.find(each => (each.body as { operation?: string }).operation === 'asset.placeholder')
+    expect(write?.body).toMatchObject({ project: 'p1', surface: 'canvas', session: 's5', params: { media: 'video' } })
+    const moved = server.positionWrites[0] as { node: string; x: number; y: number }
+    // The node's caption lands under the pointer: its top edge at the click, centered on it at the default width 208.
+    expect([moved.node.startsWith('new-'), moved.x, moved.y]).toEqual([true, 700 - 208 / 2, 460])
+    await waitFor(() => { expect(node(moved.node).getAttribute('data-node-type')).toBe('blank') })
+    // A blank node opens its editor on one click.
+    fireEvent.pointerDown(node(moved.node), { button: 0, clientX: 5, clientY: 5, pointerId: 1 })
+    fireEvent.pointerUp(canvasOf(), { pointerId: 1 })
+    expect(view.getByTestId('dv-canvas-node-editor').getAttribute('aria-label')).toBe(node(moved.node).getAttribute('aria-label'))
+    await runtime.dispose()
+  })
+
+  it('imports the files that the canvas menu\'s Upload chooses, with their nodes at the click point', async () => {
+    const { runtime, view, node, server, canvasOf } = await mountCanvas()
+    await waitFor(() => { node('g1') })
+    fireEvent.contextMenu(canvasOf(), { clientX: 400, clientY: 300 })
+    const input = view.getByTestId('dv-canvas-upload') as HTMLInputElement
+    const chooser = vi.spyOn(input, 'click').mockImplementation(() => {})
+    fireEvent.click(within(menuOf(view)).getByRole('menuitem', { name: zh['canvasMenu.upload'] }))
+    expect(chooser).toHaveBeenCalledTimes(1)
+    expect(view.queryByRole('menu')).toBeNull()
+    fireEvent.change(input, { target: { files: [new File(['x'], 'chosen.png', { type: 'image/png' })] } })
+    await waitFor(() => { expect(server.positionWrites.length).toBe(1) })
+    expect(server.imports).toEqual([{ project: 'p1', name: 'chosen.png', mime: 'image/png', surface: 'canvas', session: 's5' }])
+    const moved = server.positionWrites[0] as { node: string; x: number; y: number }
+    expect([moved.node, moved.x, moved.y]).toEqual(['imp1', 400 - 208 / 2, 260])
+    await runtime.dispose()
+  })
+
+  it('leaves the browser menu on the zoom bar and while an editor is open', async () => {
+    const { runtime, view, node, open, canvasOf } = await mountCanvas()
+    await waitFor(() => { node('g1') })
+    const onBar = createEvent.contextMenu(view.getByRole('toolbar', { name: zh['canvas.zoom'] }), { clientX: 20, clientY: 20 })
+    fireEvent(view.getByRole('toolbar', { name: zh['canvas.zoom'] }), onBar)
+    expect([onBar.defaultPrevented, view.queryByRole('menu')]).toEqual([false, null])
+    await open('g1')
+    const behind = createEvent.contextMenu(canvasOf(), { clientX: 700, clientY: 500 })
+    fireEvent(canvasOf(), behind)
+    expect([behind.defaultPrevented, view.queryByRole('menu')]).toEqual([false, null])
     await runtime.dispose()
   })
 

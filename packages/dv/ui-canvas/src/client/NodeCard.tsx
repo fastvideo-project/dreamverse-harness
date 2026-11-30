@@ -250,7 +250,7 @@ export function TypeLabelBody({ label, textScale }: { label: string; textScale: 
   return <span style={{ ...CARD_SURFACE, display: 'flex', alignItems: 'center', padding: '0 10px', fontSize: Math.round(12 * textScale), color: 'var(--dv-text-2)' }}>{label}</span>
 }
 
-/** One item of a node's right-click menu. */
+/** One item of a right-click menu of the canvas: a node's menu or the menu of the empty canvas. */
 export interface NodeMenuItem {
   id: string
   label: string
@@ -258,6 +258,8 @@ export interface NodeMenuItem {
   danger?: boolean
   /** The key that does the same on the selected node: the glyph at the item's end and its `aria-keyshortcuts`. */
   shortcut?: { glyph: string; keys: string }
+  /** The item opens another page of the menu: a chevron at its end and `aria-haspopup`. */
+  opensPage?: boolean
   disabled?: boolean
   run: () => void
 }
@@ -279,8 +281,8 @@ export interface NodeMenuProps {
 const MENU_MARGIN = 8
 
 /**
- * A node's right-click menu, in the timeline tab menu's style: one row per item, opening at the pointer and moved left
- * or up of it when the canvas area has no room on the right or below.
+ * A right-click menu of the canvas, a node's or the empty canvas's, in the timeline tab menu's style: one row per item,
+ * opening at the pointer and moved left or up of it when the canvas area has no room on the right or below.
  * @param props - the click point, the canvas area, the items, the label and the menu ref.
  * @returns the element.
  */
@@ -305,12 +307,13 @@ export function NodeMenu({ at, area, items, label, menuRef }: NodeMenuProps): Re
       {items.map(item => (
         <button
           key={item.id} type="button" role="menuitem" className="dv-canvas-btn" disabled={item.disabled}
-          aria-keyshortcuts={item.shortcut?.keys}
+          aria-keyshortcuts={item.shortcut?.keys} aria-haspopup={item.opensPage === true ? 'menu' : undefined}
           style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%', height: 32, padding: '0 10px', border: 'none', borderRadius: 'var(--dv-radius-md)', fontFamily: 'inherit', fontSize: 13, lineHeight: '20px', textAlign: 'left', cursor: item.disabled === true ? 'default' : 'pointer', opacity: item.disabled === true ? 0.6 : 1, color: item.danger === true ? 'var(--dv-danger)' : 'var(--dv-text)' }}
           onClick={item.run}
         >
           <span style={{ flex: 1 }}>{item.label}</span>
           {item.shortcut === undefined ? null : <span aria-hidden="true" style={{ ...mono, fontSize: 12, color: 'var(--dv-text-2)' }}>{item.shortcut.glyph}</span>}
+          {item.opensPage === true ? <span aria-hidden="true" style={{ fontSize: 14, color: 'var(--dv-text-2)' }}>›</span> : null}
         </button>
       ))}
     </div>

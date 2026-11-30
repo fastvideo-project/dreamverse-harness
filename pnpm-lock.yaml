@@ -8035,6 +8035,9 @@ importers:
       '@dv/ui-canvas':
         specifier: workspace:*
         version: link:../ui-canvas
+      '@dv/ui-composer':
+        specifier: workspace:*
+        version: link:../ui-composer
       '@dv/ui-kit':
         specifier: workspace:*
         version: link:../ui-kit

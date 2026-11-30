@@ -18,12 +18,17 @@
  *   `dvFfmpeg`;
  * - `asset.place`: assets go on the canvas as `asset` nodes; it exists while the canvas service `dvCanvasNodes` of
  *   `@dv/canvas` is loaded, and `canvas.node_remove` of that service takes an asset node off the canvas again, with
- *   the asset left in the pool.
+ *   the asset left in the pool;
+ * - `asset.placeholder`: an empty `blank` node that takes one image, video or audio file; an `asset.import` whose
+ *   `based_on` is the node's record fills it and makes it an `asset` node, and the import refuses a file of another
+ *   media type; a generation whose `based_on` is the node's record fills it as well and gives it the generation's kind.
+ *   It exists while `dvCanvasNodes` is loaded.
  *
  * `dvProject` turns each operation into its agent tool (`dv_asset_import`, `dv_asset_grab_still`,
- * `dv_asset_cut_segment`, `dv_asset_place`). The service registers with `dvCanvasNodes` that a finished import with
- * `place` and each placement make `asset` nodes; the `proj` slice's `created_by` names the record that created each
- * asset. While the DSH web server is mounted, the service serves `GET /dv/assets/<AssetId>`.
+ * `dv_asset_cut_segment`, `dv_asset_place`, `dv_asset_placeholder`). The service registers with `dvCanvasNodes` that a
+ * finished import with `place` and each placement make `asset` nodes, and each finished placeholder a blank node; the `proj` slice's
+ * `created_by` names the record that created each asset. While the DSH web server is mounted, the service serves
+ * `GET /dv/assets/<AssetId>`.
  *
  * @module @dv/asset-pool
  */
@@ -120,6 +125,9 @@ function lastFrameAttempts(videoDurationSec: number | null): string[][] {
  * @param fallback - the text for anything else.
  * @returns the text.
  */
+/** The media types of the files an empty asset node takes. */
+const PLACEHOLDER_MEDIA = ['image', 'video', 'audio'] as const
+
 function text(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback
 }
@@ -154,6 +162,10 @@ export default class DvAssetPool extends Service {
       canvas.effect(() => canvas.dvCanvasNodes.registerPlacement({ place: 'asset.place', kind: 'asset', column: 0 }),
         'dvAssetPool canvas placements')
       canvas.effect(() => canvas.dvProject.registerOperation(this.placeOperation()), 'dvAssetPool asset.place')
+      canvas.effect(() => canvas.dvCanvasNodes.registerMaker({
+        operations: ['asset.placeholder'], kind: 'blank', column: 0, blank: true, makes: record => record.status === 'done',
+      }), 'dvAssetPool canvas placeholders')
+      canvas.effect(() => canvas.dvProject.registerOperation(this.placeholderOperation()), 'dvAssetPool asset.placeholder')
     })
     ctx.inject(['webServer'], (webCtx) => {
       webCtx.effect(() => webCtx.webServer.register({
@@ -413,6 +425,18 @@ export default class DvAssetPool extends Service {
       deterministic: true,
       resource: 'none',
       summarize: record => `imported ${text(record.params['name'], basename(text(record.params['path'], 'bytes')))}`,
+      precondition: (request): Promise<void> => {
+        // An import that fills an empty asset node takes only a file of the node's media type.
+        if (request.based_on === undefined || request.based_on === null) return Promise.resolve()
+        const base = this.ctx.dvProject.getRecord(request.project, request.based_on)
+        const media = text(base.params['media'])
+        const mime = text(request.params['mime'])
+        if (base.operation === 'asset.placeholder' && !mime.startsWith(`${media}/`)) {
+          throw new ProjectError('invalid_params', `This node takes ${/^[aeiou]/.test(media) ? 'an' : 'a'} ${media} file; `
+            + `${text(request.params['name'], 'the file')} is ${mime}.`)
+        }
+        return Promise.resolve()
+      },
       execute: async (context): Promise<OperationResult> => {
         const path = text(context.params['path'])
         const base64 = text(context.params['base64'])
@@ -461,6 +485,30 @@ export default class DvAssetPool extends Service {
         if (assets.every(asset => placed[asset] !== undefined)) throw new ProjectError('invalid_params', 'Every asset is already on the canvas.')
         return Promise.resolve()
       },
+      execute: (): Promise<OperationResult> => Promise.resolve({ outputs: [] }),
+    }
+  }
+
+  /**
+   * The `asset.placeholder` operation: an empty blank node for one file of a media type. The node takes the file as its
+   * next version through an `asset.import` or a generation whose `based_on` is this record.
+   * @returns the operation spec.
+   */
+  private placeholderOperation(): OperationSpec {
+    return {
+      name: 'asset.placeholder',
+      component: 'asset',
+      version: '1',
+      description: 'Put an empty node on the canvas that the user fills with one image, video or audio file, uploaded or '
+        + 'generated into it. Use it when the user asks for an empty node.',
+      inputs: {},
+      params: {
+        media: { type: 'string', enum: PLACEHOLDER_MEDIA, required: true, description: 'The type of file the node takes.' },
+      },
+      outputs: [],
+      deterministic: false,
+      resource: 'none',
+      summarize: record => `added an empty ${text(record.params['media'])} node to the canvas`,
       execute: (): Promise<OperationResult> => Promise.resolve({ outputs: [] }),
     }
   }

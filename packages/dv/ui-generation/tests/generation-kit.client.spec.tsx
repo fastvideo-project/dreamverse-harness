@@ -257,13 +257,13 @@ describe('defineGenerationUi apply', () => {
     })
     await runtime.mount({ inject: [...rival.inject], apply: rival.apply })
     const keys = (name: 'dv.canvas.card' | 'dv.canvas.editor' | 'tool.call.toolview') =>
-      runtime.slots.entries(name).map(entry => entry.options.key).filter(key => key !== 'asset')
+      runtime.slots.entries(name).map(entry => entry.options.key).filter(key => key !== 'asset' && key !== 'blank')
     expect({
       types: canvas.nodeTypes.getSnapshot().map(type => type.type), actions: canvas.actions.getSnapshot().map(action => action.id),
       card: keys('dv.canvas.card'), editor: keys('dv.canvas.editor'), chat: keys('tool.call.toolview'),
       history: rows.getSnapshot().map(row => row.match),
     }).toEqual({
-      types: ['asset', 'test_take'], actions: ['@dv/ui-test-take:test_take:retry'],
+      types: ['asset', 'blank', 'test_take'], actions: ['@dv/ui-test-take:test_take:retry'],
       card: ['test_take'], editor: ['test_take'], chat: ['dv_shot_render', 'dv_clip_extend', 'dv_image_generate'],
       history: ['shot.render', 'clip.extend', 'image.generate'],
     })
@@ -292,7 +292,7 @@ describe('defineGenerationUi apply', () => {
       'tool.call.toolview': { kind: 'keyed', scope: 'session', inject: { hooks: { toolCallArgumentsPartial: () => () => '' } } },
     })
     const keyed = (name: 'dv.canvas.card' | 'dv.canvas.editor' | 'tool.call.toolview') =>
-      runtime.slots.entries(name).map(entry => entry.options.key).filter(key => key !== 'asset')
+      runtime.slots.entries(name).map(entry => entry.options.key).filter(key => key !== 'asset' && key !== 'blank')
     const registered = () => ({
       types: canvas.nodeTypes.getSnapshot().filter(type => type.id === '@dv/ui-test-take').map(type => type.type),
       actions: canvas.actions.getSnapshot().map(action => action.id).filter(id => id.startsWith('@dv/ui-test-take:')),

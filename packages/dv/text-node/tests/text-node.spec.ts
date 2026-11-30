@@ -140,6 +140,19 @@ describe('dvTextNode', () => {
     expect(canvas.nodes[brandString<NodeId>(first.record)]).toMatchObject({ kind: 'text', versions: [first.record, second.record] })
   })
 
+  it('makes an empty text node from a canvas write of version 1 with an empty body, which a later write fills', async () => {
+    const fixture = await start()
+    const { record } = await fixture.ctx.dvProject.run({
+      project: fixture.project, operation: 'textnode.write', params: { path: 'untitled.md', body: '', base_version: 0 }, inputs: [],
+      actor: 'user', surface: 'canvas', session: null, turn: null, tool_call: null, intent: 'add the empty text node untitled.md',
+    })
+    expect(record).toMatchObject({ status: 'done', report: { path: 'untitled.md', version: 1, chars: 0 } })
+    const canvas = fixture.ctx.dvProject.getState(fixture.project).components.canvas
+    expect(canvas.nodes[record?.id as never]).toMatchObject({ kind: 'text', versions: [record?.id] })
+    await fixture.call('dv_textnode_write', { path: 'untitled.md', body: '# Beats', base_version: 1 })
+    expect(fixture.ctx.dvProject.getState(fixture.project).components.canvas.nodes[record?.id as never]?.versions).toHaveLength(2)
+  })
+
   it('lists each text node in the project summary with its metadata and without its body', async () => {
     const fixture = await start()
     await fixture.call('dv_textnode_write', { path: 'episodes/ep001/script.md', base_version: 0, body: '# Episode one\n\nShe runs.\n', title: 'EP001 script' })

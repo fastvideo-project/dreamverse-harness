@@ -1,10 +1,10 @@
 /**
- * The `dvCanvas` service that the canvas provides: its four registries.
+ * The `dvCanvas` service that the canvas provides: its five registries.
  *
  * @module @dv/ui-canvas/dv-canvas
  */
 import { createRegistry, type VersionKind } from '@dv/ui-kit/registries.ts'
-import type { DvCanvas, NodeAction, NodeType, RecordsInUse } from './contract/index.ts'
+import type { DvCanvas, NodeAction, NodeCreator, NodeType, RecordsInUse } from './contract/index.ts'
 
 /**
  * Create empty canvas registries.
@@ -16,5 +16,6 @@ export function createDvCanvas(): DvCanvas {
     recordsInUse: createRegistry<RecordsInUse>(uses => [uses.id], uses => uses.id),
     versionKinds: createRegistry<VersionKind>(kind => [kind.kind], kind => `the version kind ${kind.kind}`),
     actions: createRegistry<NodeAction>(action => [action.id], action => action.id.replace(/:.*/su, '')),
+    creators: createRegistry<NodeCreator>(creator => [creator.id], creator => creator.id.replace(/:.*/su, '')),
   }
 }

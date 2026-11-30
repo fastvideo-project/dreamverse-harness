@@ -11,11 +11,13 @@ const makers: NodeMaker[] = [
   { operations: ['shot.render'], kind: 'shot', column: 2 },
   { operations: ['character.create'], kind: 'character', column: 0 },
   { operations: ['asset.import'], kind: 'asset', column: 0, makes: record => record.params['place'] === true },
+  { operations: ['asset.placeholder'], kind: 'blank', column: 0, blank: true },
 ]
 const placement: AssetPlacement = { place: 'asset.place', kind: 'asset', column: 0 }
 const reducer = canvasReducer({
   maker: operation => makers.find(maker => maker.operations.includes(operation)),
   placement: operation => operation === placement.place ? placement : undefined,
+  blank: kind => makers.some(maker => maker.blank === true && maker.kind === kind),
 })
 
 let counter = 0
@@ -85,6 +87,20 @@ describe('canvasReducer', () => {
       `${shot.id} shot [${shot.id}] ${String(2 * COLUMN)},0 null×null`,
       `${character.id} character [${character.id}] 0,0 null×null`,
     ])
+  })
+
+  it('turns a blank node into a node of the kind of the first maker\'s record based on it, and keeps that kind afterwards', () => {
+    const blank = record('asset.placeholder')
+    const shot = record('shot.render', { based_on: blank.id, outputs: [brandString<AssetId>('v1')] })
+    const character = record('character.create', { based_on: shot.id })
+    const slice = reduceAll([blank, shot, character])
+    expect(nodesOf(slice)).toEqual([
+      `${blank.id} shot [${blank.id},${shot.id}] 0,0 null×null`,
+      `${character.id} character [${character.id}] 0,${String(ROW)} null×null`,
+    ])
+    expect(slice.assets).toEqual({ v1: blank.id })
+    const edit = record('note.edit', { based_on: blank.id })
+    expect(nodesOf(reduceAll([blank, edit]))[0]).toBe(`${blank.id} blank [${blank.id},${edit.id}] 0,0 null×null`)
   })
 
   it('moves a node for a position record based on it, and places assets for a placement record based on a node, without a version', () => {

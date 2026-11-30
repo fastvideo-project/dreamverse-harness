@@ -34,6 +34,7 @@ kind: "package-reference"
 | 描述符 | 注册表 | 值 |
 | --- | --- | --- |
 | `textNodeType` | `dvCanvas.nodeTypes` | `id: '@dv/ui-text-node'`、`type: 'text'`（`@dv/text-node` 为一个路径的第一次 `textnode.write` 注册的 kind）、标签 `文本` / `Text`、颜色 `var(--dv-node-5)`；对一个版本，标题是报告的 `title`（否则是路径），`sizing` 为窗口节点，默认 208 × 84（四行开头文字），至少 104 × 36（一行开头文字）；画框越大，显示的开头文字越多 |
+| `textCreator` | `dvCanvas.creators` | `id: '@dv/ui-text-node:text'`，标签 文本 / Text，order 10（画布菜单"添加节点"页的第一项）；其写入是版本 1（`base_version: 0`）、`body` 为空的 `textnode.write`，路径取 `untitled.md`、`untitled-2.md`……（中文界面为 `未命名.md`……）中状态里没有文本节点使用的第一个，用户随后在节点的编辑器中写入内容 |
 | `TextCard` | `dv.canvas.card` 插槽 | 键 `text`；版本 Markdown 的开头几行，从 `/dv/assets/<asset>` 读取，每个素材只读一次，以纯文本显示，每个引用显示为其标签 |
 | `TextEditor` | `dv.canvas.editor` 插槽 | 键 `text`；对画布版本条选中的版本，页脚，以及与卡片相同地从版本素材读取、渲染为 Markdown 的正文，其每个引用是 `@dv/ui-composer` 的 `@` 源 `dv-project` 的标签；在最新版本上，编辑 / Edit 打开带同样标签和 `@` 选择器的 `conversation.prompt` 编辑器，其菜单在编辑器下方打开，较早的版本只读 |
 | `textMentionKind` | `dvMentions.kinds` | `id: '@dv/ui-text-node'`、`kind: 'textnode'`、顺序 4、分组 `文本` / `Texts`；每个文本节点一项：URI `dv:textnode/<path>`，标签为标题，描述为第一行的前 40 个字符 |
@@ -52,7 +53,7 @@ kind: "package-reference"
 
 | 文件 | 内容 |
 | --- | --- |
-| [`src/client/index.ts`](src/client/index.ts) | 节点类型、提及类型、历史行和 `apply` |
+| [`src/client/index.ts`](src/client/index.ts) | 节点类型、"添加节点"项、提及类型、历史行和 `apply` |
 | [`src/client/TextCard.tsx`](src/client/TextCard.tsx) | 卡片正文、Markdown 读取和编辑器的版本标签 |
 | [`src/client/TextEditor.tsx`](src/client/TextEditor.tsx) | 编辑器及其保存 |
 | [`src/client/texts.ts`](src/client/texts.ts) | `textnode` 切片和记录读取函数 |
