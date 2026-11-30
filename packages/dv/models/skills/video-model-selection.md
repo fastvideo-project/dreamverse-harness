@@ -1,8 +1,12 @@
 # Video model selection
 
-Each shot renders with one video model. Each video model has a key of four fields: `modality`, `task`, `provider` and `model`. The chat input's video choice applies to subsequent generations in that conversation. Read `video_model` in project state, this conversation's choice: a named provider and model is the default; null (Auto) lets you choose. Do not ask the user to pick again for each generation. When they request a switch, call `dv_models_select` with the new provider and model before rendering. Existing renders retain their recorded model.
+Each shot renders with one video model. Each video model has a key of four fields: `modality`, `task`, `provider` and `model`. The chat input's model choices apply to subsequent generations in that conversation, one per modality. Read `video_model` in project state, this conversation's choice: a named provider and model is the default for every shot; null (Auto) lets you choose. The same holds for `image` and `audio` generations with `image_model` and `audio_model`, which are absent for Auto. Do not ask the user to pick again for each generation. When they request a switch, call `dv_models_select` with the modality and the new provider and model before generating. Existing generations retain their recorded model.
 
 Providers may expose `dv_models_status`, `dv_models_load` and `dv_models_unload`. These operate on installed weights and GPU memory; they never download weights. Generation loads its requested model automatically, serializes switching with inference, and retains compatible shared components when supported. Do not unload a running generation. Do this procedure for each shot.
+
+## Independent workers
+
+When the model and render tools accept `worker`, use the IDs of enabled workers to select a device explicitly. For example, load Pika on a chosen worker, render its assigned clip there, then unload that worker only after its generation finishes. Omit `worker` only when automatic placement is intended. Never say you cannot control placement when `worker_selection` is available. Independent shots with all inputs available can run together: emit their render calls in the same tool batch. The provider reserves one worker per generation, prefers an already loaded model, and queues when eligible workers are busy.
 
 ## Procedure
 

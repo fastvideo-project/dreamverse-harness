@@ -61,6 +61,11 @@ export interface NodeMaker {
   kind: string
   /** The layout column of new nodes, from 0 at the left. */
   column: number
+  /**
+   * The default frame size of the nodes, in canvas units, which the browser's node type of `kind` also draws. The free
+   * row of a new node keeps clear of it; absent means one layout cell.
+   */
+  size?: { width: number; height: number }
   /** Whether a record of the operations makes a node; absent means every record does. */
   makes?(record: { params: Record<string, unknown>; status: RecordStatus }): boolean
   /**
@@ -69,6 +74,12 @@ export interface NodeMaker {
    * fills becomes an image node. Absent means false.
    */
   blank?: boolean
+  /**
+   * The operation that renames the item that a node of this kind shows, such as `timeline.rename` for a timeline. A
+   * node of such a kind has no name of its own, so its card always shows the item's name: `canvas.node_rename` refuses
+   * a name for it and names this operation, and the reducer leaves the node's name null.
+   */
+  renameOperation?: string
 }
 
 /**

@@ -24,7 +24,7 @@ components     @dv/asset-pool @dv/character       chat references   @dv/chat-ref
                @dv/location @dv/style
                @dv/shot-render @dv/image-generate
                @dv/timeline @dv/inspector @dv/canvas
-               @dv/audio-generate
+               @dv/audio-generate @dv/audio-edit
   │ defineGeneration, defineReference
   ▼
 base libraries @dv/generation @dv/reference-kit
@@ -37,6 +37,7 @@ providers      @dv/fastvideo              provider fastvideo: fasth3 for tasks r
                @dv/uniserve               provider uniserve: fasth3 for task ref2v, with its own prompt skill
                @dv/sglang-diffusion       provider sglang-diffusion: qwen-image-2.1-turbo for task t2i
                @dv/sglang-omni            provider sglang-omni: fish-audio-drama-3 for task t2a, a prompt skill
+               @dv/vllm-omni              provider vllm-omni: qwen-image-2.1-turbo for t2i, qwen3-tts-customvoice for t2a
 
 bundle         @dv/bundle                 the cordis.patch.yml rows of every package above, the video-directing skill
 ```
@@ -47,22 +48,22 @@ bundle         @dv/bundle                 the cordis.patch.yml rows of every pac
 | ------ | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 注册表    | [`@dv/project`](../../packages/dv/project/README.zh.md)                                                                      | `dvProject` 服务：组件向它注册操作和归约函数，就像工具向 `ctx.tools` 注册一样。它是项目文件唯一的写入者，把每个操作变成一个 DSH 工具，注册只含规则的 `dv:project` 系统提示词段，并把项目状态消息和项目更新消息追加到每个聊天会话。                 |
 | 工作流    | `@dv/workflow-story`                                                                                                         | 以 skill 写成的制作流程，每个是调用各组件工具的顺序。                                                                                                                          |
-| 组件     | `@dv/asset-pool`、`@dv/character`、`@dv/location`、`@dv/style`、`@dv/shot-render`、`@dv/image-generate`、`@dv/audio-generate`、`@dv/timeline`、`@dv/inspector`、`@dv/canvas`   | 各自拥有一项能力的插件：它的数据（一个状态切片及其归约函数）、它的操作，以及智能体读到的关于它们的文字。外部程序经 [`@dv/ffmpeg`](../../packages/dv/ffmpeg/README.zh.md) 运行。                                     |
+| 组件     | `@dv/asset-pool`、`@dv/character`、`@dv/location`、`@dv/style`、`@dv/shot-render`、`@dv/image-generate`、`@dv/audio-generate`、`@dv/timeline`、`@dv/inspector`、`@dv/canvas`、`@dv/audio-edit` | 各自拥有一项能力的插件：它的数据（一个状态切片及其归约函数）、它的操作，以及智能体读到的关于它们的文字。外部程序经 [`@dv/ffmpeg`](../../packages/dv/ffmpeg/README.zh.md) 运行。                                     |
 | 基础库    | `@dv/generation`、`@dv/reference-kit`                                                                                         | `defineGeneration` 和 `defineReference` 构建生成原语或引用名词的服务。                                                                                                  |
-| 模型     | [`@dv/models`](../../packages/dv/models/README.zh.md)、[`@dv/fastvideo`](../../packages/dv/fastvideo/README.zh.md)、[`@dv/uniserve`](../../packages/dv/uniserve/README.zh.md)、[`@dv/sglang-diffusion`](../../packages/dv/sglang-diffusion/README.zh.md)、[`@dv/sglang-omni`](../../packages/dv/sglang-omni/README.zh.md) | 模型目录：`@dv/models` 持有 `dvModels` Service Definition 以及 `PrimitiveTypes` 和 `TaskMap`，`@dv/fastvideo` 这样的提供方插件是 Service Provider，注册自己服务的模型，镜头渲染、图片和音频是 Consumer。 |
+| 模型     | [`@dv/models`](../../packages/dv/models/README.zh.md)、[`@dv/fastvideo`](../../packages/dv/fastvideo/README.zh.md)、[`@dv/uniserve`](../../packages/dv/uniserve/README.zh.md)、[`@dv/sglang-diffusion`](../../packages/dv/sglang-diffusion/README.zh.md)、[`@dv/sglang-omni`](../../packages/dv/sglang-omni/README.zh.md)、[`@dv/vllm-omni`](../../packages/dv/vllm-omni/README.zh.md) | 模型目录：`@dv/models` 持有 `dvModels` Service Definition 以及 `PrimitiveTypes` 和 `TaskMap`，`@dv/fastvideo` 这样的提供方插件是 Service Provider，注册自己服务的模型，镜头渲染、图片和音频是 Consumer。 |
 | API    | [`@dv/api`](../../packages/dv/api/README.zh.md)                                                                              | DSH `connection` 服务上的 Fetch 路由和 `webServer` 上的事件流；视图读取或修改项目的唯一途径。                                                                                       |
 | 对话引用   | [`@dv/chat-references`](../../packages/dv/chat-references/README.zh.md)                                                      | `agent/pre-step` 和 `session/event` 上的监听器，把用户在对话消息中指向的东西变成项目 ID 和素材。                                                                                     |
 | 视图     | UI 核心（`@dv/ui-kit`、`@dv/ui-canvas`、`@dv/ui-history`、`@dv/ui-shell`、`@dv/ui-composer`）和 UI 插件 `@dv/ui-<name>`                 | DSH Web 客户端的右侧栏标签类型和中央视图；`@dv/ui-kit` 是它们共用的库。                                                                                                          |
 | bundle | [`@dv/bundle`](../../packages/bundle/dv/README.zh.md)                                                                        | profile 层：把每一行组成 `video-harness` 和 `video-harness-headless` 两个 profile，并附带 `video-directing` skill。                                                     |
 
-组件用 `dvProject.registerOperation` 注册操作，用 `dvProject.registerReducer` 注册归约函数。每个操作同时是智能体工具 `dv_<操作名，点换成下划线>`，一次调用成为一条记录。素材库的 `dv_asset_import`、`dv_asset_grab_still` 和 `dv_asset_cut_segment` 添加素材，`dv_asset_place` 把素材放到画布上；画布组件的 `dv_canvas_node_position` 移动节点列表中的一个画布节点或调整其大小，`dv_canvas_node_remove` 把节点从画布移除，`dv_canvas_node_rename` 为一个节点命名；角色、场景和风格组件的 `dv_character_*`、`dv_location_*` 和 `dv_style_*` 工具创建和更新各自的版本；镜头渲染的 `dv_shot_render` 按调用指定的[模型](#model-catalog)渲染镜头的一个版本，`duration_sec` 是该模型范围内的整秒数（默认为模型的最小值）；音频的 `dv_audio_generate` 用调用指定的模型说出一个片段；时间线的 `dv_timeline_*` 工具创建、更新、重命名和删除时间线，并插入、移动、移除、拆分、裁剪和替换片段，不创建文件，它的 `dv_timeline_export` 把一条时间线写成一个视频；检查器的 `dv_inspect_image` 和 `dv_inspect_asset` 读取素材，不写记录。[`@dv/ui-canvas`](../../packages/dv/ui-canvas/README.zh.md) 的工具 `dv_canvas_read` 不是操作，也不写记录：它返回打开的画布画出的每个节点，带节点 ID、类型、标题、版本数（`versions`）、所显示的记录（`shown`）和卡片框。项目组件自己的 `dv_proj_*` 工具创建、打开和重命名项目、读取状态和历史、撤销、接受过期记录，以及等待排定的记录。操作声明资源类别（`none`、`cpu`、`gpu`）；项目组件的调度器按类别并发上限运行排定的记录。
+组件用 `dvProject.registerOperation` 注册操作，用 `dvProject.registerReducer` 注册归约函数。每个操作同时是智能体工具 `dv_<操作名，点换成下划线>`，一次调用成为一条记录。素材库的 `dv_asset_import`、`dv_asset_grab_still` 和 `dv_asset_cut_segment` 添加素材，`dv_asset_place` 把素材放到画布上；画布组件的 `dv_canvas_node_position` 移动节点列表中的一个画布节点或调整其大小，`dv_canvas_node_remove` 把节点从画布移除，`dv_canvas_node_rename` 为一个节点命名；角色、场景和风格组件的 `dv_character_*`、`dv_location_*` 和 `dv_style_*` 工具创建和更新各自的版本；镜头渲染的 `dv_shot_render` 按调用指定的[模型](#model-catalog)渲染镜头的一个版本，`duration_sec` 是该模型范围内的整秒数（默认为模型的最小值）；音频的 `dv_audio_generate` 用调用指定的模型说出一个片段；时间线的 `dv_timeline_*` 工具创建、更新、重命名和删除时间线，插入、移动、移除、拆分、裁剪和替换片段，添加和移除声音，以及移除和重命名音轨，不创建文件，它的 `dv_timeline_export` 把一条时间线写成一个视频；检查器的 `dv_inspect_image` 和 `dv_inspect_asset` 读取素材，不写记录；音频编辑组件的 `dv_audioedit_split` 把一个音频素材切成几段，`dv_audioedit_speed` 加快或放慢它，都写出新的 WAV 素材。[`@dv/ui-canvas`](../../packages/dv/ui-canvas/README.zh.md) 的工具 `dv_canvas_read` 不是操作，也不写记录：它返回打开的画布画出的每个节点，带节点 ID、类型、标题、版本数（`versions`）、所显示的记录（`shown`）和卡片框。项目组件自己的 `dv_proj_*` 工具创建、打开和重命名项目、读取状态和历史、撤销、接受过期记录，以及等待排定的记录。操作声明资源类别（`none`、`cpu`、`gpu`）；项目组件的调度器按类别并发上限运行排定的记录。
 
-片段有一个 `ClipId`（`cl1`、`cl2`、…），由插入它的时间线操作分配并存入记录的 `report.clips`；该 ID 在项目内唯一、从不复用，每个片段操作都用 `clip` 参数按它指定片段。
+片段有一个 `ClipId`（`cl1`、`cl2`、…），由插入它的时间线操作分配并存入记录的 `report.clips`；该 ID 在项目内唯一、从不复用，每个片段操作都用 `clip` 参数按它指定片段。声音有一个 `SoundId`（`sd1`、`sd2`、…），由 `timeline.sound_add` 分配并存入记录的 `report.sounds`；该 ID 同样在项目内唯一、从不复用，`timeline.sound_remove` 用 `sound` 参数按它指定声音。
 
 <a id="model-catalog"></a>
 ## 模型目录
 
-模型目录是 [`@dv/models`](../../packages/dv/models/README.zh.md) 的 `dvModels` 服务，它是一个能力 seam，其 Service Provider 是提供方插件（如 [`@dv/fastvideo`](../../packages/dv/fastvideo/README.zh.md) 和 [`@dv/sglang-omni`](../../packages/dv/sglang-omni/README.zh.md)），其 Consumer 包括 `@dv/shot-render`、[`@dv/image-generate`](../../packages/dv/image-generate/README.zh.md) 和 [`@dv/audio-generate`](../../packages/dv/audio-generate/README.zh.md)。每个镜头、每张图片和每段音频用其 `modality`、`task`、`provider` 和 `model` 所指定的模型目录条目渲染；[`@dv/models` README](../../packages/dv/models/README.zh.md) 定义键、条目、渲染请求、智能体工具，以及添加提供方、模型或服务器的步骤。`dv_models_select` 把一个对话的视频模型选择记录为 `models` 组件中的 `models.select` 操作；智能体在该对话中的渲染必须使用所选模型，项目摘要以 `video_model` 给出它，Auto 时为 null。`models.select`、`models.load` 和 `models.unload` 在历史之外（[历史规则](#history-rules)第 1 条）：撤销和重做从不改变这个选择，这些调用也保留之后的步骤。
+模型目录是 [`@dv/models`](../../packages/dv/models/README.zh.md) 的 `dvModels` 服务，它是一个能力 seam，其 Service Provider 是提供方插件（如 [`@dv/fastvideo`](../../packages/dv/fastvideo/README.zh.md) 和 [`@dv/sglang-omni`](../../packages/dv/sglang-omni/README.zh.md)），其 Consumer 包括 `@dv/shot-render`、[`@dv/image-generate`](../../packages/dv/image-generate/README.zh.md) 和 [`@dv/audio-generate`](../../packages/dv/audio-generate/README.zh.md)。每个镜头、每张图片和每段音频用其 `modality`、`task`、`provider` 和 `model` 所指定的模型目录条目渲染；[`@dv/models` README](../../packages/dv/models/README.zh.md) 定义键、条目、渲染请求、智能体工具，以及添加提供方、模型或服务器的步骤。`dv_models_select` 把一个对话某一模态（`video`、`image` 或 `audio`）的模型选择记录为 `models` 组件中的 `models.select` 操作；智能体在该对话中该模态的生成必须使用所选模型，项目摘要以 `video_model`（Auto 时为 null）以及 `image_model` 和 `audio_model`（Auto 时不出现）给出这些选择。`models.select`、`models.load` 和 `models.unload` 在历史之外（[历史规则](#history-rules)第 1 条）：撤销和重做从不改变这个选择，这些调用也保留之后的步骤。
 
 `shot.render` 的 precondition 对每个调用方都拒绝：不在模型目录中的模型键、缺少提示词、超出条目事实的参数、多于一个的首帧，以及条目拒绝的渲染请求。每个条目的 `validateGenerationRequest(request)` 负责模型的请求规则，例如输入接受的媒体类型和数量（`fasth3` 在生成任务 `ref2v` 下至少一个参考素材）、模型不接受的首帧，以及无效的 `extra` 值；`shot.render` 组装请求，在写入记录前和真正渲染前各调用一次，自己不检查任何模型规则。
 
@@ -101,7 +102,7 @@ bundle         @dv/bundle                 the cordis.patch.yml rows of every pac
 
 ## 操作如何运行
 
-视图和智能体到达同样的操作。画布、时间线、素材库面板或历史面板上的手势通过 `@dv/api` 的路由运行一个操作，带 `actor: 'user'`，`surface` 设为该视图。智能体调用该操作的 `dv_*` 工具，工具以 `actor: 'agent'`、`surface: 'chat'`、对话、轮次和工具调用 ID 运行它。智能体的调用运行之前，操作的 `prepareToolCall` 可以拒绝或修改它。每次调用都经过 `dvProject.run` 的运行器。运行器先校验参数；然后在项目锁内把每个输入解析为素材，并调用操作的 `precondition`，它在写入任何记录之前拒绝调用，对每个调用方都生效（`shot.render` 拒绝模型的目录条目所拒绝的渲染请求，例如生成任务 `ref2v` 下没有参考素材的 `fasth3` 渲染）。运行器随后追加 `pending` 记录，并把操作自己的 `supersedes` 指出的记录加入该记录的 `supersedes`。最后运行器在锁外运行所属组件的实现，并追加带输出、成本和报告的最终更新行。输入指向未完成记录的调用在项目组件的调度器中等待，直到其输入完成。拖拽、调整大小和 `dv_canvas_node_position` 调用各写一条 `canvas.node_position` 记录，画布上的重命名和 `dv_canvas_node_rename` 调用写一条 `canvas.node_rename` 记录；平移或缩放修改 `@dv/ui-canvas` 保存在项目文件夹中的视口，不写记录。
+视图和智能体到达同样的操作。画布、时间线、素材库面板或历史面板上的手势通过 `@dv/api` 的路由运行一个操作，带 `actor: 'user'`，`surface` 设为该视图。智能体调用该操作的 `dv_*` 工具，工具以 `actor: 'agent'`、`surface: 'chat'`、对话、轮次和工具调用 ID 运行它。智能体的调用运行之前，操作的 `prepareToolCall` 可以拒绝或修改它。每次调用都经过 `dvProject.run` 的运行器。运行器先校验参数；然后在项目锁内把每个输入解析为素材，并调用操作的 `precondition`，它在写入任何记录之前拒绝调用，对每个调用方都生效（`shot.render` 拒绝模型的目录条目所拒绝的渲染请求，例如生成任务 `ref2v` 下没有参考素材的 `fasth3` 渲染）。运行器随后追加 `pending` 记录，并把操作自己的 `supersedes` 指出的记录加入该记录的 `supersedes`。最后运行器在锁外运行所属组件的实现，并追加带输出、成本和报告的最终更新行。输入指向未完成记录的调用在项目组件的调度器中等待，直到其输入完成。拖拽、调整大小和 `dv_canvas_node_position` 调用各写一条 `canvas.node_position` 记录，画布上的重命名和 `dv_canvas_node_rename` 调用写一条 `canvas.node_rename` 记录，但在画布上重命名时间线节点写一条 `timeline.rename` 记录；平移或缩放修改 `@dv/ui-canvas` 保存在项目文件夹中的视口，不写记录。
 
 ## 项目状态
 
@@ -136,7 +137,7 @@ skill 承载工作流程和模型专属的规则，各由其主人注册：
 
 [`@dv/api`](../../packages/dv/api/README.zh.md) 是项目组件面向浏览器的 HTTP 面：`/api/dv/state` 把项目的当前状态返回为一份 JSON 文档，`/api/dv/operations` 列出已注册的操作，`/api/dv/operation` 以用户身份运行一个操作，其记录带 `surface: 'canvas'`、`'timeline'` 或 `'asset_pool'`，`/api/dv/history` 返回历史的一页，`/api/dv/undo`、`/api/dv/redo` 和 `/api/dv/stale/accept` 暴露撤销、重做和过期操作，其他路由管理项目、素材导入和 Workspace 链接，`/dv/events` 推送每一次记录追加、记录更新和当前位置的移动。[`@dv/ui-canvas`](../../packages/dv/ui-canvas/README.zh.md) 的 Host 半边提供 `/api/dv/canvas/layout`，它把画布视口作为视图状态存放在项目文件夹的 `.dreamverse/canvas-layout.json`，不进入历史。
 
-界面各包是 web 应用的右侧栏标签类型和中央视图，因此在同一个 profile 里与对话页并存。[`@dv/ui-shell`](../../packages/dv/ui-shell/README.zh.md) 把项目工作区放在中央，把 对话 / Chat 和 轨迹 / Trajectory 标签放在右侧，把 画布 / Canvas 和 时间线 / Timeline 切换按钮放在顶栏，并把 Ctrl+Z 绑定到撤销，把 Shift+Ctrl+Z 绑定到重做。[`@dv/ui-canvas`](../../packages/dv/ui-canvas/README.zh.md) 把 `canvas` 切片中的节点画成按素材流向相连的节点，每个节点持有一个条目的每个版本，卡片显示最新版本，由 UI 插件以节点 kind 为键通过 `@dv/ui-canvas/contract` 注册的节点类型绘制：画布上的素材（`@dv/ui-asset-pool`），带模型和生成任务的镜头（`@dv/ui-shot-render`，用 `@dv/ui-generation` 的 `defineGenerationUi` 声明），以及角色、场景和风格（`@dv/ui-character`、`@dv/ui-location`、`@dv/ui-style`，用 `@dv/ui-reference-kit` 的 `defineReferenceUi` 声明）。`@dv/ui-canvas` 标记过期记录，它的编辑器以用户记录渲染新版本或替换参考图，拖动或调整大小写一条 `canvas.node_position` 记录。在节点右键菜单、编辑器里选择 从画布移除 / Remove from canvas，或按 Delete，用户确认后写一条 `canvas.node_remove` 记录。在选中的节点上按 F2、在其右键菜单中选择 重命名 / Rename 或点击编辑器的标题用一条 `canvas.node_rename` 记录重命名该节点。UI 插件还添加节点动作，例如 `@dv/ui-composer` 的 问 agent / Ask the agent（预填对话输入框）。[`@dv/ui-timeline`](../../packages/dv/ui-timeline/README.zh.md) 把每条时间线画成一条轨道，把插入、移动、移除、拆分和裁剪手势变成按 `ClipId` 指定片段的 `timeline.*` 记录，把导出变成一条 `timeline.export` 记录。`@dv/ui-asset-pool` 列出项目的每个素材并导入文件；`@dv/ui-composer` 为对话加上 `@` 和 `+ → 引用` 引用和面向创作者的工具名，`@dv/ui-shot-render` 加上 `dv_shot_render` 的对话卡片。[`@dv/ui-media`](../../packages/dv/ui-media/README.zh.md) 通过它的 `dv.media` 组件工厂、按 `@dv/ui-asset-pool` 注册的图片、视频和音频视图绘制这些视图里的每个素材，并打开素材预览，预览里的按钮 插入片段 和 让智能体使用 分别来自 `@dv/ui-timeline` 和 `@dv/ui-composer`。
+界面各包是 web 应用的右侧栏标签类型和中央视图，因此在同一个 profile 里与对话页并存。[`@dv/ui-shell`](../../packages/dv/ui-shell/README.zh.md) 把项目工作区放在中央，把 对话 / Chat 和 轨迹 / Trajectory 标签放在右侧，把 画布 / Canvas 和 时间线 / Timeline 切换按钮放在顶栏，并把 Ctrl+Z 绑定到撤销，把 Shift+Ctrl+Z 绑定到重做。[`@dv/ui-canvas`](../../packages/dv/ui-canvas/README.zh.md) 把 `canvas` 切片中的节点画成按素材流向相连的节点，每个节点持有一个条目的每个版本，卡片显示最新版本，由 UI 插件以节点 kind 为键通过 `@dv/ui-canvas/contract` 注册的节点类型绘制：画布上的素材（`@dv/ui-asset-pool`），带模型和生成任务的镜头（`@dv/ui-shot-render`，用 `@dv/ui-generation` 的 `defineGenerationUi` 声明），以及角色、场景和风格（`@dv/ui-character`、`@dv/ui-location`、`@dv/ui-style`，用 `@dv/ui-reference-kit` 的 `defineReferenceUi` 声明）。`@dv/ui-canvas` 标记过期记录，它的编辑器以用户记录渲染新版本或替换参考图，拖动或调整大小写一条 `canvas.node_position` 记录。在节点右键菜单、编辑器里选择 从画布移除 / Remove from canvas，或按 Delete，用户确认后写一条 `canvas.node_remove` 记录。在选中的节点上按 F2、在其右键菜单中选择 重命名 / Rename 或点击编辑器的标题用一条 `canvas.node_rename` 记录重命名该节点，对时间线节点则用一条 `timeline.rename` 记录重命名它的时间线。UI 插件还添加节点动作，例如 `@dv/ui-composer` 的 问 agent / Ask the agent（预填对话输入框）。[`@dv/ui-timeline`](../../packages/dv/ui-timeline/README.zh.md) 把每条时间线画成一条轨道，把插入、移动、移除、拆分和裁剪手势变成按 `ClipId` 指定片段的 `timeline.*` 记录，把导出变成一条 `timeline.export` 记录。`@dv/ui-asset-pool` 列出项目的每个素材并导入文件；`@dv/ui-composer` 为对话加上 `@` 和 `+ → 引用` 引用和面向创作者的工具名，`@dv/ui-shot-render` 加上 `dv_shot_render` 的对话卡片。[`@dv/ui-media`](../../packages/dv/ui-media/README.zh.md) 通过它的 `dv.media` 组件工厂、按 `@dv/ui-asset-pool` 注册的图片、视频和音频视图绘制这些视图里的每个素材，并打开素材预览，预览里的按钮 插入片段 和 让智能体使用 分别来自 `@dv/ui-timeline` 和 `@dv/ui-composer`。
 
 ## 历史和轨迹
 
@@ -254,6 +255,8 @@ DreamVerse 的新行为挂在某个包已拥有的扩展点上，就像 DeepSeek
 | take      | `Take`               | `TakeId`                          | 镜头渲染 | 版本 / Take                                         |
 | timeline  | `Timeline`           | `TimelineId`（`t1`、`t2`、…）         | 时间线  | 时间线 / Timeline；没有名字的时间线显示为 时间线 {n} / Timeline {n} |
 | clip      | `Clip`               | `ClipId`（`cl1`、`cl2`、…）           | 时间线  | 片段 / Clip                                         |
+| sound     | `Sound`              | `SoundId`（`sd1`、`sd2`、…）          | 时间线  | 声音 / Sound                                        |
+| sound track | —                  | 音轨编号（`0`、`1`、…）               | 时间线  | 音轨 / Track；没有名字的音轨显示为 声音 {n} / Sound {n} |
 
 记录类型叫 `ProjectRecord`，因为 `Record` 是 TypeScript 内置类型。智能体把引用写成 `<asset>`、`<record>#<output>` 或 `<id>@<version>`。
 
@@ -270,10 +273,11 @@ DreamVerse 的新行为挂在某个包已拥有的扩展点上，就像 DeepSeek
 | Shot render 镜头渲染     | `shot`     | `@dv/shot-render`    | `dvShotRender` | `shot.render`（模型目录中有 `t2v` 或 `ref2v` 条目时）                                                                                                                                                                                       |
 | Image 图片               | `image`    | `@dv/image-generate` | `dvImageGenerate` | `image.generate`（模型目录中有 `t2i` 条目时） |
 | Audio 音频             | `audio`    | `@dv/audio-generate` | `dvAudioGenerate` | `audio.generate`（模型目录中有 `t2a` 条目时）                                                                                                                                                                                              |
-| Timeline 时间线         | `timeline` | `@dv/timeline`       | `dvTimeline`   | `timeline.create` `timeline.update` `timeline.rename` `timeline.delete` `timeline.clip_insert` `timeline.clip_move` `timeline.clip_remove` `timeline.clip_split` `timeline.clip_trim` `timeline.clip_replace` `timeline.export` |
+| Timeline 时间线         | `timeline` | `@dv/timeline`       | `dvTimeline`   | `timeline.create` `timeline.update` `timeline.rename` `timeline.delete` `timeline.clip_add` `timeline.clip_move` `timeline.clip_remove` `timeline.clip_split` `timeline.clip_trim` `timeline.clip_replace` `timeline.sound_add` `timeline.sound_remove` `timeline.sound_track_remove` `timeline.sound_track_rename` `timeline.export` |
 | Inspector 检查器        | `inspect`  | `@dv/inspector`      | `dvInspector`  | 读取 `inspect.image` `inspect.asset`                                                                                                                                                                                              |
+| Audio edit 音频编辑      | `audioedit` | `@dv/audio-edit`    | `dvAudioEdit`  | `audioedit.split` `audioedit.speed`                                                                                                                                                                                             |
 
-操作名为 `<key>.<verb>` 或 `<key>.<object>_<verb>`，它的智能体工具名是 `dv_` 加上把 `.` 换成 `_` 的操作名（`timeline.clip_move` → `dv_timeline_clip_move`）。模型读到的文字写工具名，从不写操作名。其他包是模型目录 `@dv/models`（`dvModels`）和提供方插件 `@dv/fastvideo`、`@dv/sglang-diffusion` 与 `@dv/sglang-omni`、对话引用 `@dv/chat-references`（`dvChatReferences`）、API 接口（`@dv/api`，`dvApi`）、库 `@dv/generation` 和 `@dv/reference-kit`、工作流 skill `@dv/workflow-story`、bundle（`@dv/bundle`）和界面（`@dv/ui-shell`、`@dv/ui-canvas`、`@dv/ui-timeline`、`@dv/ui-asset-pool`、`@dv/ui-composer`、`@dv/ui-history`、库 `@dv/ui-kit`，以及 `@dv/ui-character`、`@dv/ui-location`、`@dv/ui-style` 和 `@dv/ui-shot-render`）。以产品命名的名称用 `dv`：路由 `/api/dv/…` 和 `/dv/events`、窗口事件 `dv:…`、页面全局变量 `__dv…`、测试 ID `dv-<area>-<thing>`。
+操作名为 `<key>.<verb>` 或 `<key>.<object>_<verb>`，它的智能体工具名是 `dv_` 加上把 `.` 换成 `_` 的操作名（`timeline.clip_move` → `dv_timeline_clip_move`）。模型读到的文字写工具名，从不写操作名。其他包是模型目录 `@dv/models`（`dvModels`）和提供方插件 `@dv/fastvideo`、`@dv/sglang-diffusion`、`@dv/sglang-omni` 与 `@dv/vllm-omni`、对话引用 `@dv/chat-references`（`dvChatReferences`）、API 接口（`@dv/api`，`dvApi`）、库 `@dv/generation` 和 `@dv/reference-kit`、工作流 skill `@dv/workflow-story`、bundle（`@dv/bundle`）和界面（`@dv/ui-shell`、`@dv/ui-canvas`、`@dv/ui-timeline`、`@dv/ui-asset-pool`、`@dv/ui-composer`、`@dv/ui-history`、库 `@dv/ui-kit`，以及 `@dv/ui-character`、`@dv/ui-location`、`@dv/ui-style` 和 `@dv/ui-shot-render`）。以产品命名的名称用 `dv`：路由 `/api/dv/…` 和 `/dv/events`、窗口事件 `dv:…`、页面全局变量 `__dv…`、测试 ID `dv-<area>-<thing>`。
 
 ### 动词
 
@@ -281,13 +285,15 @@ DreamVerse 的新行为挂在某个包已拥有的扩展点上，就像 DeepSeek
 
 | 动词                                                | 含义                                                  |
 | ------------------------------------------------- | --------------------------------------------------- |
-| `create` `update` `delete` `rename`               | 项目、角色、场景、风格、时间线和画布节点。                               |
+| `create` `update` `delete` `rename`               | 项目、角色、场景、风格、时间线和画布节点；`rename` 也为音轨命名。 |
 | `import`                                          | 把文件导入素材库。                                           |
 | `grab`                                            | 从视频截取静帧。                                            |
 | `cut`                                             | 把视频中两个时间点之间的部分取为一个新视频。                              |
 | `render`                                          | 把镜头变成版本。                                            |
 | `export`                                          | 把时间线变成一个视频素材。                                       |
-| `insert` `move` `remove` `split` `trim` `replace` | 片段；`remove` 也把画布节点从画布移除。                            |
+| `insert` `move` `remove` `split` `trim` `replace` | 片段；`remove` 也把画布节点从画布移除，把声音和音轨从时间线移除；`split` 也把一个音频素材切成首尾相接、覆盖整段的几个新素材。 |
+| `add`                                             | 把音频素材作为声音放到时间线的一条音轨上。                         |
+| `speed`                                           | 把一个音频素材加快或放慢播放、不改变音调，作为新的音频素材。 |
 | `accept`                                          | 过期记录（`proj.stale_accept`）。                          |
 | `undo` `redo`                                     | 把当前位置往回或往前移一步，或移到某一步。                               |
 | `inspect`                                         | 对图片或素材的只读分析。                                        |
@@ -307,6 +313,7 @@ DreamVerse 的新行为挂在某个包已拥有的扩展点上，就像 DeepSeek
 | 风格                               | Styles                                                         | `@` 菜单中 场景 / Locations 之后的部分。                                  |
 | 新建时间线 / 修改时间线                    | Create timeline / Update timeline                              | 添加时间线或替换其片段的时间线操作。                                             |
 | 插入片段 / 移动片段 / 移除片段 / 拆分片段 / 裁剪片段 | Insert clip / Move clip / Remove clip / Split clip / Trim clip | 片段操作；文案中片段显示为 片段 N / Clip N。                                   |
+| 添加声音 / 删除声音 / 删除音轨 / 重命名音轨 | Add sound / Remove sound / Delete sound track / Rename sound track | 声音操作。                                                                     |
 | 仍然保留                             | Keep anyway                                                    | `proj.stale_accept` 唯一的标签。                                     |
 | 你 / 智能体 / 自动                     | You / Agent / Automatic                                        | 历史面板中的发起者。                                                     |
 | 当前                               | Current                                                        | 历史面板中当前位置的标记。                                                  |

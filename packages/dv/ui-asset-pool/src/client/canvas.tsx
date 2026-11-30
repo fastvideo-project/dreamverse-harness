@@ -174,15 +174,16 @@ function EmptyAsset({ node, media, host }: { node: NodeView; media: BlankMedia; 
 }
 
 /**
- * The card body of an asset node: the asset through `dv.media`, filling the frame. An image or a video of known size
- * shows bare; any other asset, such as an audio waveform or a file card, and a missing asset sit on the card surface.
- * @param props - the node, its assets, and the Factory renderer.
+ * The card body of an asset node: the asset through `dv.media`, filling the frame, playing while the node is selected
+ * with its editor closed when it is a video. An image or a video of known size shows bare; any other asset, such as an
+ * audio waveform or a file card, and a missing asset sit on the card surface.
+ * @param props - the node, its assets, whether it is selected, and the Factory renderer.
  * @returns the element.
  */
-export function AssetCard({ node, assets, renderFactorySlot }: PropsRuntime<'dv.canvas.card'> & PropsRenderFactories): ReactNode {
+export function AssetCard({ node, assets, selected, renderFactorySlot }: PropsRuntime<'dv.canvas.card'> & PropsRenderFactories): ReactNode {
   const asset = node.assets.map(id => assets[id]).find(each => each !== undefined)
   const bare = asset !== undefined && asset.width !== null && asset.height !== null
-  return <div style={{ ...bare ? {} : CARD_SURFACE, ...frame }}>{asset === undefined ? null : renderFactorySlot('dv.media', { asset, purpose: 'card' })}</div>
+  return <div style={{ ...bare ? {} : CARD_SURFACE, ...frame }}>{asset === undefined ? null : renderFactorySlot('dv.media', { asset, purpose: 'card', play: selected })}</div>
 }
 
 /**
@@ -264,7 +265,8 @@ export function BlankEditor(props: PropsRuntime<'dv.canvas.editor'> & PropsRende
             {call === null
               ? null
               : renderFactorySlot('dv.prompt', {
-                projectId: state.project.id, state, operations, readOnly: false, surface: 'canvas', host: promptHost, onSubmit: generate, call,
+                projectId: state.project.id, draftId: node.record.id, state, operations, readOnly: false, surface: 'canvas', host: promptHost,
+                onSubmit: generate, call,
               })}
           </div>
         )}

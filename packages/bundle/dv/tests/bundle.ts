@@ -15,6 +15,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import DvAssetPool from '@dv/asset-pool'
 import DvCanvasNodes from '@dv/canvas'
+import DvAudioEdit from '@dv/audio-edit'
 import DvAudioGenerate from '@dv/audio-generate'
 import DvCharacter from '@dv/character'
 import DvFfmpeg from '@dv/ffmpeg'
@@ -27,12 +28,15 @@ import DvTextNode from '@dv/text-node'
 import DvTimeline from '@dv/timeline'
 import DvApi from '@dv/api'
 import DvChatReferences from '@dv/chat-references'
+import DvHardware from '@dv/hardware'
 import DvModels, { type ModelEntry } from '@dv/models'
+import * as DvMiniMaxSkills from '@dv/minimax-skills'
 import * as OpenRouter from '@dv/openrouter'
 import { MemoryCredentials } from '../../../credentials/credentials/tests/memory.ts'
 import DvImageGenerate from '@dv/image-generate'
 import * as SglangDiffusion from '@dv/sglang-diffusion'
 import * as SglangOmni from '@dv/sglang-omni'
+import * as VllmOmni from '@dv/vllm-omni'
 import * as WorkflowStory from '@dv/workflow-story'
 import * as yaml from 'js-yaml'
 import { vi } from 'vitest'
@@ -77,13 +81,16 @@ const FakeUniserve = {
 const PLUGINS: Record<string, object> = {
   '@dv/openrouter': OpenRouter, 'test-credentials': MemoryCredentials,
   '@deepseek-ai/dsh-system-prompt': SystemPrompt, '@deepseek-ai/dsh-tools': ToolRuntime, '@dv/project': DvProject,
+  '@dv/audio-edit': DvAudioEdit,
   '@dv/ffmpeg': DvFfmpeg, '@dv/asset-pool': DvAssetPool, '@dv/canvas': DvCanvasNodes, '@dv/inspector': DvInspector,
   '@dv/character': DvCharacter, '@dv/location': DvLocation, '@dv/style': DvStyle,
   '@dv/shot-render': DvShotRender, '@dv/text-node': DvTextNode, '@dv/timeline': DvTimeline,
   '@dv/api': DvApi, '@dv/chat-references': DvChatReferences,
+  '@dv/hardware': DvHardware, '@deepseek-ai/dsh-credentials-memory': MemoryCredentials,
   '@dv/models': DvModels, '@dv/fastvideo': FakeFastVideo, '@dv/uniserve': FakeUniserve, '@dv/workflow-story': WorkflowStory,
   '@dv/sglang-diffusion': SglangDiffusion, '@dv/image-generate': DvImageGenerate,
-  '@dv/sglang-omni': SglangOmni, '@dv/audio-generate': DvAudioGenerate,
+  '@dv/sglang-omni': SglangOmni, '@dv/audio-generate': DvAudioGenerate, '@dv/vllm-omni': VllmOmni,
+  '@dv/minimax-skills': DvMiniMaxSkills,
 }
 
 /** One row of a Loader entry list. */

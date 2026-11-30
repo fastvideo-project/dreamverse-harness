@@ -12,12 +12,15 @@ const makers: NodeMaker[] = [
   { operations: ['character.create'], kind: 'character', column: 0 },
   { operations: ['asset.import'], kind: 'asset', column: 0, makes: record => record.params['place'] === true },
   { operations: ['asset.placeholder'], kind: 'blank', column: 0, blank: true },
+  { operations: ['timeline.place'], kind: 'timeline', column: 3, size: { width: 640, height: 390 }, renameOperation: 'timeline.rename' },
 ]
 const placement: AssetPlacement = { place: 'asset.place', kind: 'asset', column: 0 }
 const reducer = canvasReducer({
   maker: operation => makers.find(maker => maker.operations.includes(operation)),
   placement: operation => operation === placement.place ? placement : undefined,
   blank: kind => makers.some(maker => maker.blank === true && maker.kind === kind),
+  renameOperation: kind => makers.find(maker => maker.kind === kind)?.renameOperation,
+  size: kind => makers.find(maker => maker.kind === kind)?.size,
 })
 
 let counter = 0
@@ -209,6 +212,14 @@ describe('canvasReducer', () => {
     expect(reduceAll([shot]).nodes[brandString<NodeId>(shot.id)]?.name).toBeNull()
   })
 
+  it('gives no name to a node of a kind whose maker names a rename operation', () => {
+    const placed = record('timeline.place', { params: { timeline: 't1' } })
+    const rename = record('canvas.node_rename', { params: { node: placed.id, name: 'Rough cut' } })
+    const clear = record('canvas.node_rename', { params: { node: placed.id, name: null } })
+    expect(reduceAll([placed, rename, clear]).nodes[brandString<NodeId>(placed.id)]).toMatchObject({ kind: 'timeline', name: null })
+    expect(reduceAll([placed, rename]).nodes[brandString<NodeId>(placed.id)]?.name).toBeNull()
+  })
+
   it('renames a node for a rename record based on its version, without a version', () => {
     const shot = record('shot.render')
     const rename = record('canvas.node_rename', { based_on: shot.id, params: { node: shot.id, name: 'Harbor' } })
@@ -221,6 +232,17 @@ describe('canvasReducer', () => {
     const second = record('shot.render')
     const nodes = nodesOf(reduceAll([first, grow, second]))
     expect(nodes[1]).toBe(`${second.id} shot [${second.id}] ${String(2 * COLUMN)},${String(2 * ROW)} null×null`)
+  })
+
+  it('places a node of a maker that declares a size clear of the declared box of each unsized node', () => {
+    const slice = reduceAll([record('timeline.place'), record('timeline.place'), ...Array.from({ length: 7 }, () => record('character.create'))])
+    // Each node's box with the caption: a timeline's declared frame, and one cell for a node of an undeclared kind.
+    const boxes = Object.values(slice.nodes).map(({ kind, position: at }) =>
+      ({ kind, x: at.x, y: at.y, width: kind === 'timeline' ? 640 : COLUMN, height: kind === 'timeline' ? 390 + 20 : ROW }))
+    const overlaps = boxes.flatMap((a, i) => boxes.slice(i + 1)
+      .filter(b => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height))
+    expect(boxes.filter(box => box.kind === 'timeline').map(box => `${String(box.x)},${String(box.y)}`)).toEqual([`${String(3 * COLUMN)},0`, `${String(3 * COLUMN)},${String(3 * ROW)}`])
+    expect(overlaps).toEqual([])
   })
 
   it('continues a full column of six rows in a sub-column three columns to the right', () => {

@@ -4,7 +4,7 @@
  * @module @dv/ui-canvas/dv-canvas
  */
 import { createRegistry, type VersionKind } from '@dv/ui-kit/registries.ts'
-import type { DvCanvas, NodeAction, NodeCreator, NodeType, RecordsInUse } from './contract/index.ts'
+import type { AddMenuSection, DvCanvas, NodeAction, NodeCreator, NodeType, RecordsInUse } from './contract/index.ts'
 
 /**
  * Create empty canvas registries.
@@ -17,5 +17,6 @@ export function createDvCanvas(): DvCanvas {
     versionKinds: createRegistry<VersionKind>(kind => [kind.kind], kind => `the version kind ${kind.kind}`),
     actions: createRegistry<NodeAction>(action => [action.id], action => action.id.replace(/:.*/su, '')),
     creators: createRegistry<NodeCreator>(creator => [creator.id], creator => creator.id.replace(/:.*/su, '')),
+    addMenu: createRegistry<AddMenuSection>(section => [section.id], section => section.id),
   }
 }

@@ -198,16 +198,17 @@ describe('the plugin of a reference noun', () => {
     ]
     await vi.waitFor(() => {
       expect(registered()).toEqual([
-        ['asset', 'test_ref'], ['test_ref'], ['@dv/ui-test-ref'], ['@dv/ui-test-ref'], ['test_ref.'], ['asset', 'test_ref'], ['asset', 'test_ref'],
+        ['asset', 'blank', 'test_ref'], ['test_ref'], ['@dv/ui-test-ref'], ['@dv/ui-test-ref'], ['test_ref.'],
+        ['asset', 'blank', 'test_ref'], ['asset', 'blank', 'test_ref'],
       ])
     })
     const state = withTestRef(fixtureState())
     const node = nodeOf(runtime, state, 'e1')
-    const { container } = runtime.renderSlot('dv.canvas.card', { node, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'test_ref' })
+    const { container } = runtime.renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'test_ref' })
     expect(container.textContent).toContain('参考')
 
     await plugin.dispose()
-    expect(registered()).toEqual([['asset'], [], [], [], [], ['asset'], ['asset']])
+    expect(registered()).toEqual([['asset', 'blank'], [], [], [], [], ['asset', 'blank'], ['asset', 'blank']])
     expect([container.textContent, container.querySelector('img')]).toEqual(['', null])
     await runtime.dispose()
   })
@@ -239,7 +240,7 @@ describe('the plugin of a reference noun', () => {
     const state = heroWith(references)
     state.assets.push(...references.slice(1).map(id => asset(id, 'image/png', 'u1')))
     const node = nodeOf(runtime, state, 'e1')
-    const { container, view } = runtime.renderSlot('dv.canvas.card', { node, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'test_ref' })
+    const { container, view } = runtime.renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'test_ref' })
     // 4:3 of the width above the 52-unit row; the picture box takes that height itself.
     expect(node.sizing).toEqual({ kind: 'window', defaultSize: { width: 208, height: 208 }, minSize: { width: 104, height: 130 } })
     expect((container.firstElementChild?.firstElementChild as HTMLElement).style.height).toBe('')
@@ -255,7 +256,7 @@ describe('the plugin of a reference noun', () => {
     const { runtime } = await mountKit()
     const state = heroWith([])
     const node = nodeOf(runtime, state, 'e1')
-    const { container } = runtime.renderSlot('dv.canvas.card', { node, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'test_ref' })
+    const { container } = runtime.renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'test_ref' })
     expect(node.sizing).toEqual({ kind: 'window', defaultSize: { width: 208, height: 156 }, minSize: { width: 104, height: 78 } })
     expect(container.querySelector('img, video, [data-dv-media]')).toBeNull()
     expect(container.textContent).toBe('Reference')
@@ -267,11 +268,11 @@ describe('the plugin of a reference noun', () => {
     const { runtime } = await mountKit()
     const single = heroWith(['ref.png'])
     const one = nodeOf(runtime, single, 'e1')
-    const card = runtime.renderSlot('dv.canvas.card', { node: one, assets: assetsOf(single, one), textScale: 1, host: cardHost() }, { entryKey: 'test_ref' })
+    const card = runtime.renderSlot('dv.canvas.card', { node: one, state: single, session: null, selected: false, above: null, assets: assetsOf(single, one), textScale: 1, host: cardHost() }, { entryKey: 'test_ref' })
     expect([one.sizing?.defaultSize.height, card.container.querySelectorAll('img').length]).toEqual([156, 1])
     const state = heroWith(['shot1.mp4', 'ref.png'])
     const node = nodeOf(runtime, state, 'e1')
-    const { container } = runtime.renderSlot('dv.canvas.card', { node, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'test_ref' })
+    const { container } = runtime.renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'test_ref' })
     expect(container.querySelector('video')?.getAttribute('src')).toBe(`${assetUrl('shot1.mp4')}#t=0.1`)
     await runtime.dispose()
   })
@@ -281,7 +282,7 @@ describe('the plugin of a reference noun', () => {
     const { runtime } = await mountKit()
     const state = heroWith(['ref.png', 'gone.png'])
     const node = nodeOf(runtime, state, 'e1')
-    const { container } = runtime.renderSlot('dv.canvas.card', { node, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'test_ref' })
+    const { container } = runtime.renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'test_ref' })
     expect([...container.querySelectorAll('img')].map(image => image.getAttribute('src'))).toEqual(['ref.png', 'ref.png'].map(assetUrl))
     await runtime.dispose()
   })
@@ -329,7 +330,7 @@ describe('the editor of a reference noun', () => {
 
     slot.update({ node: nodeOf(runtime, state, 'e1'), state, operations: [], host }, { entryKey: 'test_ref' })
     await plugin.dispose()
-    expect(runtime.slots.entries('dv.canvas.editor').map(entry => entry.options.key)).toEqual(['asset'])
+    expect(runtime.slots.entries('dv.canvas.editor').map(entry => entry.options.key)).toEqual(['asset', 'blank'])
     expect(container.textContent).toBe('')
     await runtime.dispose()
   })

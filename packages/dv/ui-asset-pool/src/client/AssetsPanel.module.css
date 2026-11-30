@@ -46,8 +46,10 @@
   transition: background-color 120ms var(--dv-ease);
 }
 
-.importZone:hover {
-  background: var(--dv-surface-3);
+@media (hover: hover) {
+  .importZone:hover {
+    background: var(--dv-surface-3);
+  }
 }
 
 .importZone[data-over] {
@@ -74,6 +76,24 @@
   gap: 8px;
 }
 
+/* One grid cell: the square thumbnail with the asset's name under it. */
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* The name is as wide as the thumbnail and ends in an ellipsis when it is longer. */
+.name {
+  overflow: hidden;
+  color: var(--dv-text);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .thumb {
   position: relative;
   display: flex;
@@ -92,8 +112,10 @@
   transition: box-shadow 120ms var(--dv-ease);
 }
 
-.thumb:hover {
-  box-shadow: 0 0 0 1px var(--dv-line-strong);
+@media (hover: hover) {
+  .thumb:hover {
+    box-shadow: 0 0 0 1px var(--dv-line-strong);
+  }
 }
 
 .thumbMedia {

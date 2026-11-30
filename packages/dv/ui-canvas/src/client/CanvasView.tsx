@@ -1,20 +1,24 @@
 /**
- * The project canvas: a pan-and-zoom surface that draws the nodes of the registered node types in the canvas chrome
- * (a caption above a frame) around each type's `dv.canvas.card` body; a click selects a node, and a double click opens
- * its editor panel, which grows out of the node and shrinks back into it (`@dv/ui-kit/zoom.ts`). Every node sits at the
+ * The project canvas: a pan-and-zoom surface that draws the nodes of the registered node types in the canvas chrome (a
+ * caption above a frame) around each type's `dv.canvas.card` body; a click selects a node, and a double click opens its
+ * editor panel, which grows out of the node and shrinks back into it (`@dv/ui-kit/zoom.ts`). Every node sits at the
  * position of the canvas's node list, with its type's default size where the stored size is null. The end of a drag or
- * of a resize from a corner handle of the selected node writes one `canvas.node_position` record, so undo reverts it; the
- * canvas draws the new box at once and drops it again when the write is refused. A node's right-click menu, the trash
- * button of its editor, and Delete or Backspace on the selected node remove it from the canvas with one
+ * of a resize from a resize handle of the selected node writes one `canvas.node_position` record, so undo reverts it;
+ * the canvas draws the new box at once and drops it again when the write is refused. A node's right-click menu, the
+ * trash button of its editor, and Delete or Backspace on the selected node remove it from the canvas with one
  * `canvas.node_remove` record after the user confirms. A right click on the empty canvas opens the canvas's menu:
  * Upload imports local files as canvas imports with their nodes at the click point, and Add node opens a page of the
  * registered node creators (`dvCanvas.creators`), whose write makes a blank node that the canvas moves to the click
  * point. F2 on the selected node, its menu's Rename item, or a click on
- * the editor's title renames the node with one `canvas.node_rename` record, drawn at once the same way. The viewport
- * is view state, stored
- * per project through `/api/dv/canvas/layout`. The opened versions are kept per project in `localStorage` for the unseen
- * dot. Colors come from the `--dv-*` theme variables that `@dv/ui-shell`
- * defines and from each type's `color`. The canvas names no node type.
+ * the editor's title renames the node with one `canvas.node_rename` record, drawn at once the same way; a node whose
+ * type has `rename` writes that type's request instead, which renames the item the node shows. A double click
+ * on a node whose type has `open` runs it instead of opening the editor, and while a node whose entry declares `uses`
+ * is selected, the nodes it uses wear an accent outline with a glow and the other nodes and edges fade. The toolbar's
+ * add button opens the menu of the registered `AddMenuSection`s, whose picked item selects the node that shows it or
+ * writes the item's request and selects the new node. The viewport is view state, stored per project through
+ * `/api/dv/canvas/layout`. The opened versions are kept per project in `localStorage` for the unseen dot. Colors come
+ * from the `--dv-*` theme variables that `@dv/ui-shell` defines and from each type's `color`. The canvas names no node
+ * type.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
@@ -29,23 +33,27 @@ import { readStored, writeStored } from '@dv/ui-kit/storage.ts'
 import { useOperations, useProjectState } from '@dv/ui-kit/useProject.ts'
 import { useZoomPresence } from '@dv/ui-kit/zoom.ts'
 import type { CanvasViewport, NodePosition, NodeSpot } from '../canvas-layout.ts'
+import { AddMenu } from './AddMenu.tsx'
 import { cardsOf } from './agent-canvas.ts'
 import type { CanvasViews } from './agent-canvas.ts'
-import type { CanvasRequest, EditorHost, NodeAction, NodeCreator, NodeHost, NodeView, RerunRequest } from './contract/index.ts'
-import { boxOf as storedBox, buildCanvasGraph, isFinished, previewOf, withNames } from './graph.ts'
+import type {
+  AddMenuItem, AddMenuSection, CanvasRequest, EditorHost, NodeAction, NodeCreator, NodeHost, NodeView, RerunRequest,
+} from './contract/index.ts'
+import { boxOf as storedBox, buildCanvasGraph, isFinished, nodeTitle, previewOf, withNames } from './graph.ts'
 import type { CanvasEdge, CanvasNode, CanvasRegistrations } from './graph.ts'
-import { cardHeight, edgeAnchorY, NodeCard, NodeMenu, textScaleAt, TypeLabelBody } from './NodeCard.tsx'
+import { cardHeight, DIMMED_OPACITY, edgeAnchorY, NodeCard, NodeMenu, textScaleAt, TypeLabelBody } from './NodeCard.tsx'
 import type { CanvasTranslate, NodeMenuItem } from './NodeCard.tsx'
 import { readLayout, writeLayout } from './layout-client.ts'
 import { NodeEditor } from './NodeEditor.tsx'
 import type { EditorArea, RenderCanvasSlot, SurfaceHosts } from './NodeEditor.tsx'
 import { resizedBox } from './resize.ts'
-import type { ResizeCorner } from './resize.ts'
+import type { ResizeHandle } from './resize.ts'
 
 /** The registered descriptors that the canvas draws with. */
 export interface CanvasDescriptors extends CanvasRegistrations {
   actions: readonly NodeAction[]
   creators: readonly NodeCreator[]
+  addMenu: readonly AddMenuSection[]
 }
 
 /** Props of {@link CanvasView}. */
@@ -102,17 +110,20 @@ const GRID = 20
 // outlines its frame alone, so the outline matches the frame's selection ring instead of also wrapping the caption.
 const CANVAS_CSS = `
 .dv-canvas-btn { background: transparent; transition: background-color 120ms var(--dv-ease); }
-.dv-canvas-btn:hover:not(:disabled) { background: var(--dv-surface-3); }
+@media (hover: hover) { .dv-canvas-btn:hover:not(:disabled) { background: var(--dv-surface-3); } }
 .dv-canvas-btn:focus-visible, .dv-canvas-soft:focus-visible, [data-node-id]:focus-visible > [data-node-frame] { outline: 2px solid var(--dv-accent); outline-offset: 2px; }
 [data-node-id]:focus-visible { outline: none; }
 .dv-canvas-title { background: transparent; transition: background-color 120ms var(--dv-ease); }
-.dv-canvas-title:hover, .dv-canvas-title:focus-visible { background: var(--dv-surface-3); }
+.dv-canvas-title:focus-visible { background: var(--dv-surface-3); }
+@media (hover: hover) { .dv-canvas-title:hover { background: var(--dv-surface-3); } }
 .dv-canvas-title:focus-visible { outline: 2px solid var(--dv-accent); outline-offset: 2px; }
 .dv-canvas-title > svg { opacity: 0; }
-.dv-canvas-title:hover > svg, .dv-canvas-title:focus-visible > svg { opacity: 1; }
+.dv-canvas-title:focus-visible > svg { opacity: 1; }
+@media (hover: hover) { .dv-canvas-title:hover > svg { opacity: 1; } }
+@media (hover: none) { .dv-canvas-title > svg { opacity: 1; } }
 .dv-canvas-soft { background: var(--dv-accent-soft); color: var(--dv-accent-text); }
 .dv-canvas-danger { color: var(--dv-text-2); }
-.dv-canvas-danger:hover:not(:disabled) { color: var(--dv-danger); }
+@media (hover: hover) { .dv-canvas-danger:hover:not(:disabled) { color: var(--dv-danger); } }
 @media (prefers-reduced-motion: reduce) { .dv-canvas-btn, .dv-canvas-title { transition: none; } }
 `
 
@@ -207,16 +218,32 @@ interface Renaming {
   place: 'caption' | 'editor'
 }
 
+/**
+ * The controls inside a card body whose presses the body handles: native controls, sliders, menus and dialogs, and an
+ * element marked `data-node-interactive` with everything inside it.
+ */
+const CARD_CONTROLS = 'button, input, select, textarea, a[href], [role="slider"], [role="menu"], [role="dialog"], [data-node-interactive]'
+
+/** Whether a press lands on a control that a card body owns ({@link CARD_CONTROLS}). */
+function inInteractive(target: EventTarget): boolean {
+  return target instanceof Element && target.closest(CARD_CONTROLS) !== null
+}
+
+/** Whether a key comes from inside a card body that takes its own keys (`data-node-keys`). */
+function inCardKeys(target: EventTarget): boolean {
+  return target instanceof Element && target.closest('[data-node-keys]') !== null
+}
+
 /** Whether a key event comes from a field that takes text, where F2 belongs to the field. */
 function inTextField(target: EventTarget): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 }
 
-/** An in-progress pointer gesture. A resize drags one corner of the selected node ({@link resizedBox}). */
+/** An in-progress pointer gesture. A resize drags one corner or edge of the selected node ({@link resizedBox}). */
 type Gesture =
   | { kind: 'pan'; startX: number; startY: number; origin: CanvasViewport; moved: boolean }
   | { kind: 'node'; id: string; startX: number; startY: number; origin: NodePosition; at: NodePosition; moved: boolean }
-  | { kind: 'resize'; node: CanvasNode; corner: ResizeCorner; startX: number; startY: number; origin: NodePosition; at: NodePosition; moved: boolean }
+  | { kind: 'resize'; node: CanvasNode; handle: ResizeHandle; startX: number; startY: number; origin: NodePosition; at: NodePosition; moved: boolean }
 
 /**
  * @param boxes - the boxes of the gestures and writes in flight, by node ID.
@@ -251,6 +278,8 @@ export function CanvasView(
   const language = useLanguage()
   const base = useProjectState(client, projectId)
   const operations = useOperations(client)
+  // The operation declarations, none until they load.
+  const declared = useMemo(() => operations.value ?? [], [operations.value])
   /**
    * Put an asset on the project's canvas through an `asset.place` record.
    * @param assetId - the asset.
@@ -267,8 +296,8 @@ export function CanvasView(
   const graph = useMemo(() => {
     if (base.value === null || base.value.project.id !== projectId) return null
     const state = Object.keys(names).length === 0 ? base.value : withNames(base.value, names)
-    return { state, ...buildCanvasGraph(state, operations.value ?? [], language, descriptors) }
-  }, [base.value, names, projectId, operations.value, language, descriptors])
+    return { state, ...buildCanvasGraph(state, declared, language, descriptors) }
+  }, [base.value, names, projectId, declared, language, descriptors])
   const assetById = useMemo(() => new Map<string, Asset>((graph?.state.assets ?? []).map(asset => [asset.id, asset])), [graph])
 
   // The boxes of a gesture and of a `canvas.node_position` write until the project state shows them, by node ID.
@@ -277,6 +306,8 @@ export function CanvasView(
   const [layoutReady, setLayoutReady] = useState(false)
   // The node with the accent ring, and the node whose editor is open; closing the editor keeps the ring.
   const [selected, setSelected] = useState<string | null>(null)
+  // The element above the selected node's caption, which its card body may render into.
+  const [above, setAbove] = useState<HTMLElement | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<Renaming | null>(null)
   // The editor a reference chip opened over the `editing` one; it closes first, and with the editor beneath it.
@@ -295,6 +326,11 @@ export function CanvasView(
   const uploadInput = useRef<HTMLInputElement | null>(null)
   const uploadPoint = useRef<NodeSpot | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
+  // The add menu above the toolbar, and the record of an added item whose node the canvas selects once it appears.
+  const [adding, setAdding] = useState(false)
+  const addRef = useRef<HTMLDivElement | null>(null)
+  const addButton = useRef<HTMLButtonElement | null>(null)
+  const [revealing, setRevealing] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const container = useRef<HTMLDivElement | null>(null)
   const gesture = useRef<Gesture | null>(null)
@@ -392,7 +428,10 @@ export function CanvasView(
     })
     observer.observe(element)
     const onWheel = (event: WheelEvent): void => {
-      if (event.target instanceof Element && event.target.closest('[data-dv-scroll-island]') !== null) return
+      // A scroll island keeps its wheel, except that a ctrl or meta wheel, such as a touchpad pinch, over an island inside
+      // a node card zooms the canvas; the open editor's panel keeps every wheel. A wheel targets an element in the canvas.
+      const island = (event.target as Element).closest('[data-dv-scroll-island]')
+      if (island !== null && !((event.ctrlKey || event.metaKey) && island.closest('[data-node-id]') !== null)) return
       event.preventDefault()
       const rect = element.getBoundingClientRect()
       const px = event.clientX - rect.left
@@ -438,6 +477,19 @@ export function CanvasView(
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close) }
   }, [menuOpen])
   useEffect(() => { setMenu(null); setCanvasMenu(null) }, [viewport])
+  // A press outside the add menu and its button, Escape, and a pan or zoom close the add menu.
+  useEffect(() => {
+    if (!adding) return
+    const inside = (target: EventTarget | null): boolean =>
+      target instanceof Node && (addRef.current?.contains(target) === true || addButton.current?.contains(target) === true)
+    const close = (event: Event): void => {
+      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !inside(event.target)) setAdding(false)
+    }
+    window.addEventListener('pointerdown', close)
+    window.addEventListener('keydown', close)
+    return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close) }
+  }, [adding])
+  useEffect(() => { setAdding(false) }, [viewport])
 
   // A node that leaves the list, such as after a removal, takes its selection, editor and menu with it.
   useEffect(() => {
@@ -461,6 +513,15 @@ export function CanvasView(
       y: height / 2 - (box.y + cardHeight(box) / 2) * current.zoom,
     }))
   }, [])
+
+  // An added item's node is selected and centered once it appears; its selection outlines the nodes it uses.
+  useEffect(() => {
+    const node = revealing === null ? undefined : graph?.nodes.find(candidate => candidate.id === revealing)
+    if (node === undefined) return
+    setRevealing(null)
+    setSelected(node.id)
+    centerOn(node)
+  }, [revealing, graph, centerOn])
 
   // A focus request waits while no drawn node matches it, so a node type that registers later still opens its node;
   // only opening the node takes the request.
@@ -526,18 +587,23 @@ export function CanvasView(
 
   const renamedAt = useRef(new Map<string, unknown>())
   /**
-   * Write a node's new name as one `canvas.node_rename` record. The canvas draws the name until the project state shows
-   * it, or until the first state after the server answered, and drops it again when the write is refused.
+   * Write a node's new name as one record: `canvas.node_rename`, or the write that the node's type gives for the item
+   * it shows (`NodeType.rename`). The canvas draws the name until the project state shows it, or until the first state
+   * after the server answered, and drops it again when the write is refused.
    * @param node - the node.
-   * @param title - the trimmed name; empty clears it.
+   * @param title - the trimmed name; empty clears the name of a node that has its own.
    */
   const renameNode = (node: CanvasNode, title: string): void => {
     const name = title === '' ? null : title
-    if (name === node.node.name) return
+    const { nodeType } = node
+    const write = nodeType.rename === undefined
+      ? { operation: NODE_RENAME, params: { node: node.id, name }, intent: `rename ${node.title} on the canvas` }
+      : nodeType.rename(viewFor(node), title)
+    if (write === null || (nodeType.rename === undefined && name === node.node.name)) return
     setNames(all => ({ ...all, [node.id]: name }))
     renamedAt.current.delete(node.id)
     setNotice(null)
-    client.runOperation(canvasRequest({ operation: NODE_RENAME, params: { node: node.id, name }, intent: `rename ${node.title} on the canvas` }))
+    client.runOperation(canvasRequest(write))
       .then(() => { if (namesRef.current[node.id] === name) renamedAt.current.set(node.id, baseRef.current) }, (error: unknown) => {
         setNames(all => all[node.id] === name ? withoutProperties(all, [node.id]) : all)
         setNotice(t('error', { message: errorMessage(error) }))
@@ -546,11 +612,16 @@ export function CanvasView(
   useEffect(() => {
     const state = base.value
     if (state === null) return
-    const shown = Object.keys(names).filter(id => state.components.canvas.nodes[id]?.name === names[id]
+    // A node whose type renames its item reads the new name from the title that its type computes. The name of any
+    // other node waits for the node's own name, since its type's title can equal the typed name before the write lands.
+    const renamesItem = (id: string): boolean =>
+      descriptors.nodeTypes.find(type => type.type === state.components.canvas.nodes[id]?.kind)?.rename !== undefined
+    const titled = (id: string): boolean => renamesItem(id) && nodeTitle(state, declared, language, descriptors.nodeTypes, id) === names[id]
+    const shown = Object.keys(names).filter(id => state.components.canvas.nodes[id]?.name === names[id] || titled(id)
       || (renamedAt.current.has(id) && renamedAt.current.get(id) !== state))
     for (const id of shown) renamedAt.current.delete(id)
     if (shown.length > 0) setNames(all => withoutProperties(all, shown))
-  }, [base.value, names])
+  }, [base.value, names, declared, language, descriptors])
   /** The name field of a node, which saves through {@link renameNode} and refuses a name over {@link NAME_MAX}. */
   const renameField = (node: CanvasNode): Omit<InlineRenameProps, 'value'> => ({
     label: t('node.renameAria'),
@@ -669,15 +740,20 @@ export function CanvasView(
   const onNodeDown = (node: CanvasNode) => (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0) return
     event.stopPropagation()
+    // A press on a control that the card body owns selects the node and leaves the gesture to the body.
+    if (inInteractive(event.target)) {
+      setSelected(node.id)
+      return
+    }
     const origin = boxOf(node)
     gesture.current = { kind: 'node', id: node.id, startX: event.clientX, startY: event.clientY, origin, at: origin, moved: false }
     capture(event)
   }
   // The handle stops the press before the card's `onNodeDown`, so a resize starts no move and opens no editor.
-  const onResizeDown = (node: CanvasNode) => (corner: ResizeCorner, event: ReactPointerEvent<HTMLElement>): void => {
+  const onResizeDown = (node: CanvasNode) => (handle: ResizeHandle, event: ReactPointerEvent<HTMLElement>): void => {
     if (event.button !== 0) return
     const origin = boxOf(node)
-    gesture.current = { kind: 'resize', node, corner, startX: event.clientX, startY: event.clientY, origin, at: origin, moved: false }
+    gesture.current = { kind: 'resize', node, handle, startX: event.clientX, startY: event.clientY, origin, at: origin, moved: false }
     capture(event)
   }
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
@@ -695,7 +771,7 @@ export function CanvasView(
     }
     const zoom = viewportRef.current.zoom
     if (current.kind === 'resize') {
-      const at = resizedBox(current.node.sizing, current.origin, current.corner, dx / zoom, dy / zoom)
+      const at = resizedBox(current.node.sizing, current.origin, current.handle, dx / zoom, dy / zoom)
       current.at = at
       setPositions(all => ({ ...all, [current.node.id]: at }))
       return
@@ -718,7 +794,9 @@ export function CanvasView(
       const opensOnClick = graph?.nodes.find(candidate => candidate.id === current.id)?.nodeType.opensOnClick === true
       if (opensOnClick || (previous !== null && previous.id === current.id && at - previous.at <= DOUBLE_CLICK_MS)) {
         lastClick.current = null
-        setEditing(current.id)
+        const node = graph?.nodes.find(candidate => candidate.id === current.id)
+        if (node?.nodeType.open === undefined) setEditing(current.id)
+        else node.nodeType.open(viewFor(node))
       }
       return
     }
@@ -782,11 +860,27 @@ export function CanvasView(
     void run(() => client.runOperation(canvasRequest({ operation: NODE_REMOVE, params: { nodes: [node.id] }, intent: `remove ${node.title} from the canvas` })))
   }
   /**
+   * Put an item of the add menu on the canvas. An item that a node already shows selects and centers that node; any
+   * other item runs its write, and the canvas selects and centers the node of its record once the node appears.
+   * @param item - the picked item.
+   */
+  const addItem = (item: AddMenuItem): void => {
+    setAdding(false)
+    const shown = item.node === null ? undefined : graph?.nodes.find(node => node.id === item.node)
+    if (shown !== undefined) {
+      setSelected(shown.id)
+      centerOn(shown)
+      return
+    }
+    void run(async () => { setRevealing((await client.runOperation(canvasRequest(item.request))).id) })
+  }
+  /**
    * F2 renames the selected node ({@link renameKey}). Delete or Backspace removes the selected node while no editor, asset
    * picker or media preview is open and the key does not go to a text field.
    * @param event - the key press inside the canvas.
    */
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (event.defaultPrevented || inCardKeys(event.target)) return
     renameKey(event)
     if (event.key !== 'Delete' && event.key !== 'Backspace') return
     const target = event.target as HTMLElement
@@ -815,6 +909,8 @@ export function CanvasView(
    * @param event - the right click inside the canvas.
    */
   const onContextMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    // A right click that the card body handled, such as the timeline editor's track menu, stays with the body.
+    if (event.defaultPrevented) return
     const target = event.target as Element
     const card = target.closest('[data-node-id]')
     const node = graph?.nodes.find(candidate => candidate.id === card?.getAttribute('data-node-id'))
@@ -943,7 +1039,7 @@ export function CanvasView(
     boxShadow: dragOver ? 'inset 0 0 0 2px var(--dv-accent)' : 'none',
   }
   const floating: CSSProperties = {
-    background: 'var(--dv-surface-2)', boxShadow: '0 0 0 1px var(--dv-line-strong), var(--dv-shadow-1)', zIndex: 5,
+    background: 'var(--dv-surface-2)', boxShadow: '0 0 0 1px var(--dv-line-strong), var(--dv-shadow-1)', outline: '1px solid transparent', zIndex: 5,
   }
   const toolButton: CSSProperties = {
     height: 28, minWidth: 28, border: 'none', borderRadius: 'var(--dv-radius-sm)', color: 'var(--dv-text-2)', padding: '0 6px', cursor: 'pointer',
@@ -965,6 +1061,10 @@ export function CanvasView(
     const touchesSelected = (edge: CanvasEdge): boolean => selected !== null && (edge.from === selected || edge.to === selected)
     const links = [...graph.links.filter(link => !touchesSelected(link.edge)), ...graph.links.filter(link => touchesSelected(link.edge))]
     const textScale = textScaleAt(viewport.zoom)
+    // While the selected node uses other nodes, they glow and every other node and edge fades.
+    const usedList = selected === null ? undefined : graph.usedNodes[selected]
+    const used = new Set(usedList)
+    const fading = usedList !== undefined
     const anchorOf = (node: CanvasNode): number => edgeAnchorY(boxOf(node), viewport.zoom)
     const hosts = hostsOf(() => { setEditing(null) })
     content = (
@@ -984,7 +1084,10 @@ export function CanvasView(
                 key={`${edge.from}>${edge.to}`}
                 d={`M ${String(x1)} ${String(y1)} C ${String(x1 + bend)} ${String(y1)}, ${String(x2 - bend)} ${String(y2)}, ${String(x2)} ${String(y2)}`}
                 fill="none"
-                style={{ stroke: highlighted ? 'var(--dv-accent)' : from.nodeType.color, strokeOpacity: highlighted ? 0.9 : 0.6 }}
+                style={{
+                  stroke: highlighted ? 'var(--dv-accent)' : from.nodeType.color,
+                  strokeOpacity: highlighted ? 0.9 : fading ? 0.6 * DIMMED_OPACITY : 0.6,
+                }}
                 strokeWidth={highlighted ? 2 : 1.5}
                 vectorEffect="non-scaling-stroke"
                 data-edge={`${edge.from}>${edge.to}`}
@@ -1006,17 +1109,23 @@ export function CanvasView(
               view={view}
               box={boxOf(node)}
               selected={node.id === selected}
+              used={used.has(node.id)}
+              dimmed={fading && node.id !== selected && !used.has(node.id)}
               zoom={viewport.zoom}
               t={t}
               onPointerDown={onNodeDown(node)}
               onResizeDown={onResizeDown(node)}
-              body={renderSlot('dv.canvas.card', { node: view, assets, textScale, host: hosts.card }, {
+              body={renderSlot('dv.canvas.card', {
+                node: view, state: graph.state, session, selected: node.id === selected && node.id !== editing,
+                above: node.id === selected ? above : null, assets, textScale, host: hosts.card,
+              }, {
                 entryKey: node.type, fallback: <TypeLabelBody label={node.nodeType.label()} textScale={textScale} />,
               })}
               failedActions={node.flags.failed ? actionsFor(view) : []}
               rerunningAction={view.rerunning ? rerunning?.action ?? null : null}
               onAction={(action) => { action.run(view, hosts.action(action.id)) }}
               rename={renaming?.place === 'caption' && renaming.node === node.id ? renameField(node) : null}
+              aboveRef={setAbove}
             />
           )
         })}
@@ -1027,7 +1136,11 @@ export function CanvasView(
   const canvasId = useId()
   const nodeCard = (id: string): Element | null =>
     document.querySelector(`[data-dv-canvas="${canvasId}"] [data-node-id="${id.replace(/["\\]/g, '\\$&')}"]`)
-  const editorZoom = useZoomPresence(editing, nodeCard)
+  // The name panel of a node whose type has `open` has no opener: it is smaller than a large card and shows none of the
+  // card's content, so it scales slightly and fades instead of being stretched from the card's box.
+  const editorOpener = (id: string): Element | null =>
+    graph?.nodes.find(node => node.id === id)?.nodeType.open === undefined ? nodeCard(id) : null
+  const editorZoom = useZoomPresence(editing, editorOpener)
   const editingNode = graph?.nodes.find(node => node.id === editorZoom.shown) ?? null
   const stackedNode = editingNode === null ? null : graph?.nodes.find(node => node.id === stacked) ?? null
   /**
@@ -1103,7 +1216,7 @@ export function CanvasView(
     const view = viewFor(node)
     return {
       node, view, viewAt: (record: string) => viewFor(shown.atVersion(node, record)),
-      operations: operations.value ?? [], versionKinds: descriptors.versionKinds,
+      operations: declared, versionKinds: descriptors.versionKinds,
       actions: actionsFor(view), project: projectId, session, t, hosts: hostsOf(close), area, renderSlot, renderFactorySlot,
       onAcceptStale: (record: string) => { void run(() => client.acceptStale(projectId, record, 'canvas', session)) },
       onRemove: () => { removeNode(node) },
@@ -1152,13 +1265,30 @@ export function CanvasView(
         }}
       />
       {notice !== null ? <p role="alert" style={{ position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)', margin: 0, padding: '6px 10px', borderRadius: 'var(--dv-radius-md)', background: 'var(--dv-surface-1)', border: '1px solid var(--dv-danger)', color: 'var(--dv-danger)', fontSize: 13, lineHeight: '20px', zIndex: 12 }}>{notice}</p> : null}
+      {adding && graph !== null
+        ? (
+          <AddMenu
+            sections={descriptors.addMenu.toSorted((a, b) => a.order - b.order)
+              .map(section => ({ section, items: section.items(graph.state) }))}
+            label={t('add.label')} empty={t('add.empty')} placed={t('add.placed')} onPick={addItem} menuRef={addRef}
+          />
+        )
+        : null}
       <div role="toolbar" aria-label={t('canvas.zoom')} style={{ ...floating, position: 'absolute', left: 16, bottom: 16, display: 'flex', alignItems: 'center', gap: 2, padding: 4, borderRadius: 10 }} onPointerDown={(event) => { event.stopPropagation() }}>
+        <button
+          ref={addButton} type="button" className="dv-canvas-btn" aria-haspopup="menu" aria-expanded={adding} disabled={graph === null}
+          style={{ ...toolButton, gap: 4, padding: '0 8px' }} onClick={() => { setAdding(open => !open) }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          {t('add.button')}
+        </button>
+        <span aria-hidden="true" style={{ width: 1, height: 16, margin: '0 2px', background: 'var(--dv-line)' }} />
         <button type="button" className="dv-canvas-btn" aria-label={t('canvas.zoomOut')} title={t('canvas.zoomOut')} style={toolButton} onClick={() => { zoomBy(1 / 1.2) }}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" aria-hidden="true"><path d="M5 12h14" /></svg>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.25} strokeLinecap="round" aria-hidden="true"><path d="M5 12h14" /></svg>
         </button>
         <span style={{ minWidth: 44, textAlign: 'center', fontFamily: 'var(--dv-font-mono)', fontVariantNumeric: 'tabular-nums', fontSize: 12, lineHeight: '16px', color: 'var(--dv-text-2)' }}>{`${String(Math.round(viewport.zoom * 100))}%`}</span>
         <button type="button" className="dv-canvas-btn" aria-label={t('canvas.zoomIn')} title={t('canvas.zoomIn')} style={toolButton} onClick={() => { zoomBy(1.2) }}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.25} strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
         </button>
         <button type="button" className="dv-canvas-btn" style={{ ...toolButton, padding: '0 8px' }} onClick={() => { autoFit.current = true; fit(); scheduleSave() }}>{t('canvas.fit')}</button>
       </div>

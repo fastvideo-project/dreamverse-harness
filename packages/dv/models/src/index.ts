@@ -19,7 +19,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import z from '@deepseek-ai/schemastery'
 import type { ModalityId, ModelEntry, ModelFilter, ModelKey, TaskId } from './types.ts'
 import { installModelControls } from './selection.ts'
-export { assertVideoSelection, videoSelection } from './selection.ts'
+export { assertModelSelection, modelSelection } from './selection.ts'
 
 export type * from './types.ts'
 
@@ -110,6 +110,7 @@ export function renderTimings(headers: { get(name: string): string | null }): Re
 /** Convert an entry to its key and its description, as `dv_models_list` and `dv_models_get` return them. */
 function toModelListItem(entry: ModelEntry): Record<string, JsonValue> {
   return { modality: entry.modality, task: entry.task, provider: entry.provider, model: entry.model, description: entry.description,
+    ...entry.workerRouting === true ? { worker_selection: true } : {},
     ...entry.displayName === undefined ? {} : { display_name: entry.displayName } }
 }
 

@@ -9,7 +9,7 @@ import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import { DV_ASSET_DRAG_TYPE } from '@dv/ui-kit/workspace-events.ts'
 import { asset, canvasNode, PROJECT, record } from '../../ui-kit/tests/fixture.client.tsx'
 import type { FixtureState } from '../../ui-kit/tests/fixture.client.tsx'
-import type { NodeAction, NodeType, NodeView } from '../src/client/contract/index.ts'
+import type { AddMenuSection, NodeAction, NodeType, NodeView } from '../src/client/contract/index.ts'
 import { CanvasViews, httpLink } from '../src/client/agent-canvas.ts'
 import type { StreamListener } from '../src/client/agent-canvas.ts'
 import type { CanvasDrawn } from '../src/types.ts'
@@ -25,6 +25,8 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
   forgetCanvasStorage()
+  Reflect.deleteProperty(HTMLElement.prototype, 'animate')
+  Reflect.deleteProperty(HTMLElement.prototype, 'getAnimations')
 })
 
 /**
@@ -146,6 +148,13 @@ const halfNode = (position: { x: number; y: number; width: number | null; height
   canvas.order.unshift('h1')
 }
 
+/**
+ * @param card - a node's card.
+ * @returns its left, top, width and frame height as drawn.
+ */
+const boxOfCard = (card: HTMLElement): string[] =>
+  [card.style.left, card.style.top, card.style.width, card.querySelector<HTMLElement>('[data-node-frame]')?.style.height ?? '']
+
 describe('the canvas over the real kinds', () => {
   it('draws each node at its stored position, shows a reported badge, and writes one canvas.node_position per drag end', async () => {
     const { runtime, node, server, canvasOf } = await mountCanvas()
@@ -229,7 +238,8 @@ describe('the canvas over the real kinds', () => {
     }
     press(node('g1'), 1)
     expect([node('g1').getAttribute('data-node-selected'), view.queryByTestId('dv-canvas-node-editor')]).toEqual(['true', null])
-    expect(node('g1').querySelectorAll('[data-node-handle]')).toHaveLength(4)
+    // Four corner handles and four edge strips.
+    expect(node('g1').querySelectorAll('[data-node-handle]')).toHaveLength(8)
     // A second click after the double-click pause is another single click.
     vi.setSystemTime(Date.now() + 401)
     press(node('g1'), 2)
@@ -255,6 +265,34 @@ describe('the canvas over the real kinds', () => {
     expect(node('g1').getAttribute('data-node-selected')).toBe('true')
     clickEmpty(canvasOf())
     expect(node('g1').getAttribute('data-node-selected')).toBeNull()
+    await runtime.dispose()
+  })
+
+  it('plays the video of a selected node\'s card, pauses it while the node\'s editor is open, and plays it again once the editor closes', async () => {
+    const calls: string[] = []
+    // Each play or pause of a card video, as `<node> play` or `<node> pause`.
+    const log = (video: HTMLMediaElement, action: string): void => {
+      const card = video.closest('[data-node-id]')
+      if (card !== null && video.closest('[data-testid="dv-canvas-node-editor"]') === null) calls.push(`${card.getAttribute('data-node-id') ?? ''} ${action}`)
+    }
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (this: HTMLMediaElement) {
+      log(this, 'play')
+      return Promise.resolve()
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (this: HTMLMediaElement) { log(this, 'pause') })
+    const { runtime, view, open } = await mountCanvas({
+      edit: (state) => {
+        state.assets.push(asset('clip.mp4', 'video/mp4', 'u2', 4, 'asset.import'))
+        state.components.proj.records.push(record({ id: 'u2', operation: 'asset.import', params: { name: 'clip.mp4' }, outputs: ['clip.mp4'] }))
+        state.components.proj.created_by['clip.mp4'] = 'u2'
+        addNode(state, 'u2', canvasNode('asset', ['u2'], 0, 400, { asset: 'clip.mp4' }))
+        state.components.canvas.assets['clip.mp4'] = 'u2'
+      },
+    })
+    await open('u2')
+    expect(calls).toEqual(['u2 pause', 'u2 play', 'u2 pause'])
+    fireEvent.click(view.getByRole('button', { name: zh['editor.close'] }))
+    expect(calls.at(-1)).toBe('u2 play')
     await runtime.dispose()
   })
 
@@ -461,20 +499,44 @@ describe('the canvas over the real kinds', () => {
     await runtime.dispose()
   })
 
-  it('a wheel over the open editor leaves the canvas viewport alone; a wheel over empty canvas zooms it', async () => {
+  it('a wheel over the open editor, a ctrl or meta wheel too, leaves the canvas viewport alone; a wheel over empty canvas zooms it', async () => {
     const { runtime, open, canvasOf } = await mountCanvas()
     const editor = await open('g1')
     const canvas = canvasOf()
     const transform = (): string => (canvas.querySelector('div[style*="transform"]') as HTMLElement).style.transform
     const before = transform()
-    const overEditor = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true })
-    act(() => { (editor.querySelector('li') ?? editor).dispatchEvent(overEditor) })
-    expect(overEditor.defaultPrevented).toBe(false)
-    expect(transform()).toBe(before)
+    for (const modifier of [{}, { ctrlKey: true }, { metaKey: true }]) {
+      const overEditor = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true, ...modifier })
+      act(() => { (editor.querySelector('li') ?? editor).dispatchEvent(overEditor) })
+      expect(overEditor.defaultPrevented).toBe(false)
+      expect(transform()).toBe(before)
+    }
     const overCanvas = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true })
     act(() => { canvas.dispatchEvent(overCanvas) })
     expect(overCanvas.defaultPrevented).toBe(true)
     expect(transform()).not.toBe(before)
+    await runtime.dispose()
+  })
+
+  it('a ctrl or meta wheel inside a scroll island, such as a touchpad pinch over a card\'s track area, zooms the canvas', async () => {
+    const { runtime, node, canvasOf } = await mountCanvas()
+    await waitFor(() => { node('g1') })
+    const canvas = canvasOf()
+    const transform = (): string => (canvas.querySelector('div[style*="transform"]') as HTMLElement).style.transform
+    const island = document.createElement('div')
+    island.setAttribute('data-dv-scroll-island', '')
+    node('g1').append(island)
+    const before = transform()
+    const plain = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true })
+    act(() => { island.dispatchEvent(plain) })
+    expect([plain.defaultPrevented, transform()]).toEqual([false, before])
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+      const zoomed = transform()
+      const pinch = new WheelEvent('wheel', { deltaY: 10, bubbles: true, cancelable: true, ...modifier })
+      act(() => { island.dispatchEvent(pinch) })
+      expect(pinch.defaultPrevented).toBe(true)
+      expect(transform()).not.toBe(zoomed)
+    }
     await runtime.dispose()
   })
 
@@ -835,6 +897,114 @@ describe('removing a node', () => {
     await waitFor(() => { expect(view.getByRole('alert').textContent).toContain('Nothing was removed.') })
     expect(node('g1')).toBeTruthy()
     await runtime.dispose()
+  })
+})
+
+/** A node type `tl` that uses the shot assets of g1 and g2 and opens through `open` instead of the editor. */
+const usingType = (open: (node: NodeView) => void): NodeType => ({
+  id: '@dv/ui-test-uses', type: 'tl', label: () => 'Uses', color: 'var(--dv-node-3)', open,
+  entry: () => ({
+    title: 'Cut', sizing: { kind: 'window', defaultSize: { width: 208, height: 117 }, minSize: { width: 104, height: 59 } },
+    uses: { assets: ['shot1.mp4', 'shot2.mp4'], records: ['missing'] },
+  }),
+})
+
+/** @returns a state edit that adds the `tl` node t9 of the record t9 at (900, 0). */
+const usingNode = (state: FixtureState): void => {
+  state.components.proj.records.push(record({ id: 't9', operation: 'test.place', params: { item: 'one' } }))
+  addNode(state, 't9', canvasNode('tl', ['t9'], 900, 0))
+}
+
+describe('nodes that use other nodes, and the add menu', () => {
+  it('draws an edge from each used node, outlines the used nodes while the node is selected, and runs the type\'s open on a double click', async () => {
+    const open = vi.fn()
+    const { runtime, node, canvasOf, view } = await mountCanvas({ edit: usingNode })
+    await mountDescriptors(runtime, { nodeType: usingType(open) })
+    await waitFor(() => { expect(canvasOf().querySelectorAll('[data-edge$=">t9"]')).toHaveLength(2) })
+    expect(canvasOf().querySelector('[data-edge="g1>t9"]')).not.toBeNull()
+    expect(canvasOf().querySelector('[data-edge="g2>t9"]')).not.toBeNull()
+    const used = (): string[] => [...canvasOf().querySelectorAll('[data-node-used="true"]')].map(card => card.getAttribute('data-node-id') ?? '')
+    expect(used()).toEqual([])
+    for (const pointerId of [1, 2]) {
+      fireEvent.pointerDown(node('t9'), { button: 0, clientX: 5, clientY: 5, pointerId })
+      fireEvent.pointerUp(canvasOf(), { pointerId })
+    }
+    expect(node('t9').getAttribute('data-node-selected')).toBe('true')
+    expect(used()).toEqual(['g1', 'g2'])
+    // Every other node and edge fades while t9 is selected; its own edges stay in the accent color.
+    const dimmed = (): string[] => [...canvasOf().querySelectorAll('[data-node-dimmed="true"]')].map(card => card.getAttribute('data-node-id') ?? '')
+    expect(dimmed()).toEqual(['e1'])
+    expect([node('e1').style.opacity, node('g1').style.opacity, node('t9').style.opacity]).toEqual(['0.3', '1', '1'])
+    const edgeOpacity = (id: string): string | undefined => canvasOf().querySelector<SVGPathElement>(`[data-edge="${id}"]`)?.style.strokeOpacity
+    expect([edgeOpacity('g1>t9'), edgeOpacity('e1>g1')]).toEqual(['0.9', String(0.6 * 0.3)])
+    expect(node('g1').querySelector<HTMLElement>('[data-node-frame]')?.style.boxShadow).toContain('16px 3px')
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open.mock.calls[0]?.[0]).toMatchObject({ id: 't9', type: 'tl', title: 'Cut' })
+    expect(view.queryByTestId('dv-canvas-node-editor')).toBeNull()
+    fireEvent.pointerDown(node('g1'), { button: 0, clientX: 5, clientY: 5, pointerId: 3 })
+    fireEvent.pointerUp(canvasOf(), { pointerId: 3 })
+    expect([used(), dimmed(), edgeOpacity('e1>g1')]).toEqual([[], [], '0.9'])
+  })
+
+  it('lists the add menu sections; an item already on the canvas selects its node, and another item writes its request and selects its new node', async () => {
+    let placed = false
+    const { runtime, node, canvasOf, view, server } = await mountCanvas({
+      edit: (state) => {
+        if (!placed) return
+        state.components.proj.records.push(record({ id: 'new-1', operation: 'test.place', params: { item: 'two' } }))
+        addNode(state, 'new-1', canvasNode('tl', ['new-1'], 900, 300))
+      },
+    })
+    const section: AddMenuSection = {
+      id: '@dv/ui-test-uses', order: 1, label: () => '项目',
+      items: state => [
+        { key: 'one', label: '第一项', node: state.components.canvas.nodes['g1'] === undefined ? null : 'g1', request: { operation: 'test.place', params: { item: 'one' } } },
+        { key: 'two', label: '第二项', node: state.components.canvas.nodes['new-1'] === undefined ? null : 'new-1', request: { operation: 'test.place', params: { item: 'two' }, intent: 'place two' } },
+      ],
+    }
+    const empty: AddMenuSection = { id: '@dv/ui-test-empty', order: 2, label: () => '空', items: () => [] }
+    await mountDescriptors(runtime, { nodeType: usingType(() => undefined), addMenu: section })
+    await mountDescriptors(runtime, { addMenu: empty })
+    await waitFor(() => { node('g1') })
+    const button = within(canvasOf()).getByRole('button', { name: zh['add.button'] })
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(button)
+    const menu = view.getByTestId('dv-canvas-add-menu')
+    expect(menu.getAttribute('aria-label')).toBe(zh['add.label'])
+    expect([...menu.querySelectorAll('[role="group"]')].map(group => group.getAttribute('aria-label'))).toEqual(['项目', '空'])
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual([`第一项${zh['add.placed']}`, '第二项'])
+    expect(within(menu).getByText(zh['add.empty'])).toBeTruthy()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: `第一项${zh['add.placed']}` }))
+    expect(view.queryByTestId('dv-canvas-add-menu')).toBeNull()
+    expect(node('g1').getAttribute('data-node-selected')).toBe('true')
+    expect(server.writes.filter(write => write.path === '/api/dv/operation')).toEqual([])
+    fireEvent.click(button)
+    // Another key, a press and a right click inside the menu keep it open.
+    fireEvent.keyDown(window, { key: 'a' })
+    fireEvent.pointerDown(view.getByTestId('dv-canvas-add-menu'), { button: 0, pointerId: 8 })
+    expect(fireEvent.contextMenu(view.getByTestId('dv-canvas-add-menu'))).toBe(false)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(view.queryByTestId('dv-canvas-add-menu')).toBeNull()
+    fireEvent.click(button)
+    placed = true
+    fireEvent.click(within(view.getByTestId('dv-canvas-add-menu')).getByRole('menuitem', { name: '第二项' }))
+    await waitFor(() => { expect(server.writes.filter(write => write.path === '/api/dv/operation')).toHaveLength(1) })
+    expect(server.writes.find(write => write.path === '/api/dv/operation')?.body).toMatchObject({
+      project: 'p1', operation: 'test.place', params: { item: 'two' }, intent: 'place two', surface: 'canvas', session: 's5',
+    })
+    act(() => { server.notify() })
+    await waitFor(() => { expect(node('new-1').getAttribute('data-node-selected')).toBe('true') })
+    // A press outside the menu closes it.
+    fireEvent.click(button)
+    fireEvent.pointerDown(canvasOf(), { button: 2, pointerId: 9 })
+    expect(view.queryByTestId('dv-canvas-add-menu')).toBeNull()
+  })
+
+  it('shows the empty words in an add menu without sections', async () => {
+    const { canvasOf, view, node } = await mountCanvas()
+    await waitFor(() => { node('g1') })
+    fireEvent.click(within(canvasOf()).getByRole('button', { name: zh['add.button'] }))
+    expect(within(view.getByTestId('dv-canvas-add-menu')).getByText(zh['add.empty'])).toBeTruthy()
   })
 })
 
@@ -1429,7 +1599,8 @@ describe('the node card', () => {
     expect(box()).toEqual(['10px', '20px', '312px', '90px'])
     expect(node('g1').querySelector('[data-node-handle]')).toBeNull()
     await open('g1')
-    expect(node('g1').querySelectorAll('[data-node-handle]')).toHaveLength(4)
+    // Four corner handles and four edge strips.
+    expect(node('g1').querySelectorAll('[data-node-handle]')).toHaveLength(8)
     const handle = node('g1').querySelector('[data-node-handle="se"]')
     if (handle === null) throw new Error('no south-east handle')
     fireEvent.pointerDown(handle, { button: 0, clientX: 0, clientY: 0, pointerId: 2 })
@@ -1462,9 +1633,7 @@ describe('the node card', () => {
       if (found === null) throw new Error('no north-west handle')
       return found
     }
-    const box = (): string[] => [
-      node('h1').style.left, node('h1').style.top, node('h1').style.width, node('h1').querySelector<HTMLElement>('[data-node-frame]')?.style.height ?? '',
-    ]
+    const box = (): string[] => boxOfCard(node('h1'))
     const drag = (dx: number, dy: number, pointerId: number, button = 0): void => {
       fireEvent.pointerDown(handle(), { button, clientX: 0, clientY: 0, pointerId })
       fireEvent.pointerMove(canvasOf(), { clientX: dx, clientY: dy, pointerId })
@@ -1484,12 +1653,103 @@ describe('the node card', () => {
     await runtime.dispose()
   })
 
+  it('an east edge resizes a window node in width only, and a north edge in height only with its bottom edge in place', async () => {
+    const { runtime, node, canvasOf, server } = await mountCanvas({ edit: halfNode({ x: 100, y: 100, width: 208, height: 104 }) })
+    await mountDescriptors(runtime, { nodeType: halfType({ width: 208, height: 104, minWidth: 120, minHeight: 60 }) })
+    await waitFor(() => { expect(node('h1').getAttribute('aria-label')).toBe('Half') })
+    fireEvent.pointerDown(node('h1'), { button: 0, clientX: 5, clientY: 5, pointerId: 1 })
+    fireEvent.pointerUp(canvasOf(), { pointerId: 1 })
+    await waitFor(() => { expect(node('h1').getAttribute('data-node-selected')).toBe('true') })
+    const box = (): string[] => boxOfCard(node('h1'))
+    const drag = (edge: string, dx: number, dy: number, pointerId: number): void => {
+      fireEvent.pointerDown(node('h1').querySelector(`[data-node-handle="${edge}"]`) as Element, { button: 0, clientX: 0, clientY: 0, pointerId })
+      fireEvent.pointerMove(canvasOf(), { clientX: dx, clientY: dy, pointerId })
+      fireEvent.pointerUp(canvasOf(), { pointerId })
+    }
+    drag('e', 50, 30, 2)
+    expect(box()).toEqual(['100px', '100px', '258px', '104px'])
+    drag('n', 40, -20, 3)
+    expect(box()).toEqual(['100px', '80px', '258px', '124px'])
+    await waitFor(() => {
+      expect(server.positionWrites).toEqual([
+        { node: 'h1', x: 100, y: 100, width: 258, height: 104 }, { node: 'h1', x: 100, y: 80, width: 258, height: 124 },
+      ])
+    })
+    await runtime.dispose()
+  })
+
   it('keeps the frame height of a failed take and draws its failed words and 重试 inside the frame', async () => {
     const { runtime, node } = await mountCanvas({ edit: failG1 })
     await waitFor(() => { node('g1') })
     const frame = node('g1').querySelector<HTMLElement>('[data-node-frame]')
     expect(frame?.style.height).toBe('117px')
-    expect(frame?.textContent).toBe('生成失败重试')
+    expect(frame?.textContent).toBe('生成失败：GPU out of memory重试')
+    await runtime.dispose()
+  })
+
+  it('draws the failed words and reason of a failed take on lines of their own, clamped to 3, above a row of its actions', async () => {
+    const { runtime, node } = await mountCanvas({ edit: failG1 })
+    await waitFor(() => { node('g1') })
+    const reason = [...node('g1').querySelectorAll<HTMLElement>('[data-node-frame] span')].find(span => span.textContent === '生成失败：GPU out of memory')
+    expect(reason?.parentElement?.style.flexDirection).toBe('column')
+    expect(reason?.querySelector('button')).toBeNull()
+    expect(reason?.nextElementSibling?.querySelectorAll('button').length).toBe(1)
+    expect([reason?.style.whiteSpace, reason?.style.getPropertyValue('-webkit-line-clamp')]).toEqual(['', '3'])
+    await runtime.dispose()
+  })
+
+  it('reads Queued… on a pending node and the running words on a running node that has no start time, neither with a time', async () => {
+    const { runtime, node } = await mountCanvas({
+      edit: (state) => {
+        state.components.proj.records.push(record({ id: 'pa', operation: 'test.paint', status: 'pending' }), record({ id: 'pb', operation: 'test.paint', status: 'running' }))
+        addNode(state, 'pa', canvasNode('paint', ['pa'], 0, 600))
+        addNode(state, 'pb', canvasNode('paint', ['pb'], 300, 600))
+      },
+    })
+    await mountDescriptors(runtime, { nodeType: PAINT })
+    await waitFor(() => { node('pb') })
+    expect([node('pa').textContent, node('pb').textContent]).toEqual([expect.stringContaining(zh['node.queued']), expect.stringContaining('渲染中')])
+    expect(node('pa').textContent).not.toMatch(/\d:\d\d/)
+    expect(node('pb').textContent).not.toMatch(/\d:\d\d/)
+    await runtime.dispose()
+  })
+
+  it('counts the time a running node has rendered, once a second, in tabular numerals', async () => {
+    // Only the clock and the tick are fake, so the canvas's fetches and `waitFor` keep their real timeouts.
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date('2026-11-09T10:01:12Z'))
+    const startedAt = '2026-11-09T10:00:00Z'
+    const { runtime, node } = await mountCanvas({
+      edit: (state) => {
+        state.components.proj.records.push(record({ id: 'pa', operation: 'test.paint', status: 'running', started_at: startedAt }))
+        addNode(state, 'pa', canvasNode('paint', ['pa'], 0, 600))
+      },
+    })
+    await mountDescriptors(runtime, { nodeType: PAINT })
+    const timeOf = (): string | undefined => node('pa').querySelector<HTMLElement>('span[style*="tabular-nums"]')?.textContent
+    await waitFor(() => { expect(timeOf()).toBe('1:12') })
+    // The overlay is a flex box, so the running words and the time stay one child element to keep the space between them.
+    const overlay = [...node('pa').querySelectorAll<HTMLElement>('span')].find(span => span.style.display === 'flex' && span.textContent.includes('渲染中'))
+    expect([overlay?.childNodes.length, overlay?.firstElementChild?.textContent]).toEqual([1, '渲染中 1:12'])
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(timeOf()).toBe('1:13')
+    expect(node('pa').textContent).toContain('渲染中')
+    await runtime.dispose()
+  })
+
+  it('draws only the failed words of a failed take whose record carries no error', async () => {
+    const { runtime, node } = await mountCanvas({
+      edit: (state) => {
+        failG1(state)
+        state.components.proj.records = state.components.proj.records.map((entry) => {
+          if (entry.id !== 'g1') return entry
+          const { error: _error, ...withoutError } = entry
+          return withoutError
+        })
+      },
+    })
+    await waitFor(() => { node('g1') })
+    expect(node('g1').querySelector<HTMLElement>('[data-node-frame]')?.textContent).toBe('生成失败重试')
     await runtime.dispose()
   })
 
@@ -1960,6 +2220,153 @@ describe('renaming a node', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
     fireEvent.keyDown(node('g2'), { key: 'F2' })
     expect(field(editor)).toBeTruthy()
+    await runtime.dispose()
+  })
+
+  /**
+   * Mount the canvas at 40% zoom with one node of a test type that has `open` and `rename`, whose title is `title()`.
+   * @param title - the title that the type computes.
+   * @param request - a center request to open with, if any.
+   * @returns the mounted canvas, and a wait for the name panel.
+   */
+  const mountAlbum = async (title: () => string, request?: { value: { record: string }; take: () => void }) => {
+    // jsdom has no layout; a 1200 × 800 canvas area puts the 360 × 108 name panel at 420, 346.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800)
+    const albums: NodeType = {
+      id: '@dv/ui-test-album', type: 'album', label: () => '相册', color: 'var(--dv-node-2)',
+      entry: () => ({ title: title(), sizing: { kind: 'window', defaultSize: { width: 200, height: 100 }, minSize: { width: 100, height: 50 } } }),
+      open: () => {},
+      rename: (shown, name) => name === '' ? null : { operation: 'test.album_rename', params: { album: shown.id, name }, intent: `rename the album to ${name}` },
+    }
+    const mounted = await mountCanvas({
+      holdOperations: true, layout: { viewport: { x: 0, y: 0, zoom: 0.4 } }, ...request === undefined ? {} : { request },
+      edit: (state) => {
+        state.components.proj.records.push(record({ id: 'm1', operation: 'test.album' }))
+        state.components.canvas.nodes['m1'] = canvasNode('album', ['m1'], 900, 0)
+        state.components.canvas.order.push('m1')
+      },
+    })
+    await mountDescriptors(mounted.runtime, { nodeType: albums })
+    const panel = (): Promise<HTMLElement> => waitFor(() => {
+      const shown = mounted.view.getByTestId('dv-canvas-node-editor')
+      expect(shown.hasAttribute('data-name-panel')).toBe(true)
+      return shown
+    })
+    return { ...mounted, panel }
+  }
+
+  it('opens the name panel for a node whose type has open: the type, the name as a button and the close button, in the middle of the canvas', async () => {
+    const { runtime, view, server, panel } = await mountAlbum(() => '旅行', { value: { record: 'm1' }, take: vi.fn() })
+    const shown = await panel()
+    expect([shown.style.left, shown.style.top, shown.style.width, shown.style.height]).toEqual(['420px', '346px', '360px', ''])
+    expect(shown.textContent).toBe(`相册 · ${zh['node.rename']}旅行`)
+    expect(within(shown).getAllByRole('button').map(button => button.getAttribute('aria-label') ?? button.textContent)).toEqual(['旅行', zh['editor.close']])
+    // A press on the panel stays with the panel: the canvas keeps it open.
+    fireEvent.pointerDown(shown, { button: 0, clientX: 600, clientY: 400, pointerId: 3 })
+    fireEvent.pointerUp(shown, { pointerId: 3 })
+    expect(view.getByTestId('dv-canvas-node-editor')).toBe(shown)
+    // A click on the name turns it into the field, and Escape there closes the panel and writes nothing.
+    fireEvent.click(within(shown).getByTestId('dv-canvas-editor-title'))
+    expect([field(shown).value, within(shown).getByText(zh['node.renameHint']) !== null]).toEqual(['旅行', true])
+    fireEvent.keyDown(field(shown), { key: 'Escape' })
+    expect(view.queryByTestId('dv-canvas-node-editor')).toBeNull()
+    expect(operationsOf(server.writes)).toEqual([])
+    await runtime.dispose()
+  })
+
+  it('grows an editor out of its node, and scales and fades the name panel, which no node stretches into', async () => {
+    const { runtime, node, open, canvasOf, panel } = await mountAlbum(() => '旅行')
+    await waitFor(() => { expect(node('m1').getAttribute('aria-label')).toBe('旅行') })
+    // jsdom lays out nothing and has no Web Animations API: every element counts as a 200 × 100 box on screen.
+    const opened: Array<{ element: Element; from: Keyframe | undefined }> = []
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      { left: 10, top: 10, width: 200, height: 100, right: 210, bottom: 110, x: 10, y: 10, toJSON: () => ({}) },
+    )
+    Object.defineProperty(HTMLElement.prototype, 'animate', {
+      configurable: true,
+      value: function (this: Element, keyframes: Keyframe[]) {
+        opened.push({ element: this, from: keyframes[0] })
+        return { finished: Promise.resolve(), cancel: () => undefined }
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'getAnimations', { configurable: true, value: () => [] })
+    const fromOf = (element: Element): Keyframe | undefined => opened.find(call => call.element === element)?.from
+    select(node('m1'), canvasOf())
+    fireEvent.keyDown(node('m1'), { key: 'F2' })
+    const shown = await panel()
+    expect(fromOf(shown)).toEqual({ transform: 'scale(0.96)', transformOrigin: '50% 50%', opacity: 0 })
+    fireEvent.keyDown(field(shown), { key: 'Escape' })
+    await waitFor(() => { expect(canvasOf().querySelector('[data-testid="dv-canvas-node-editor"]')).toBeNull() })
+    opened.length = 0
+    const editor = await open('g2')
+    expect(fromOf(editor)).toEqual({ transform: 'translate(0px, 0px) scale(1, 1)', transformOrigin: '0 0', opacity: 1 })
+    await runtime.dispose()
+  })
+
+  it('renames a node whose type has rename with the type\'s write, closes the name panel with its field, and follows the item\'s title', async () => {
+    let name = '旅行'
+    const { runtime, view, node, server, canvasOf, panel } = await mountAlbum(() => name)
+    await waitFor(() => { expect(node('m1').getAttribute('aria-label')).toBe('旅行') })
+    select(node('m1'), canvasOf())
+    fireEvent.keyDown(node('m1'), { key: 'F2' })
+    let shown = await panel()
+    expect(document.activeElement).toBe(field(shown))
+    fireEvent.change(field(shown), { target: { value: '海边' } })
+    fireEvent.keyDown(field(shown), { key: 'Enter' })
+    expect(view.queryByTestId('dv-canvas-node-editor')).toBeNull()
+    expect(operationsOf(server.writes)).toEqual([expect.objectContaining({
+      operation: 'test.album_rename', params: { album: 'm1', name: '海边' }, intent: 'rename the album to 海边', surface: 'canvas',
+    })])
+    expect(node('m1').getAttribute('aria-label')).toBe('海边')
+    // The state shows the new title before the server answers; a later rename of the item then shows on the node.
+    name = '海边'
+    act(() => { server.notify() })
+    await settle()
+    name = '山里'
+    act(() => { server.notify() })
+    await waitFor(() => { expect(node('m1').getAttribute('aria-label')).toBe('山里') })
+    server.releaseOperations()
+    await settle()
+    expect(node('m1').getAttribute('aria-label')).toBe('山里')
+    // The close button closes the panel, and an empty name writes nothing.
+    fireEvent.keyDown(node('m1'), { key: 'F2' })
+    shown = await panel()
+    fireEvent.click(within(shown).getByRole('button', { name: zh['editor.close'] }))
+    expect(view.queryByTestId('dv-canvas-node-editor')).toBeNull()
+    fireEvent.keyDown(node('m1'), { key: 'F2' })
+    shown = await panel()
+    fireEvent.change(field(shown), { target: { value: ' ' } })
+    fireEvent.keyDown(field(shown), { key: 'Enter' })
+    expect(view.queryByTestId('dv-canvas-node-editor')).toBeNull()
+    expect(operationsOf(server.writes)).toHaveLength(1)
+    await runtime.dispose()
+  })
+
+  it('keeps drawing a typed name that equals the title of the node\'s type until the state shows the name', async () => {
+    let named: string | null = null
+    const { runtime, view, node, server, open } = await mountCanvas({
+      holdOperations: true,
+      edit: (state) => {
+        const shot = state.components.canvas.nodes['g2']
+        if (shot !== undefined) shot.name = named
+      },
+    })
+    await open('g2')
+    const computed = node('g2').getAttribute('aria-label') ?? ''
+    named = '港口黎明'
+    act(() => { server.notify() })
+    await waitFor(() => { expect(node('g2').getAttribute('aria-label')).toBe('港口黎明') })
+    // The user names the node as its type titles it; the state still has the old name while the write is on its way.
+    const editor = view.getByTestId('dv-canvas-node-editor')
+    fireEvent.click(within(editor).getByTestId('dv-canvas-editor-title'))
+    fireEvent.change(field(editor), { target: { value: computed } })
+    fireEvent.keyDown(field(editor), { key: 'Enter' })
+    await settle()
+    expect(node('g2').getAttribute('aria-label')).toBe(computed)
+    expect(renameWrites(server)).toEqual([{ node: 'g2', name: computed }])
     await runtime.dispose()
   })
 })

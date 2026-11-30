@@ -25,11 +25,12 @@ import type { WireProject, WireProjectSummary } from '@dv/ui-kit/types.ts'
 import type { ShellActions } from './actions.ts'
 import { CoverFrame, editedText, useProjectSummaries } from './cover.tsx'
 import { SidebarRightIcon } from './icons.tsx'
+import { runAction } from './notice.tsx'
 import { SessionSwitcher } from './SessionSwitcher.tsx'
 import { useSlotTabs } from './slot-tabs.ts'
 import type { ShellLocation } from './store.ts'
 import {
-  applyingLocation, formatLocation, getShell, locationOf, NO_PROJECTS, noteInCenter, parseLocation, projectOfWorkspace,
+  applyingLocation, formatLocation, getShell, initialLocation, locationOf, NO_PROJECTS, noteInCenter, parseLocation, projectOfWorkspace,
   setShell, shellClient, showLocation, startUrlMirror, useShell,
 } from './store.ts'
 import css from './shell.module.css'
@@ -40,7 +41,7 @@ export interface ShellInjected {
 }
 
 /** Props of the center entry. */
-export type CenterProps = PropsRuntime<'main.conversation'> & PropsRenderFactories & PropsRenderSlots<'dv.explore' | 'dv.center.view'>
+export type CenterProps = PropsRuntime<'main.conversation'> & PropsRenderFactories & PropsRenderSlots<'dv.templates' | 'dv.center.view'>
   & ShellInjected
 
 /** The one client the shell's own reads share. */
@@ -56,7 +57,7 @@ const RECENT_COUNT = 2
 let restored = false
 
 /**
- * Run an action and log its failure; navigation failures leave the page as it was.
+ * Run a location-restore action and log its failure; a failed restore leaves the page as it was.
  * @param work - the action.
  */
 function run(work: () => Promise<void>): void {
@@ -125,7 +126,9 @@ export function CenterPanel(props: CenterProps): ReactNode {
     restored = true
     previousProject.current = sessionProject
     startUrlMirror()
-    applyLocation(shell, projects, parseLocation(window.location.hash), true)
+    const current = getShell()
+    const target = current.projectId !== initialLocation.projectId ? locationOf(current) : parseLocation(window.location.hash)
+    applyLocation(shell, projects, target, true)
   }, [projects, workspacesReady, sessionsReady, sessionId, sessionProject, shell, restoreTimedOut])
   useEffect(() => {
     const timer = setTimeout(() => { setRestoreTimedOut(true) }, DSH_RESTORE_WAIT_MS)
@@ -209,25 +212,8 @@ function EntryPage(props: CenterProps): ReactNode {
           slots: { views: ChatOnlyView, widthControls: NoWidthControls },
         })}
       </div>
-      {blank && <TemplateChips />}
+      {blank && <div className={css.templates}>{props.renderSlot('dv.templates', {})}</div>}
       {blank && <RecentProjects shell={shell} renderFactorySlot={renderFactorySlot} />}
-      {blank && <Explore renderSlot={props.renderSlot} />}
-    </div>
-  )
-}
-
-/** The 从模板开始 row: four template chips, disabled until templates exist. */
-function TemplateChips(): ReactNode {
-  const t = useText()
-  const templates = [t('直播高光', 'Stream highlight'), t('产品发布会', 'Product launch'), t('角色短剧', 'Character drama'), t('音乐 MV', 'Music video')]
-  const soon = t('即将推出', 'Coming soon')
-  return (
-    <div className={css.templates}>
-      <span className={css.templatesLabel}>{t('从模板开始', 'Start from a template')}</span>
-      <span className={css.soonTag}>{soon}</span>
-      {templates.map(name => (
-        <button key={name} type="button" className={css.templateChip} disabled title={soon}>{name}</button>
-      ))}
     </div>
   )
 }
@@ -252,7 +238,7 @@ function RecentProjects({ shell, renderFactorySlot }: Pick<ShellInjected, 'shell
         <h2 id="dv-recent-projects" className={css.recentTitle}>{t('最近项目', 'Recent projects')}</h2>
         {sorted.length > RECENT_COUNT && (
           <button type="button" className={css.textButton} onClick={() => { setShowAll(value => !value) }}>
-            {showAll ? t('收起', 'Show fewer') : t('全部项目', 'All projects')}
+            {showAll ? t('收起', 'Show less') : t('全部项目', 'All projects')}
           </button>
         )}
       </div>
@@ -269,46 +255,6 @@ function RecentProjects({ shell, renderFactorySlot }: Pick<ShellInjected, 'shell
 }
 
 /**
- * The 探索 section, expanded until 收起 folds it: a tab per `dv.explore` entry that other plugins register, such as MCP
- * tools, and the selected tab's body. The section is absent while no plugin registers an entry.
- * @param props - the center's slot props.
- * @returns the section, or nothing without entries.
- */
-function Explore({ renderSlot }: Pick<CenterProps, 'renderSlot'>): ReactNode {
-  const t = useText()
-  const tabs = useSlotTabs('dv.explore')
-  const [open, setOpen] = useState(true)
-  const [chosen, setChosen] = useState<string | null>(null)
-  if (tabs.length === 0) return null
-  const selected = tabs.find(tab => tab.id === chosen)?.id ?? tabs[0]?.id
-  return (
-    <section className={css.recent} aria-labelledby="dv-explore">
-      <div className={css.recentHeader}>
-        <h2 id="dv-explore" className={css.recentTitle}>{t('探索', 'Explore')}</h2>
-        <button type="button" className={css.textButton} aria-expanded={open} onClick={() => { setOpen(value => !value) }}>
-          {open ? t('收起', 'Show less') : t('展开', 'Show more')}
-        </button>
-      </div>
-      {open && (
-        <>
-          <div className={css.exploreTabs} role="tablist" aria-label={t('探索分类', 'Explore categories')}>
-            {tabs.map(tab => (
-              <button
-                key={tab.id} type="button" role="tab" className={css.exploreTab} aria-selected={tab.id === selected}
-                data-active={tab.id === selected ? '' : undefined} onClick={() => { setChosen(tab.id) }}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-          <div role="tabpanel">{selected !== undefined && renderSlot('dv.explore', {}, { only: selected })}</div>
-        </>
-      )}
-    </section>
-  )
-}
-
-/**
  * One recent project: its 16:9 cover, its title, and its last edit time.
  * @param props - the shell actions, the Factory renderer, the project, and its summary (null while the summaries load).
  * @returns the card.
@@ -320,10 +266,10 @@ function ProjectCard(
   const t = useText()
   const meta = editedText(summary?.edited_at ?? createdAt, t)
   return (
-    <button type="button" className={css.card} onClick={() => { run(() => shell.openProject(projectId)) }}>
+    <button type="button" className={css.card} onClick={() => { runAction(() => shell.openProject(projectId)) }}>
       <CoverFrame cover={summary?.cover ?? null} purpose="card" className={css.cardCover} renderFactorySlot={renderFactorySlot} />
       <span className={css.cardText}>
-        <span className={css.cardTitle}>{title}</span>
+        <span className={css.cardTitle} title={title}>{title}</span>
         <span className={css.cardMeta}>{meta}</span>
       </span>
     </button>

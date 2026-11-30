@@ -7,6 +7,8 @@ kind: "package-reference"
 
 [English](README.md) | 中文
 
+`DvClient.listUserSkills()` 无需会话即可读取持久保存的用户技能库。`uploadUserSkill(file)` 将 Markdown 文件或 ZIP 技能包作为原始请求体发送到 `/api/dv/skills/upload?filename=...`，返回保存后的元数据；校验失败和重名错误以 `DvApiError` 拒绝。
+
 ## 概述
 
 在 DreamVerse 的浏览器插件里使用本包与 `@dv/api` 通信，并读取它发来的状态。`DvClient` 封装每条 `/api/dv` 路由并跟随 `/dv/events`；`fieldsOf` 和 `paramsOf` 把操作的参数 schema 变成表单字段再变回参数；`useViewSession` 让视图的项目、项目的当前状态和操作与宿主同步；`ProjectBar` 是侧栏视图的项目和撤销栏；事件模块拥有各面板之间交换的 `dv:*` 窗口事件和页面全局变量；`registries.ts` 存放 `createRegistry`、`VersionKind` 和 `@` 菜单的描述符，以及 `UiPlugin`。本包是一个库：它不注册任何东西，会被打进每个消费者的 bundle。
@@ -43,20 +45,21 @@ import { DV_HISTORY_FOCUS_EVENT } from '@dv/ui-kit/workspace-events.ts'
 | `media-type.ts` | `mediaTypeOf(mime)`：MIME 类型的媒体类型，即小写、去掉空格和参数的顶层类型，`@dv/ui-media` 以它为视图和媒体类型的键 |
 | `player-box.ts` | `playerBox(asset, maxHeight)`：可播放素材在界面上的外框，全宽、比例与素材相同，最高 `maxHeight`（尺寸未知时取完整的 `maxHeight`），例如画布节点编辑器 360 px 的播放器和历史 220 px 的播放器；媒体视图填满它 |
 | `registries.ts` | `Registry` 和 `createRegistry(keys, owner)`：每个键只有一个所有者的描述符列表（`register` 遇到已被占用的键时抛错，用 `owner` 指明占用者，并返回注销函数），`getSnapshot()` 在变化之前返回同一个数组，`subscribe(listener)` 报告每次变化，所以插槽注册可以通过 inject 的 `hooks` 来源把注册表交给它的组件；`VersionKind`（`kind` 是内核的一种引用类型；`label()` 是该种类在素材选择窗口中的分区标题；`node(state, id)` 是显示该条目的画布节点，没有节点显示它时为 null；`latest(state)` 是每个条目的最新版本；以及一个版本的 `name` 和 `assets`），由 `@dv/ui-canvas` 保存在它的 `dvCanvas` 注册表 `versionKinds` 中；`DvMentions`（以 `id` 为键的 `kinds`）及其描述符 `MentionKind`（地址 `dv:<kind>/<id>` 的 `kind`、`@` 菜单分组的顺序 `order`、`section()`，以及给出 `uri`、`label`、`description` 和 `thumb` 素材的 `items(state)`，`@` 菜单把 `thumb` 素材的媒体类型的静帧显示为条目图标），由 `@dv/ui-composer` 作为 `ctx.dvMentions` 提供，以及 cordis `Context` 中 `dvMentions` 的声明合并；`UiPlugin`（`inject` 和 `apply`），即 Cordis 从写 `export const { inject, apply } = define…Ui({ … })` 的 UI 插件文件加载的内容。`@dv/ui-canvas/contract` 声明画布的描述符，`@dv/ui-history/contract` 声明历史行的类型 |
-| `waveform.ts` | `useAudioEnvelope(assetId)`、`peakEnvelope`、`clipPeaks`：音频解码和峰值包络，时间线的 原声 轨道和 `@dv/ui-asset-pool` 的音频媒体视图把它们画成波形条 |
-| `canvas-nodes.ts` | `nodeOfRecord(state, record)`：把某条记录作为版本持有的画布节点的 ID，没有时为 null |
+| `waveform.ts` | `useAudioEnvelope(assetId)`、`peakEnvelope`、`clipPeaks`：音频解码和峰值包络，时间线的声音块以及 `@dv/ui-asset-pool` 的音频媒体视图把它们画成波形条 |
+| `canvas-nodes.ts` | `nodeOfRecord(state, record)`：把某条记录作为版本持有的画布节点的 ID，没有时为 null；`assetLabel(state, asset)`：素材在画布之外显示的名称，它的画布节点有名称时跟随该名称（节点指显示该素材的节点，没有时指把创建该素材的记录作为版本持有的节点），否则为素材自己的名称。节点的主素材显示节点的名称：放置节点的主素材是它放置的素材，其他节点的主素材是它最新的有输出的版本的第一个输出。节点的其他素材显示节点的名称再加它自己的名称，例如 `Opening · shot1.mp4`，所以同一个节点的两个素材不会显示相同的名称；`assetLabelParts(state, asset)`：同一个名称拆成的各部分，即节点的名称和素材自己的名称，供需要分别截短各部分的调用方使用 |
 | `chain.ts` | `chainOf(record, records)`：记录所在的链（`WireStartedBy`），即它自身的 `started_by`，没有时用它 `based_on` 根记录的 `started_by`，再没有时为 null |
 | `useProject.ts` | `useProjects`、`useOperations`、`useTaskLabels`、`useProjectState`：每次项目事件都重新拉取的加载器；`useLoader(load, deps)` 是它们共用的请求流程，会中止过期的请求，并在重新加载时保留上一次的值 |
 | `loaded.ts` | `loadedOnce(empty, load)`：一个可观察的来源，起始值为 `empty`，在第一次订阅时加载它的值，供插槽注册的 inject `hooks` 来源使用；加载失败时保持 `empty`，下一次订阅再加载 |
 | `useView.ts` | `useViewSession(client, surface, session?)`：项目选择、项目的当前状态、操作、最近一次失败和项目栏回调；视图打开外壳已打开的项目（`useCurrentProject`），否则打开最新的项目 |
 | `InlineRename.tsx` | `InlineRename`：重命名时替换标题的文本框，用于 `@dv/ui-shell` 的项目和对话，以及 `@dv/ui-canvas` 的节点名称。它选中标题，按回车或失去焦点时保存改过并去掉首尾空白的标题，按 Esc 取消；`check` 拒绝的改过的标题让文本框保持打开，显示危险色边框，并在下方显示消息。它不把按键和指针事件传给外围元素，所以 Esc 不会关闭对话框，按下也不会开始拖动 |
 | `ProjectBar.tsx` | 侧栏的栏（测试 ID `dv-kit-project-bar`）：项目选择器、新建项目按钮和撤销，用 `--dv-*` 主题变量画成 28 px 的次要控件；文案以 `labels` 传入，由所属插件先本地化 |
-| `compose.ts`、`workspace-events.ts` | 窗口事件 `dv:compose`、`dv:history-focus`、`dv:trajectory-focus`（`DV_*_EVENT`）和素材拖拽类型 `application/x-dv-asset` |
+| `compose.ts`、`workspace-events.ts` | 窗口事件 `dv:compose`、`dv:history-focus`、`dv:trajectory-focus`（`DV_*_EVENT`）和素材拖拽类型 `application/x-dv-asset`（素材 ID）与 `application/x-dv-asset-mime`（其 MIME 类型） |
 | `tool-labels.ts` | `DV_TOOL_LABELS`：每个 `dv_proj_*`、`dv_asset_*` 和 `dv_models_*` 工具的中英文标签，这些工具所在的包不声明操作标签；`operationLabel`：操作的中英文名称（它在 `/api/dv/operations` 里的 `label`，没有时用它的工具在 `DV_TOOL_LABELS` 里的条目，再没有时用操作名）；`toolNameOf`：操作的工具名。输入框的工具行和历史面板显示这些名称。`taskLabel`：生成任务的中英文名称（它在 `WireTaskLabels`，即模型目录在 `GET /api/dv/tasks` 提供的标签里的标签，没有时用任务名），`@dv/ui-generation` 的版本编辑器和对话卡片显示它 |
 | `tool-rows.tsx` | 工具调用在对话里的行的共用部分：`argsOf(raw)`（解析后的调用参数，流式到达时为 `{}`）、`wroteRecord(block)`（结果元数据是否写明了写出的记录）、`outputsOf(block)`（每个产出素材的角色、素材 ID、URL 和 MIME 类型），以及 `HistoryLink`（在历史中查看 / Show in history，测试 ID `dv-composer-open-history`，派发 `dv:history-focus`；每个调用方传入自己 CSS 模块里的按钮类名） |
 | `current-project.ts` | 打开的项目，存在 `window.__dvCurrentProject` 上，用 `dv:current-project` 通知 |
 | `zoom.ts` | `useZoomPresence(value, openerOf, onOpened?)`：弹窗（画布节点编辑器和 `@dv/ui-media` 的素材预览）的缩放过渡。弹窗用 300 ms 从打开它的元素放大出来，关闭时用 250 ms 缩回该元素，背景同时淡入淡出；无论用哪种方式关闭，弹窗都等缩回结束才移除。打开它的元素已不存在或在屏幕外时，弹窗改为轻微缩放加淡出；开启 `prefers-reduced-motion` 时只淡入淡出。弹窗还在放大时被关闭，会从屏幕上的当前状态开始缩回。`mediaBox(width, height, maxWidth, maxHeight)` 在已知尺寸的图片或视频加载前就定好它的大小，这样由媒体决定大小的弹窗在过渡测量时已是最终尺寸 |
 | `frame.ts` | 画布节点的画框，即标题行下方的圆角轮廓，节点的 `dv.canvas.card` 主体画在其中：`WIDE_RATIO`，16:9 宽高比；`mediaSizing(size, fallbackRatio, fixedHeight)`，`@dv/ui-canvas/contract` 中媒体节点的 `NodeSizing`，类型为 `media`：图片宽高比限制在 3:4 到 16:9 之间，宽或高未知时取 `fallbackRatio`，默认画框宽 208 单位，最窄画框宽 104 单位，高度均为 宽度 / 宽高比 + `fixedHeight`（图片之外固定栏的高度）；`CARD_SURFACE`，卡片式主体自己画的底色（卡片表面色和文字色，占满画框高度），显示已知尺寸图片的主体不画其他内容 |
+| `elapsed.ts` | `formatElapsed(seconds)`：`m:ss`，从一小时起为 `h:mm:ss`，负数和非有限值显示为 `0:00`；`useElapsedSeconds(since, active)`：从 ISO 时间 `since` 起的整秒数，`active` 为真时每秒重新渲染，没有 `since` 或未激活时返回 `null`，画布节点和历史行用它显示渲染用时 |
 | `locale.ts` | `useText`、`pickText`：按 `<html lang>` 取一对中英文字符串中的一个 |
 
 `subscribe` 在浏览器有 `EventSource` 时用它，否则每三秒轮询一次。跟随项目的每个 bundle 通过 `window.__dvEventSources` 为每个项目共享一条流；`window.__dvStreams` 记录打开的流数。
@@ -78,6 +81,7 @@ import { DV_HISTORY_FOCUS_EVENT } from '@dv/ui-kit/workspace-events.ts'
 | [`src/client/timeline.ts`](src/client/timeline.ts) | 时间线辅助函数 |
 | [`src/client/references.ts`](src/client/references.ts) | 存储的输入引用、记录的请求输入和镜头参考素材 |
 | [`src/client/zoom.ts`](src/client/zoom.ts) | 弹窗的缩放过渡 |
+| [`src/client/elapsed.ts`](src/client/elapsed.ts) | 用时文字及其 hook |
 | [`src/client/useProject.ts`](src/client/useProject.ts)、[`src/client/useView.ts`](src/client/useView.ts) | hook |
 | [`src/client/InlineRename.tsx`](src/client/InlineRename.tsx) | 行内标题输入框 |
 | [`src/client/ProjectBar.tsx`](src/client/ProjectBar.tsx) | 共用的栏 |

@@ -1,5 +1,6 @@
 /* DreamVerse shell: center workspace, entry page, left navigator, and right-panel tab bodies. */
 .center {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -52,45 +53,11 @@
   text-wrap: balance;
 }
 
+.templates:empty { display: none; }
+
 .templates {
-  display: flex;
   flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.templatesLabel {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--dv-text-2);
-}
-
-.soonTag {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: var(--dv-radius-sm);
-  background: var(--dv-surface-3);
-  color: var(--dv-text-2);
-  font-size: 12px;
-  line-height: 16px;
-}
-
-.templateChip {
-  height: 28px;
-  padding: 0 12px;
-  border: 1px solid var(--dv-line);
-  border-radius: 9999px;
-  background: transparent;
-  color: var(--dv-text-2);
-  font: inherit;
-  font-size: 13px;
-  line-height: 20px;
-  cursor: default;
+  margin-top: 24px;
 }
 
 .recent {
@@ -155,8 +122,10 @@
   transition: box-shadow 120ms var(--dv-ease);
 }
 
-.card:hover .cardCover {
-  box-shadow: 0 0 0 1px var(--dv-line-strong), var(--dv-shadow-1);
+@media (hover: hover) {
+  .card:hover .cardCover {
+    box-shadow: 0 0 0 1px var(--dv-line-strong), var(--dv-shadow-1);
+  }
 }
 
 .cardText {
@@ -203,6 +172,20 @@
   min-width: 0;
 }
 
+@container (max-width: 620px) {
+  .topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    height: auto;
+    min-height: 88px;
+    padding-block: 8px;
+    gap: 4px 8px;
+  }
+  .barStart { grid-column: 1; grid-row: 1; flex-wrap: wrap; }
+  .barStart .switcherRoot { flex: 1 1 100%; max-width: 100%; }
+  .topbar .toggle { grid-column: 1 / -1; grid-row: 2; justify-self: center; }
+  .topbar .barEnd { grid-column: 2; grid-row: 1; align-self: start; }
+}
+
 .iconButton {
   display: inline-flex;
   flex: none;
@@ -219,9 +202,11 @@
   transition: background-color 120ms var(--dv-ease), color 120ms var(--dv-ease);
 }
 
-.iconButton:hover {
-  background: var(--dv-surface-3);
-  color: var(--dv-text);
+@media (hover: hover) {
+  .iconButton:hover {
+    background: var(--dv-surface-3);
+    color: var(--dv-text);
+  }
 }
 
 /* The session switcher and its menu. */
@@ -250,9 +235,14 @@
   transition: background-color 120ms var(--dv-ease);
 }
 
-.switcher:hover,
 .switcher[aria-expanded='true'] {
   background: var(--dv-surface-3);
+}
+
+@media (hover: hover) {
+  .switcher:hover {
+    background: var(--dv-surface-3);
+  }
 }
 
 .switcherCover {
@@ -325,7 +315,7 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
-  height: 34px;
+  height: 32px;
   padding: 0 10px;
   border: none;
   border-radius: var(--dv-radius-md);
@@ -337,9 +327,14 @@
   transition: background-color 120ms var(--dv-ease);
 }
 
-.menuItem:hover,
 .menuItem[data-active] {
   background: var(--dv-surface-3);
+}
+
+@media (hover: hover) {
+  .menuItem:hover {
+    background: var(--dv-surface-3);
+  }
 }
 
 .menuItemQuiet {
@@ -424,8 +419,10 @@
   transition: background-color 120ms var(--dv-ease), color 120ms var(--dv-ease);
 }
 
-.toggleItem:hover {
-  color: var(--dv-text);
+@media (hover: hover) {
+  .toggleItem:hover {
+    color: var(--dv-text);
+  }
 }
 
 .toggleItem[data-active] {
@@ -467,6 +464,7 @@
   min-height: 0;
   padding: 4px 12px 8px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   font-size: 13px;
   line-height: 20px;
 }
@@ -491,8 +489,10 @@
   transition: background-color 120ms var(--dv-ease);
 }
 
-.navSecondary:hover {
-  background: var(--dv-surface-3);
+@media (hover: hover) {
+  .navSecondary:hover {
+    background: var(--dv-surface-3);
+  }
 }
 
 .navItem,
@@ -520,9 +520,11 @@
   padding-inline-start: 4px;
 }
 
-.navItem:hover,
-.treeRow:hover {
-  background: var(--dv-surface-3);
+@media (hover: hover) {
+  .navItem:hover,
+  .treeRow:hover {
+    background: var(--dv-surface-3);
+  }
 }
 
 .navItem[data-active],
@@ -576,9 +578,11 @@
   transition: color 120ms var(--dv-ease);
 }
 
-.treeAdd:hover,
-.rowMenuButton:hover {
-  color: var(--dv-text);
+@media (hover: hover) {
+  .treeAdd:hover,
+  .rowMenuButton:hover {
+    color: var(--dv-text);
+  }
 }
 
 /* The 20 px caret, add, and row-menu buttons keep their size; the pseudo-element extends each hit target to 24 px. */
@@ -662,11 +666,25 @@
   pointer-events: none;
 }
 
-.treeRow:hover .rowMenu,
 .treeRow:focus-within .rowMenu,
 .rowMenu[data-open] {
   opacity: 1;
   pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .treeRow:hover .rowMenu {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* A touch pointer cannot hover, so the menu button stays visible. */
+@media (hover: none) {
+  .rowMenu {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .rowMenuButton {
@@ -712,8 +730,10 @@
   transition: background-color 120ms var(--dv-ease);
 }
 
-.rowMenuItem:hover {
-  background: var(--dv-surface-3);
+@media (hover: hover) {
+  .rowMenuItem:hover {
+    background: var(--dv-surface-3);
+  }
 }
 
 .rowMenuItem[data-danger] {
@@ -768,8 +788,8 @@
 .menuItem:focus-visible,
 .toggleItem:focus-visible,
 .textButton:focus-visible,
-.exploreTab:focus-visible,
-.card:focus-visible {
+.card:focus-visible,
+.templateChip:focus-visible {
   outline: 2px solid var(--dv-accent);
   outline-offset: 2px;
 }
@@ -785,41 +805,7 @@
   .treeRow,
   .treeAdd,
   .rowMenuButton,
-  .rowMenuItem,
-  .exploreTab {
+  .rowMenuItem {
     transition: none;
   }
-}
-
-/* 探索: one tab per `dv.explore` entry, above the selected tab's body. */
-.exploreTabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-
-.exploreTab {
-  height: 28px;
-  padding: 0 12px;
-  border: 1px solid var(--dv-line);
-  border-radius: 9999px;
-  background: transparent;
-  color: var(--dv-text-2);
-  font: inherit;
-  font-size: 13px;
-  line-height: 20px;
-  cursor: pointer;
-  transition: color 120ms var(--dv-ease), background-color 120ms var(--dv-ease), border-color 120ms var(--dv-ease);
-}
-
-.exploreTab:hover {
-  color: var(--dv-text);
-}
-
-.exploreTab[data-active] {
-  border-color: var(--dv-line-strong);
-  background: var(--dv-surface-3);
-  color: var(--dv-text);
-  font-weight: 500;
 }
