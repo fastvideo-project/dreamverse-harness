@@ -107,3 +107,45 @@ describe('request image policy bounds', () => {
     }).toThrow(message)
   })
 })
+
+describe('thinkingBudgets schema and service bounds', () => {
+  it('accepts positive safe integer budgets across all levels and ignores undefined entries', () => {
+    const valid = routeWith({
+      thinkingBudgets: { minimal: 1, low: 512, medium: 1024, high: 2048 },
+    })() as Options
+    expect(() => { assertServiceable(valid) }).not.toThrow()
+    const resolved = resolveProfiles({
+      'acme-gateway': {
+        api: 'openai-completions',
+        baseURL: 'https://acme.test',
+        models: [{ id: 'm' }],
+        thinkingBudgets: { low: undefined, high: 2048 },
+      },
+    })
+    expect(resolved.get('acme-gateway')?.thinkingBudgets).toEqual({ low: undefined, high: 2048 })
+  })
+
+  it.each(['minimal', 'low', 'medium', 'high'] as const)(
+    'rejects invalid thinkingBudgets.%s values at schema parse and profile resolution',
+    (level) => {
+      for (const value of [0, -1, 2.5]) {
+        expect(routeWith({ thinkingBudgets: { [level]: value } })).toThrow()
+      }
+      for (const value of [0, -1, 2.5, Number.MAX_SAFE_INTEGER + 1]) {
+        const programmatic = {
+          providers: {
+            'acme-gateway': {
+              api: 'openai-completions',
+              baseURL: 'https://acme.test',
+              models: [{ id: 'm' }],
+              thinkingBudgets: { [level]: value },
+            },
+          },
+        } as Options
+        const pattern = new RegExp(`provider "acme-gateway" thinkingBudgets\\.${level} must be a positive safe integer`)
+        expect(() => resolveProfiles(programmatic.providers)).toThrow(pattern)
+        expect(() => { assertServiceable(programmatic) }).toThrow(pattern)
+      }
+    },
+  )
+})

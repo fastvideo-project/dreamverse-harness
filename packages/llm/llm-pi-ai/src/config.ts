@@ -232,10 +232,10 @@ export interface Config {
 export type Options = { [K in keyof Config]?: Config[K] extends Volatile<infer T> ? T : never }
 
 const thinkingBudgets = z.object({
-  minimal: z.number(),
-  low: z.number(),
-  medium: z.number(),
-  high: z.number(),
+  minimal: z.number().step(1).min(1),
+  low: z.number().step(1).min(1),
+  medium: z.number().step(1).min(1),
+  high: z.number().step(1).min(1),
 })
 
 /**
@@ -445,6 +445,11 @@ export function resolveProfiles(
     const requestImageMaxBytes = source.requestImageMaxBytes ?? DEFAULT_REQUEST_IMAGE_MAX_BYTES
     if (!Number.isSafeInteger(requestImageMaxBytes) || requestImageMaxBytes <= 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" requestImageMaxBytes must be a positive safe integer`)
+    }
+    for (const [level, budget] of Object.entries(source.thinkingBudgets ?? {})) {
+      if (budget !== undefined && (!Number.isSafeInteger(budget) || budget <= 0)) {
+        throw new Error(`llm-pi-ai: provider "${provider}" thinkingBudgets.${level} must be a positive safe integer`)
+      }
     }
     // Detached from the configuration object because pi-ai types `Model.input`
     // mutable. The schema's explicit default covers an absent key, so an empty

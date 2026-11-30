@@ -155,10 +155,10 @@ describe('llm-pi-ai real dormant composition', () => {
     })
 
     const impossible = await assemble(ctx, { ...request, reasoningEffort, maxTokens: 1024 })
-    expect(impossible.finish).toMatchObject({
-      kind: 'error',
-      failure: { code: 'INVALID_REQUEST', message: expect.stringContaining('Increase maxTokens') },
-    })
+    expect(impossible.finish.kind).toBe('error')
+    if (impossible.finish.kind !== 'error') throw new Error('expected an error finish')
+    expect(impossible.finish.failure.code).toBe('INVALID_REQUEST')
+    expect(impossible.finish.failure.message).toContain('Increase maxTokens')
     expect(server.requests).toHaveLength(4)
 
     await assemble(ctx, { ...request, reasoningEffort: ReasoningEffortId('off'), maxTokens: 128 })

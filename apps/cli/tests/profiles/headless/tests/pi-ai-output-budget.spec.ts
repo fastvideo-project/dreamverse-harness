@@ -126,7 +126,7 @@ describe('pi-ai output budget through the real loop', () => {
 
       agent.followup(user('current question '.repeat(420)))
       if (outcome === 'cancel') {
-        await vi.waitFor(() => expect(server.requests).toHaveLength(2))
+        await vi.waitFor(() => { expect(server.requests).toHaveLength(2) })
         agent.cancel({ kind: 'user' })
       }
       await agent.whenIdle()
@@ -185,15 +185,14 @@ describe('pi-ai output budget through the real loop', () => {
     agent.followup(user('continue'))
     await agent.whenIdle()
     expect(execute).toHaveBeenCalledOnce()
-    expect(server.requests[3]).toMatchObject({
-      messages: expect.arrayContaining([{ role: 'assistant', content: 'answer prefix' }]),
-    })
-    expect(server.requests[4]).toMatchObject({
-      messages: expect.arrayContaining([
-        expect.objectContaining({ role: 'assistant', tool_calls: [expect.objectContaining({ id: 'call-1' })] }),
-        expect.objectContaining({ role: 'tool', tool_call_id: 'call-1' }),
-      ]),
-    })
+    const fourthMessages = (server.requests[3] as { messages?: { role?: string; content?: string }[] } | undefined)?.messages ?? []
+    expect(fourthMessages).toContainEqual({ role: 'assistant', content: 'answer prefix' })
+    const fifthMessages = (server.requests[4] as {
+      messages?: { role?: string; tool_calls?: { id?: string }[]; tool_call_id?: string }[]
+    } | undefined)?.messages ?? []
+    expect(fifthMessages.some(message =>
+      message.role === 'assistant' && message.tool_calls?.some(call => call.id === 'call-1'))).toBe(true)
+    expect(fifthMessages.some(message => message.role === 'tool' && message.tool_call_id === 'call-1')).toBe(true)
     expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
       type: 'turn/end', data: { reason: { kind: 'completed' } },
     })

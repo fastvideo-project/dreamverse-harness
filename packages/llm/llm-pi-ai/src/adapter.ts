@@ -39,7 +39,7 @@ import type {
   ThinkingLevel,
 } from '@earendil-works/pi-ai'
 import type { Context as PiContext, OpenAICompletionsCompat } from '@earendil-works/pi-ai'
-import { clampMaxTokensToContext, MIN_ANSWER_TOKENS, thinkingBudgetForLevel } from '@earendil-works/pi-ai/api/simple-options'
+import { adjustMaxTokensForThinking, clampMaxTokensToContext, MIN_ANSWER_TOKENS } from '@earendil-works/pi-ai/api/simple-options'
 import {
   attributionHeaders,
   CONTEXT_WINDOW_EXCEEDED_CODE,
@@ -115,8 +115,38 @@ export interface PiAiAuthInjection {
   authContext: AuthContext
 }
 
-/** True when the configured request sends a budget computed by pi-ai. */
-function usesReasoningBudget(compat: OpenAICompletionsCompat | undefined): boolean {
+/** Narrow a model descriptor to OpenAI Chat Completions so `compat` is typed without casting. */
+function isOpenAICompletionsModel(model: Model<Api>): model is Model<'openai-completions'> {
+  return model.api === 'openai-completions'
+}
+
+/** Narrow a model descriptor to Anthropic Messages so `compat` is typed without casting. */
+function isAnthropicMessagesModel(model: Model<Api>): model is Model<'anthropic-messages'> {
+  return model.api === 'anthropic-messages'
+}
+
+const BEDROCK_ADAPTIVE_CLAUDE_MARKERS = [
+  'opus-4-6',
+  'opus-4-7',
+  'opus-4-8',
+  'opus-5',
+  'sonnet-4-6',
+  'sonnet-5',
+  'fable-5',
+] as const
+
+/** True when pi-ai's Bedrock Converse adapter applies a shared thinking budget to this model. */
+function isBedrockBudgetClaude(model: Model<Api>): boolean {
+  const id = model.id.toLowerCase()
+  const name = model.name.toLowerCase()
+  const isClaude = /anthropic[./]claude/u.test(id) || name.includes('claude')
+  if (!isClaude) return false
+  const candidates = [id, name].flatMap(value => [value, value.replace(/[\s_.:]+/g, '-')])
+  return !candidates.some(candidate => BEDROCK_ADAPTIVE_CLAUDE_MARKERS.some(marker => candidate.includes(marker)))
+}
+
+/** True when an OpenAI Chat Completions request sends a budget computed by pi-ai. */
+function usesOpenAiReasoningBudget(compat: OpenAICompletionsCompat | undefined): boolean {
   if (compat === undefined) return false
   if (compat.thinkingTokenBudgetField !== undefined || compat.supportsThinkingTokenBudget === true) return true
   const template = compat.thinkingFormat === 'chat-template'
@@ -126,7 +156,26 @@ function usesReasoningBudget(compat: OpenAICompletionsCompat | undefined): boole
     && typeof value === 'object' && value.$var === 'thinking.budget')
 }
 
-/** Refuse SDK ceilings that either make a useful response impossible or drop an opted-in reasoning budget. */
+type ReasoningBudgetMode = 'none' | 'openai' | 'adjusted'
+
+/** Classify how pi-ai fits a shared-ceiling reasoning budget for this model when reasoning is active. */
+function reasoningBudgetModeOf(model: Model<Api>): ReasoningBudgetMode {
+  if (isOpenAICompletionsModel(model)) {
+    return usesOpenAiReasoningBudget(model.compat) ? 'openai' : 'none'
+  }
+  if (isAnthropicMessagesModel(model)) {
+    return model.compat?.forceAdaptiveThinking === true ? 'none' : 'adjusted'
+  }
+  if (model.api === 'bedrock-converse-stream' && isBedrockBudgetClaude(model)) {
+    return 'adjusted'
+  }
+  return 'none'
+}
+
+/**
+ * Validate the requested output cap and refuse SDK ceilings that either make a
+ * useful response impossible or drop a shared-ceiling reasoning budget.
+ */
 function assertOutputBudget(
   model: Model<Api>,
   context: PiContext,
@@ -134,31 +183,40 @@ function assertOutputBudget(
   reasoning: ModelThinkingLevel | undefined,
   thinkingBudgets: ThinkingBudgets | undefined,
 ): void {
-  if (requestedMaxTokens === 1) return
-
-  const compat = model.api === 'openai-completions'
-    ? model.compat as OpenAICompletionsCompat | undefined
-    : undefined
-  const needsReasoningRoom = reasoning !== undefined && reasoning !== 'off' && usesReasoningBudget(compat)
   const route = `"${model.provider}/${model.id}"`
-  if (needsReasoningRoom) {
-    const budget = thinkingBudgetForLevel(reasoning, thinkingBudgets)
-    if (!Number.isSafeInteger(budget) || budget <= 0) {
-      throw new LlmError(
-        `The reasoning budget for ${route} with ${reasoning} effort must be a positive integer. Check thinkingBudgets or turn reasoning off for this request.`,
-        'INVALID_REQUEST',
-      )
-    }
-  }
-  if (needsReasoningRoom && requestedMaxTokens <= MIN_ANSWER_TOKENS) {
+  if (!Number.isSafeInteger(requestedMaxTokens) || requestedMaxTokens <= 0) {
     throw new LlmError(
-      `The ${requestedMaxTokens}-token output cap for ${route} cannot fit a reasoning budget and ${MIN_ANSWER_TOKENS} answer tokens. Increase maxTokens or turn reasoning off for this request.`,
+      `The output token limit for ${route} must be a positive integer.`,
       'INVALID_REQUEST',
     )
   }
 
-  const effectiveMaxTokens = clampMaxTokensToContext(model, context, requestedMaxTokens)
-  if (effectiveMaxTokens === 1 || (needsReasoningRoom && effectiveMaxTokens <= MIN_ANSWER_TOKENS)) {
+  const enabledReasoning: ThinkingLevel | undefined = reasoning === 'off' ? undefined : reasoning
+  const reasoningBudgetMode: ReasoningBudgetMode = enabledReasoning === undefined
+    ? 'none'
+    : reasoningBudgetModeOf(model)
+  if (enabledReasoning !== undefined && reasoningBudgetMode !== 'none') {
+    const intrinsicCeiling = reasoningBudgetMode === 'adjusted'
+      ? adjustMaxTokensForThinking(requestedMaxTokens, model.maxTokens, enabledReasoning, thinkingBudgets).maxTokens
+      : requestedMaxTokens
+    if (intrinsicCeiling <= MIN_ANSWER_TOKENS) {
+      throw new LlmError(
+        `The ${intrinsicCeiling}-token output cap for ${route} cannot fit a reasoning budget and ${MIN_ANSWER_TOKENS} answer tokens. Increase maxTokens or turn reasoning off for this request.`,
+        'INVALID_REQUEST',
+      )
+    }
+  }
+
+  const baseMaxTokens = clampMaxTokensToContext(model, context, requestedMaxTokens)
+  const effectiveMaxTokens = enabledReasoning !== undefined && reasoningBudgetMode === 'adjusted'
+    ? clampMaxTokensToContext(
+      model,
+      context,
+      adjustMaxTokensForThinking(baseMaxTokens, model.maxTokens, enabledReasoning, thinkingBudgets).maxTokens,
+    )
+    : baseMaxTokens
+  if ((requestedMaxTokens !== 1 && effectiveMaxTokens === 1)
+    || (reasoningBudgetMode !== 'none' && effectiveMaxTokens <= MIN_ANSWER_TOKENS)) {
     throw new LlmError(
       `pi-ai estimated that the request leaves ${effectiveMaxTokens === 1 ? 'only one output token' : `only ${effectiveMaxTokens} output tokens`} in the configured ${model.contextWindow}-token context window for ${route}; compact the conversation or check the model's contextWindow configuration`,
       CONTEXT_WINDOW_EXCEEDED_CODE,

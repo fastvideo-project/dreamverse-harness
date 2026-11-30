@@ -502,6 +502,66 @@ describe('pi-ai request context conversion', () => {
     )).toThrow(/assistant image output/)
   })
 
+  it('omits length-capped assistant messages with only thinking or whitespace while keeping partial answers and tool calls', () => {
+    const withReplay = (
+      content: ContentBlock[],
+      stopReason: 'length' | 'stop' | 'toolUse',
+      blocks: ({ type: 'reasoning' } | { type: 'text' } | { type: 'tool-call' })[],
+    ): Message => createAssistantMessage({
+      content,
+      source: {
+        provider: 'openai',
+        model: 'gpt-4.1',
+        replayState: {
+          response: {
+            kind: 'pi-ai',
+            version: 2,
+            api: 'openai-completions',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            stopReason,
+          },
+          blocks,
+        },
+      },
+    })
+
+    const callId = ToolCallId('kept-call')
+    const thinkingOnlyLength = withReplay([{ type: 'reasoning', text: 'unfinished thought' }], 'length', [{ type: 'reasoning' }])
+    const thinkingAndBlankLength = withReplay(
+      [{ type: 'reasoning', text: 'thought' }, { type: 'text', text: ' \n\t ' }],
+      'length',
+      [{ type: 'reasoning' }, { type: 'text' }],
+    )
+    const partialTextLength = withReplay(
+      [{ type: 'reasoning', text: 'thought' }, { type: 'text', text: 'partial answer' }],
+      'length',
+      [{ type: 'reasoning' }, { type: 'text' }],
+    )
+    const toolCallLength = withReplay(
+      [{ type: 'tool-call', id: callId, name: 'lookup', arguments: '{}' }],
+      'length',
+      [{ type: 'tool-call' }],
+    )
+    const thinkingOnlyStop = withReplay([{ type: 'reasoning', text: 'completed thought' }], 'stop', [{ type: 'reasoning' }])
+
+    const result = toPiContext(request([
+      thinkingOnlyLength,
+      thinkingAndBlankLength,
+      partialTextLength,
+      toolCallLength,
+      thinkingOnlyStop,
+      createToolResultMessage({ callId, content: [{ type: 'text', text: 'ok' }], isError: false }),
+    ]))
+
+    expect(result.messages).toMatchObject([
+      { role: 'assistant', stopReason: 'length', content: [{ type: 'thinking', thinking: 'thought' }, { type: 'text', text: 'partial answer' }] },
+      { role: 'assistant', stopReason: 'length', content: [{ type: 'toolCall', id: 'kept-call', name: 'lookup' }] },
+      { role: 'assistant', stopReason: 'stop', content: [{ type: 'thinking', thinking: 'completed thought' }] },
+      { role: 'toolResult', toolCallId: 'kept-call', toolName: 'lookup' },
+    ])
+  })
+
 })
 
 describe('pi-ai system prompt source', () => {
