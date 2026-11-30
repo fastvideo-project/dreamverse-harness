@@ -21,6 +21,7 @@
     "@dv/audio-generate": "workspace:*",
     "@dv/character": "workspace:*",
     "@dv/chat-references": "workspace:*",
+    "@dv/comfyui": "workspace:*",
     "@dv/fastvideo": "workspace:*",
     "@dv/ffmpeg": "workspace:*",
     "@dv/image-generate": "workspace:*",
@@ -59,6 +60,7 @@
     "@dv/hardware": "workspace:*",
     "@dv/ui-hardware": "workspace:*",
     "@dv/openrouter": "workspace:*",
+    "@dv/ui-comfyui": "workspace:*",
     "@dv/ui-openrouter": "workspace:*"
   },
   "devDependencies": {

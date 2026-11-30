@@ -8,6 +8,7 @@
 #   DV_DEEPSEEK_BASE_URL  the OpenAI-compatible SGLang endpoint that serves DeepSeek (default http://10.244.6.153:30000/v1)
 #   DV_DEEPSEEK_API_KEY   bearer token for that endpoint; the launch script exports `none` when unset
 #   DV_AGENT_VISION       `0` makes inspect.image report that images are unsupported instead of calling the model
+#   DV_COMFYUI_URL        enables the curated video workflow on a running ComfyUI server
 #   GROQ_API_KEY          key of the documented fallback route
 
 - insert:
@@ -26,6 +27,16 @@
 
     - id: dv-models
       name: '@dv/models'
+
+    - id: dv-comfyui
+      name: '@dv/comfyui'
+      config:
+        baseUrl: !!js process.env.DV_COMFYUI_URL || ''
+        workflowsDir: !!js >-
+          (() => { const p = process.getBuiltinModule('node:path'); const h = process.getBuiltinModule('node:os').homedir(); const d = process.env.DSH_HOME?.trim() ? process.env.DSH_HOME : p.join(h, '.dsh'); return p.join(p.resolve(d === '~' ? h : d.startsWith('~/') ? p.join(h, d.slice(2)) : d), 'dreamverse-comfyui-workflows'); })()
+
+    - id: dv-ui-comfyui
+      name: '@dv/ui-comfyui'
 
     # Models on FastVideo servers, one server per task, each with the facts of its served model. A model or task left
     # out of `models` is not registered. The row is disabled, so dv-uniserve serves fasth3 for task ref2v; a deployment

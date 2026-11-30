@@ -15,6 +15,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import DvAssetPool from '@dv/asset-pool'
 import DvCanvasNodes from '@dv/canvas'
+import * as ComfyUi from '@dv/comfyui'
 import DvAudioEdit from '@dv/audio-edit'
 import DvAudioGenerate from '@dv/audio-generate'
 import DvCharacter from '@dv/character'
@@ -87,7 +88,7 @@ const PLUGINS: Record<string, object> = {
   '@dv/shot-render': DvShotRender, '@dv/text-node': DvTextNode, '@dv/timeline': DvTimeline,
   '@dv/api': DvApi, '@dv/chat-references': DvChatReferences,
   '@dv/hardware': DvHardware, '@deepseek-ai/dsh-credentials-memory': MemoryCredentials,
-  '@dv/models': DvModels, '@dv/fastvideo': FakeFastVideo, '@dv/uniserve': FakeUniserve, '@dv/workflow-story': WorkflowStory,
+  '@dv/models': DvModels, '@dv/comfyui': ComfyUi, '@dv/fastvideo': FakeFastVideo, '@dv/uniserve': FakeUniserve, '@dv/workflow-story': WorkflowStory,
   '@dv/sglang-diffusion': SglangDiffusion, '@dv/image-generate': DvImageGenerate,
   '@dv/sglang-omni': SglangOmni, '@dv/audio-generate': DvAudioGenerate, '@dv/vllm-omni': VllmOmni,
   '@dv/minimax-skills': DvMiniMaxSkills,
