@@ -1,0 +1,21 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types",
+    "resolveJsonModule": true
+  },
+  "include": ["src", "src/*.json"],
+  "references": [
+    { "path": "../../../vendor/cordis" },
+    { "path": "../../../vendor/schemastery" },
+    { "path": "../../../vendor/loader" },
+    { "path": "../../client/connection/tsconfig.host.json" },
+    { "path": "../asset-pool" },
+    { "path": "../audio-generate" },
+    { "path": "../ffmpeg" },
+    { "path": "../image-generate" },
+    { "path": "../models" },
+    { "path": "../project" }
+  ]
+}
