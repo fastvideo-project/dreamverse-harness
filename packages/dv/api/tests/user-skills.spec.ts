@@ -139,7 +139,7 @@ describe('persistent user skills', () => {
   })
 })
 
-it('lists an empty library and uploads through the real HTTP bridge without attaching a body to GET', async () => {
+it('lists, uploads and removes a skill through the real HTTP bridge', async () => {
   const { createServer } = await import('node:http')
   const { bridge } = await import('../../../client/connection/src/http-bridge.ts')
   const routes = userSkillRoutes(store)
@@ -169,6 +169,10 @@ it('lists an empty library and uploads through the real HTTP bridge without atta
     const saved = await fetch(base)
     expect(saved.status).toBe(200)
     expect(await saved.json()).toEqual([{ name: 'my-trailer', description: 'Plan my trailer', modelInvocable: true }])
+    const removed = await fetch(`${base}/delete?name=my-trailer`, { method: 'POST' })
+    expect(removed.status).toBe(200)
+    expect(await removed.json()).toEqual({ name: 'my-trailer' })
+    expect(await (await fetch(base)).json()).toEqual([])
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => { if (error) reject(error); else resolve() })

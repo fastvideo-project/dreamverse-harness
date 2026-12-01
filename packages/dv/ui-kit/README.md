@@ -7,7 +7,7 @@ kind: "package-reference"
 
 English | [中文](README.zh.md)
 
-`DvClient.listUserSkills()` reads the persistent user skill library without a session. `uploadUserSkill(file)` sends one Markdown file or ZIP bundle and returns its saved metadata. `importUserSkills(files)` accepts a multi-file selection or ZIP and returns all saved entries plus a plugin name when the import contains multiple skills. Failed validation and duplicate names reject with `DvApiError`.
+`DvClient.listUserSkills()` reads the persistent user skill library without a session. `uploadUserSkill(file)` sends one Markdown file or ZIP bundle and returns its saved metadata. `importUserSkills(files)` accepts a multi-file selection or ZIP and returns all saved entries plus a plugin name when the import contains multiple skills. `deleteUserSkill(name)` removes one saved skill. Failed validation and duplicate names reject with `DvApiError`.
 
 ## Summary
 

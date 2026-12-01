@@ -73,4 +73,28 @@ it('loads a user upload through the preset filesystem row after API installation
   await bundle.ctx.loader.await()
   expect((await bundle.ctx.skills.get('my-video-style'))?.content).toBe(first?.content)
   expect((await bundle.ctx.skills.get('my-ending'))?.provider).toBe('user-skills-my-opening')
+  const routeAfterRestart = bundle.ctx.dvApi.fetchRoutes().find(route => route.path === '/api/dv/skills')!
+  const deleteRoute = bundle.ctx.dvApi.fetchRoutes().find(route => route.path === '/api/dv/skills/delete')!
+  const remove = (name: string) => deleteRoute.fetch(new Request(
+    `http://localhost/api/dv/skills/delete?${new URLSearchParams({ name })}`, { method: 'POST' },
+  ))
+  expect((await remove('character')).status).toBe(404)
+  expect((await remove('../outside')).status).toBe(400)
+  expect((await remove('my-video-style')).status).toBe(200)
+  expect((await remove('my-opening')).status).toBe(200)
+  await vi.waitFor(async () => {
+    const names = (await bundle.ctx.skills.list()).map(skill => skill.name)
+    expect(names).not.toContain('my-opening')
+    expect(names).not.toContain('my-video-style')
+    expect(names).toContain('my-ending')
+  })
+  expect((await remove('my-ending')).status).toBe(200)
+  expect(await bundle.ctx.skills.get('my-ending')).toBeUndefined()
+  const savedAfterRemoval = await routeAfterRestart.fetch(new Request('http://localhost/api/dv/skills'))
+  expect(await savedAfterRemoval.json()).toEqual([])
+  await bundle.stop()
+  vi.stubEnv('DSH_HOME', home)
+  bundle = await bootBundle({ skills: SkillRegistry }, earlier)
+  expect(await bundle.ctx.skills.get('my-ending')).toBeUndefined()
+
 })

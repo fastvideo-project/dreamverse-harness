@@ -6,7 +6,7 @@
  */
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { UserSkillEntry, UserSkillImport } from '@dv/ui-kit/api.ts'
+import { DvApiError, type UserSkillEntry, type UserSkillImport } from '@dv/ui-kit/api.ts'
 import type { SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import type { InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import { useText } from '@dv/ui-kit/locale.ts'
@@ -20,6 +20,8 @@ export interface SkillsInjected {
   listMine?: () => Promise<readonly UserSkillEntry[]>
   /** Validate and save a Markdown file or ZIP bundle on the server. */
   upload?: (file: File) => Promise<UserSkillEntry>
+  /** Remove one saved user skill. */
+  remove?: (name: string) => Promise<unknown>
   /** Import multiple files or a ZIP containing several skills. */
   importSkills?: (files: readonly File[]) => Promise<UserSkillImport>
   /** Close the page and put `/name` into the chat composer. */
@@ -84,12 +86,15 @@ export function SkillsPage(props: InjectFace<SkillsInjected>): ReactNode {
  * @returns the list element.
  */
 function SkillList(props: SkillsInjected): ReactNode {
-  const { list, listMine, upload, importSkills, use } = props
+  const { list, listMine, upload, importSkills, remove, use } = props
   const t = useText()
   const [mine, setMine] = useState(listMine !== undefined)
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [uploadError, setUploadError] = useState('')
+  const [deleteError, setDeleteError] = useState('')
+  const [pendingDelete, setPendingDelete] = useState<string>()
+  const [deleted, setDeleted] = useState<string>()
   const [saved, setSaved] = useState<UserSkillImport>()
   const [filename, setFilename] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
@@ -134,6 +139,28 @@ function SkillList(props: SkillsInjected): ReactNode {
       if (fileInput.current !== null) fileInput.current.value = ''
     }
   }
+  const deleteSkill = async (name: string): Promise<void> => {
+    if (remove === undefined || busy) return
+    setBusy(true)
+    setDeleteError('')
+    setDeleted(undefined)
+    setSaved(undefined)
+    try {
+      await remove(name)
+      generation.current += 1
+      setState(current => current.phase === 'ready'
+        ? { phase: 'ready', skills: current.skills.filter(skill => skill.name !== name) }
+        : current)
+      setPendingDelete(undefined)
+      setDeleted(name)
+    } catch (error) {
+      setDeleteError(error instanceof DvApiError && error.status === 404 && error.code === null
+        ? t('当前 Harness 没有加载技能删除接口，请重启提供此页面的实例。', 'This Harness instance has no skill deletion endpoint. Restart the instance serving this page.')
+        : error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
   const filtered = state.phase === 'ready' ? state.skills.filter(skill =>
     `${skill.name} ${skill.description}`.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim())) : []
   const standalone: SkillCard[] = []
@@ -159,7 +186,21 @@ function SkillList(props: SkillsInjected): ReactNode {
               type="button" className={css.useButton} aria-label={t(`使用 ${skill.name}`, `Use ${skill.name}`)}
               onClick={() => { use(skill.name) }}
             >{t('使用', 'Use')}</button>
+            {mine && remove !== undefined && <button
+              type="button" className={css.textButton} disabled={busy} aria-label={t(`删除 ${skill.name}`, `Delete ${skill.name}`)}
+              onClick={() => { setDeleteError(''); setPendingDelete(skill.name) }}
+            >{t('删除', 'Delete')}</button>}
           </span>
+          {mine && pendingDelete === skill.name && (
+            <div>
+              <p className={css.note}>{t(`删除技能“${skill.name}”及其资源？`, `Delete "${skill.name}" and its resources?`)}</p>
+              <button type="button" className={css.useButton} disabled={busy}
+                onClick={() => { void deleteSkill(skill.name) }}>{t('确认删除', 'Confirm delete')}</button>
+              <button type="button" className={css.textButton} disabled={busy}
+                onClick={() => { setPendingDelete(undefined); setDeleteError('') }}>{t('取消', 'Cancel')}</button>
+              {deleteError !== '' && <p className={css.note} role="alert">{deleteError}</p>}
+            </div>
+          )}
         </li>
       ))}
     </ul>
@@ -202,6 +243,7 @@ function SkillList(props: SkillsInjected): ReactNode {
           : t(`已注册技能插件 ${saved.plugin}（${saved.skills.length} 个技能）`, `Registered skill plugin ${saved.plugin} (${saved.skills.length} skills)`)}</p>}
         {uploadError !== '' && <p className={css.note} role="alert">{uploadError}</p>}
       </div>}
+      {mine && deleted !== undefined && <p className={css.note} role="status">{t(`已删除 /${deleted}`, `Deleted /${deleted}`)}</p>}
       {state.phase === 'loading' && <p className={css.note}>{t('正在读取技能…', 'Loading skills…')}</p>}
       {state.phase === 'failed' && (
         <p className={css.note} role="alert">

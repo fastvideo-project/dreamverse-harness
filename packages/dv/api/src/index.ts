@@ -112,13 +112,14 @@ export default class DvApi extends Service {
     this.config = Config(config)
     const services: ApiServices = { project: ctx.dvProject, assets: ctx.dvAssetPool }
     this.api = new ApiHandlers(services)
+    const mountedSkillPlugins = new Map<string, () => Promise<void>>()
     const mount = async (owner: Context, path: string, name: string): Promise<void> => {
       const providerName = `user-skills-${name}`
       const plugin = owner.plugin({
         name: providerName,
         inject: SkillFilesystem.inject,
         apply: (child: Context) => SkillFilesystem.apply(child, {
-          providerName, includeDefaultRoots: false, customSkillDirs: [path], watch: false,
+          providerName, includeDefaultRoots: false, customSkillDirs: [path],
         }),
       })
       try { await plugin.await() }
@@ -126,6 +127,7 @@ export default class DvApi extends Service {
         await plugin.dispose()
         throw error
       }
+      mountedSkillPlugins.set(name, async () => { await plugin.dispose() })
     }
     this.userSkills = new UserSkillStore(this.config.skillLibraryDir, {
       uploadBytes: this.config.skillUploadBytes,
@@ -141,6 +143,10 @@ export default class DvApi extends Service {
       if (ctx.get('skills') === undefined) throw new Error('Skill registry is unavailable')
       await skillPlugins.await()
       await mount(skillPlugins.ctx, path, name)
+    }, async (name) => {
+      const unmount = mountedSkillPlugins.get(name)
+      mountedSkillPlugins.delete(name)
+      await unmount?.()
     })
     const skillPlugins = ctx.inject(['skills'], async (owner) => {
       for (const { path, name } of await this.userSkills.plugins()) await mount(owner, path, name)

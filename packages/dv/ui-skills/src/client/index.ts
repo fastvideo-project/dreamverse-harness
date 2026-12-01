@@ -65,6 +65,7 @@ export function apply(ctx: ClientContext): void {
     list,
     listMine: () => api.listUserSkills(),
     upload: (file: File) => api.uploadUserSkill(file),
+    remove: (name: string) => api.deleteUserSkill(name),
     importSkills: (files: readonly File[]) => api.importUserSkills(files),
     use: (name) => {
       // The launcher belongs to a session-scoped composer, which need not be the right panel.

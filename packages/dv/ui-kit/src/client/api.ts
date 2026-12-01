@@ -171,6 +171,14 @@ export class DvClient {
     return this.get('/api/dv/skills', {})
   }
 
+  /** @param name - skill from the persistent user library.
+   * @returns the deleted skill name.
+   */
+  async deleteUserSkill(name: string): Promise<{ name: string }> {
+    const response = await this.fetchImpl(`/api/dv/skills/delete?${new URLSearchParams({ name })}`, { method: 'POST' })
+    return decode<{ name: string }>(response)
+  }
+
   /** @param file - Markdown instructions or a ZIP bundle with one SKILL.md.
    * @returns installed metadata after the server commits the bundle.
    */

@@ -164,12 +164,14 @@ export class UserSkillStore {
    * @param limits - upload and extraction bounds.
    * @param ensureAvailable - optional registry collision check before publishing files.
    * @param mountPlugin - activates a committed plugin before the upload succeeds.
+   * @param unmountPlugin - removes the registration after the last member is deleted.
    */
   constructor(
     readonly directory: string,
     readonly limits: UserSkillLimits,
     private readonly ensureAvailable?: (name: string) => Promise<void>,
     private readonly mountPlugin?: (path: string, name: string) => Promise<void>,
+    private readonly unmountPlugin?: (name: string) => Promise<void>,
   ) {}
 
   private previous: Promise<void> = Promise.resolve()
@@ -239,6 +241,37 @@ export class UserSkillStore {
     })
   }
 
+  /** Remove a saved skill and its resources.
+   * @param name - name from the user library.
+   * @returns the removed skill name.
+   */
+  remove(name: string): Promise<{ name: string }> {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name) || name.length > 100) {
+      return Promise.reject(new ApiRequestError(400, 'Invalid skill name', 'invalid_skill'))
+    }
+    return this.commit(async () => {
+      const skills = await this.readLibrary()
+      const skill = skills.find(entry => entry.name === name)
+      if (skill === undefined) throw new ApiRequestError(404, 'Saved skill not found', 'skill_not_found')
+      const plugin = skill.plugin
+      const parent = plugin === undefined ? this.directory : join(this.pluginsDirectory, plugin)
+      const directories = await skillDirectories(parent)
+      if (!directories.includes(name) || metadata(await readFile(join(parent, name, 'SKILL.md'))).name !== name) {
+        throw new ApiRequestError(404, 'Saved skill not found', 'skill_not_found')
+      }
+      const last = plugin !== undefined && directories.length === 1
+      const target = last ? parent : join(parent, name)
+      const staging = await mkdtemp(join(dirname(this.directory), '.skill-remove-'))
+      try {
+        await rename(target, join(staging, 'removed'))
+        if (last && plugin !== undefined) await this.unmountPlugin?.(plugin)
+      } finally {
+        await rm(staging, { recursive: true, force: true })
+      }
+      return { name }
+    })
+  }
+
   private commit<T>(run: () => Promise<T>): Promise<T> {
     const pending = this.previous.then(run)
     this.previous = pending.then(() => {}, () => {})
@@ -289,6 +322,9 @@ export function userSkillRoutes(store: UserSkillStore): ConnectionFetchRoute[] {
   return [{
     path: '/api/dv/skills', methods: ['GET'], requestBody: 'buffered',
     fetch: () => answer(() => store.list()),
+  }, {
+    path: '/api/dv/skills/delete', methods: ['POST'], requestBody: 'buffered',
+    fetch: request => answer(() => store.remove(new URL(request.url).searchParams.get('name') ?? '')),
   }, {
     path: '/api/dv/skills/upload', methods: ['POST'], requestBody: 'streaming',
     fetch: request => answer(async () => {

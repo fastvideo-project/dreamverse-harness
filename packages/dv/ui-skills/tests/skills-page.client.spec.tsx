@@ -86,6 +86,22 @@ describe('My Skills', () => {
     expect(upload).not.toHaveBeenCalled()
   })
 
+  it('requires confirmation and removes the card after the server confirms deletion', async () => {
+    const remove = vi.fn().mockResolvedValue({ name: 'trailer' })
+    const listMine = vi.fn().mockResolvedValue(SKILLS)
+    render(<SkillsPage list={() => Promise.resolve(SKILLS)} listMine={listMine} remove={remove} use={vi.fn()} />)
+    const button = await screen.findByRole('button', { name: 'Delete trailer' })
+    fireEvent.click(button)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(remove).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    expect((await screen.findByRole('status')).textContent).toBe('Deleted /trailer')
+    expect(remove).toHaveBeenCalledWith('trailer')
+    expect(screen.queryByText('/trailer')).toBeNull()
+    expect(screen.getByText('/storyboard')).toBeTruthy()
+  })
+
   it('follows the page language for the file button and placeholder, and displays the chosen filename', async () => {
     render(<SkillsPage list={() => Promise.resolve([])} listMine={() => Promise.resolve([])}
       upload={vi.fn().mockResolvedValue({ name: 'example', description: 'Example', modelInvocable: true })} use={vi.fn()} />)
