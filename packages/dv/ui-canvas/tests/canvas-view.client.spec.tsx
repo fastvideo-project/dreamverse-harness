@@ -759,9 +759,14 @@ describe('removing a node', () => {
     // The node's caption lands under the pointer: its top edge at the click, centered on it at the default width 208.
     expect([moved.node.startsWith('new-'), moved.x, moved.y]).toEqual([true, 700 - 208 / 2, 460])
     await waitFor(() => { expect(node(moved.node).getAttribute('data-node-type')).toBe('blank') })
-    // A blank node opens its editor on one click.
+    // A first click selects the blank node; a click on it while it is selected opens its editor, however much later.
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000)
     fireEvent.pointerDown(node(moved.node), { button: 0, clientX: 5, clientY: 5, pointerId: 1 })
     fireEvent.pointerUp(canvasOf(), { pointerId: 1 })
+    expect([node(moved.node).getAttribute('data-node-selected'), view.queryByTestId('dv-canvas-node-editor')]).toEqual(['true', null])
+    now.mockReturnValue(12_000)
+    fireEvent.pointerDown(node(moved.node), { button: 0, clientX: 5, clientY: 5, pointerId: 2 })
+    fireEvent.pointerUp(canvasOf(), { pointerId: 2 })
     expect(view.getByTestId('dv-canvas-node-editor').getAttribute('aria-label')).toBe(node(moved.node).getAttribute('aria-label'))
     await runtime.dispose()
   })

@@ -29,7 +29,10 @@ export interface NodeType {
   color: string
   /** The words that the canvas draws over the body of a running node and inside the frame of a failed node. */
   status?: NodeStatusText
-  /** Whether one click on a node of this type opens its editor, as a double click does on other nodes; absent means false. */
+  /**
+   * Whether a click on a selected node of this type opens its editor, so a first click selects the node and a second one
+   * opens it at any pace; a double click opens it as it opens any node. Absent means false.
+   */
   opensOnClick?: boolean
   /** The parts of one node that vary by type, from the node and one of its versions; a pending version has no outputs. */
   entry(node: NodeInput): TypeEntry

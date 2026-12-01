@@ -784,15 +784,16 @@ export function CanvasView(
     const current = gesture.current
     gesture.current = null
     if (current === null) return
-    // A click on a node selects it; a second click on the same node soon after opens its editor, and so does one click on
-    // a node whose type opens on click.
+    // A click on a node selects it; a second click on the same node soon after opens its editor, and so does a click on an
+    // already selected node whose type opens on click.
     if (current.kind === 'node' && !current.moved) {
+      const wasSelected = selected === current.id
       setSelected(current.id)
       const previous = lastClick.current
       const at = Date.now()
       lastClick.current = { id: current.id, at }
       const opensOnClick = graph?.nodes.find(candidate => candidate.id === current.id)?.nodeType.opensOnClick === true
-      if (opensOnClick || (previous !== null && previous.id === current.id && at - previous.at <= DOUBLE_CLICK_MS)) {
+      if ((opensOnClick && wasSelected) || (previous !== null && previous.id === current.id && at - previous.at <= DOUBLE_CLICK_MS)) {
         lastClick.current = null
         const node = graph?.nodes.find(candidate => candidate.id === current.id)
         if (node?.nodeType.open === undefined) setEditing(current.id)

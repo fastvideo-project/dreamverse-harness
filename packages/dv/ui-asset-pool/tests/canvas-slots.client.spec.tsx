@@ -234,7 +234,7 @@ describe('the blank node', () => {
     expect(creators()).toEqual([])
   })
 
-  it('draws a blank node titled by its media type that opens on one click, whose upload and drop fill it with a file of that type', async () => {
+  it('draws a blank node titled by its media type that opens on a click once selected, whose upload and drop fill it with a file of that type', async () => {
     document.documentElement.lang = 'zh-CN'
     const state = fixtureState()
     state.components.proj.records.push(record({ id: 'e9', operation: 'asset.placeholder', params: { media: 'video' }, outputs: [], surface: 'canvas' }))

@@ -3,8 +3,9 @@
  * nodes. The host's node list has one `asset` node per asset on the canvas: a node that `asset.place` made shows its
  * placed asset, and a node that a finished `asset.import` with `place` made shows the imported asset. A node that
  * `asset.placeholder` made is a `blank` node of one media type: an upload of a file of that type fills it and makes it
- * an `asset` node, and a generation of that media type fills it and makes it a node of the generation's kind. One click
- * opens a blank node's editor, which offers the upload and the `dv.prompt` composer of the media type's generation.
+ * an `asset` node, and a generation of that media type fills it and makes it a node of the generation's kind. A click
+ * on a selected blank node opens its editor, which offers the upload and the `dv.prompt` composer of the media type's
+ * generation.
  *
  * @module @dv/ui-asset-pool/canvas
  */
@@ -107,7 +108,7 @@ export const assetNodeType: NodeType = {
   },
 }
 
-/** The blank node type, whose nodes open their editor on one click. */
+/** The blank node type, whose selected nodes open their editor on a click. */
 export const blankNodeType: NodeType = {
   id: ID,
   type: 'blank',
