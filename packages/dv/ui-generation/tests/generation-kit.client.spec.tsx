@@ -106,7 +106,7 @@ describe('a second generation kind', () => {
     addNode(state, 'i1', 'test_still')
     const node = nodesOf(canvas, state, [IMAGE], 'zh').get('i1')!
     expect(node.type).toBe('test_still')
-    const editor = runtime.renderSlot('dv.canvas.editor', { node, state, operations: [IMAGE], host: recordingHost() }, { entryKey: 'test_still' })
+    const editor = runtime.renderSlot('dv.canvas.editor', { staged: [], node, state, operations: [IMAGE], host: recordingHost() }, { entryKey: 'test_still' })
     await waitFor(() => { expect(editor.container.querySelector('[data-reference-tile="ref.png"]')?.textContent).toContain('ref.png') })
     await runtime.dispose()
   })
@@ -125,7 +125,7 @@ describe('the parameter bar of a generation kind', () => {
     const state = fixtureState()
     const node = nodesOf(canvas, state, OPERATIONS, 'en').get('g1')!
     const host = recordingHost(() => new Promise<void>(() => {}))
-    const editor = runtime.renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host }, { entryKey: 'test_render' })
+    const editor = runtime.renderSlot('dv.canvas.editor', { staged: [], node, state, operations: OPERATIONS, host }, { entryKey: 'test_render' })
     const send = await waitFor(() => {
       const button = editor.view.getByRole<HTMLButtonElement>('button', { name: 'Test render' })
       if (button.disabled) throw new Error('the call is not checked yet')
@@ -315,7 +315,7 @@ describe('defineGenerationUi apply', () => {
       media?.thumbnail(record({ id: 'r3', operation: 'shot.render', outputs: [] }), state),
     ]).toEqual(['shot1-last.png', 'shot1.mp4', null])
     const node = nodesOf(canvas, state, OPERATIONS, 'en').get('g1')!
-    const editor = runtime.renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host: recordingHost() }, { entryKey: 'test_take' })
+    const editor = runtime.renderSlot('dv.canvas.editor', { staged: [], node, state, operations: OPERATIONS, host: recordingHost() }, { entryKey: 'test_take' })
     expect(editor.view.getByRole('button', { name: 'Generate a new version' })).toBeTruthy()
 
     await kit.dispose()

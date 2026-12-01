@@ -354,4 +354,33 @@ describe('a timeline node on the canvas', () => {
       }
     }
   })
+
+  it('adds the video of a node linked onto it after the last clip of the first video track', async () => {
+    const { runtime, node, canvasOf, view, server } = await mountTimelineCanvas((state) => { placeTimeline(state, 'tl', 't1') })
+    await waitFor(() => { node('tl') })
+    Object.defineProperty(document, 'elementFromPoint', { value: () => node('tl'), configurable: true })
+    try {
+      const drag = (from: string): void => {
+        fireEvent.pointerDown(node(from), { button: 0, clientX: 5, clientY: 5, pointerId: 1 })
+        fireEvent.pointerUp(canvasOf(), { pointerId: 1 })
+        const handle = node(from).querySelector('[data-node-link]') as HTMLElement
+        fireEvent.pointerDown(handle, { button: 0, clientX: 300, clientY: 100, pointerId: 2 })
+        fireEvent.pointerMove(canvasOf(), { clientX: 900, clientY: 100, pointerId: 2 })
+      }
+      drag('g2')
+      expect(node('tl').getAttribute('data-link-target')).toBe('fits')
+      fireEvent.pointerUp(canvasOf(), { clientX: 900, clientY: 100, pointerId: 2 })
+      const menu = view.getByRole('menu', { name: canvasZh['link.menuLabel'] })
+      expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual([zh['link.addToEnd']])
+      fireEvent.click(within(menu).getByRole('menuitem'))
+      await waitFor(() => { expect(operationsOf(server.writes)).toEqual(['timeline.clip_add']) })
+      // shot1.mp4 and shot2.mp4 end at 7 s on the first video track.
+      expect(server.writes.find(write => write.path === '/api/dv/operation')?.body).toMatchObject({
+        operation: 'timeline.clip_add', params: { timeline: 't1', asset: 'shot2.mp4', track: 0, start_sec: 7 }, surface: 'canvas',
+      })
+    } finally {
+      Reflect.deleteProperty(document, 'elementFromPoint')
+    }
+    await runtime.dispose()
+  })
 })

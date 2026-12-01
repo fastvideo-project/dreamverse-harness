@@ -5,7 +5,7 @@
  * take's call when `GET /api/dv/operations` declares its operation: the references, the prompt, the parameters and
  * the send. A send reruns the take's operation as edited, with the take as `based_on`, so the new version joins the
  * same node; once it appears the canvas closes the editor and selects the node, and the composer shows a refused
- * request's error. The composer's
+ * request's error. Inputs that canvas links staged for the node (`EditorOwner.staged`) join the call. The composer's
  * host opens the canvas's asset picker with the versioned items, imports uploaded files as canvas imports, opens the
  * preview of an asset, and opens the editor of a versioned item's node over this one. A kind's extra section, when it
  * declares one, follows the composer, and may replace the prompt of the call that the composer edits.
@@ -18,7 +18,7 @@ import type {} from '@dv/ui-canvas/contract'
 import type { PromptCall, PromptHost } from '@dv/ui-composer/contract'
 import { useText } from '@dv/ui-kit/locale.ts'
 import { playerBox } from '@dv/ui-kit/player-box.ts'
-import { requestInputsOf } from '@dv/ui-kit/references.ts'
+import { requestInputsOf, withStagedInputs } from '@dv/ui-kit/references.ts'
 import { taskLabel } from '@dv/ui-kit/tool-labels.ts'
 import type {} from '@dv/ui-media/contract'
 import type { GenerationInjected } from './loaded.ts'
@@ -62,7 +62,7 @@ const player: CSSProperties = { display: 'flex', borderRadius: 'var(--dv-radius-
  * @returns the element.
  */
 export function TakeEditor(props: TakeEditorProps): ReactNode {
-  const { node, state, operations, host, renderFactorySlot, section: Section } = props
+  const { node, state, operations, host, staged, renderFactorySlot, section: Section } = props
   const pick = useText()
   // The prompt that a section lent the composer in place of the take's own, numbered so that each replacement starts a
   // new composer under its own draft id, which no unsent draft of an earlier composer shares.
@@ -72,7 +72,8 @@ export function TakeEditor(props: TakeEditorProps): ReactNode {
   const ownPrompt = typeof record.params['prompt'] === 'string' ? record.params['prompt'] : null
   const replacement = replaced?.record === record.id ? replaced : null
   const lentPrompt = replacement === null ? ownPrompt : replacement.prompt
-  const declared = operations.some(candidate => candidate.name === record.operation)
+  const operation = operations.find(candidate => candidate.name === record.operation)
+  const declared = operation !== undefined
   const model = typeof record.params['model'] === 'string' ? record.params['model'] : ''
   const task = typeof record.params['task'] === 'string' ? record.params['task'] : ''
   const failure = record.error?.message || null
@@ -102,7 +103,7 @@ export function TakeEditor(props: TakeEditorProps): ReactNode {
             {renderFactorySlot('dv.prompt', {
               projectId: state.project.id, draftId: replacement === null ? record.id : `${record.id}:replaced:${String(replacement.serial)}`, state, operations, readOnly: false, surface: 'canvas', host: promptHost, onSubmit: rerun,
               call: {
-                operation: record.operation, inputs: requestInputsOf(record),
+                operation: record.operation, inputs: withStagedInputs(requestInputsOf(record), staged, operation),
                 params: replacement === null ? record.params : { ...record.params, prompt: replacement.prompt },
               },
             })}

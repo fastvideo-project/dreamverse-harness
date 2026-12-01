@@ -148,13 +148,13 @@ describe('the shot render takes', () => {
     const t2v = { task: 't2v', model: 'fastt2v' }
     state.components.proj.records = state.components.proj.records.map(entry => entry.id === 'g2' ? { ...entry, params: { ...entry.params, ...t2v } } : entry)
     const takes = shotsOf(canvas, state)
-    const editor = mounted.renderSlot('dv.canvas.editor', { node: takes.get('g1')!, state, operations: OPERATIONS, host: host() }, { entryKey: 'shot' })
+    const editor = mounted.renderSlot('dv.canvas.editor', { staged: [], node: takes.get('g1')!, state, operations: OPERATIONS, host: host() }, { entryKey: 'shot' })
     await waitFor(() => { expect(editor.view.getByRole('button', { name: '添加素材' })).toBeTruthy() })
     expect(editor.view.getByRole('button', { name: '渲染新版本' })).toBeTruthy()
     expect(editor.container.querySelector('[data-composer-input]')?.getAttribute('data-placeholder')).toBe('描述画面，输入 @ 引用素材')
     expect([...editor.container.querySelectorAll('[data-param-chip]')].map(chip => chip.getAttribute('data-param-chip')))
       .toEqual(['seed', 'aspect', 'loop', 'extra', 'aspect_ratio', 'resolution', 'duration_sec'])
-    editor.update({ node: takes.get('g2')!, state, operations: OPERATIONS, host: host() }, { entryKey: 'shot' })
+    editor.update({ staged: [], node: takes.get('g2')!, state, operations: OPERATIONS, host: host() }, { entryKey: 'shot' })
     await waitFor(() => { expect(editor.view.getByTestId('dv-canvas-render-mode').textContent).toBe('fastt2v · 文字生成') })
     expect(editor.view.queryByRole('button', { name: '添加素材' })).toBeNull()
     expect(editor.view.getByRole('button', { name: '渲染新版本' })).toBeTruthy()
@@ -236,7 +236,7 @@ describe('the verification section of the shot editor', () => {
     document.documentElement.lang = 'zh-CN'
     const { runtime: mounted, canvas } = await mountShotRender()
     const editorHost = host()
-    const view = mounted.renderSlot('dv.canvas.editor', { node: shotsOf(canvas, state).get('g1')!, state, operations, host: editorHost }, { entryKey: 'shot' })
+    const view = mounted.renderSlot('dv.canvas.editor', { staged: [], node: shotsOf(canvas, state).get('g1')!, state, operations, host: editorHost }, { entryKey: 'shot' })
     return { view, editorHost }
   }
 
@@ -417,7 +417,7 @@ describe('the prompt history of the shot editor', () => {
       verification('v1', REPORT),
       record({ id: 'i1', operation: 'inspect.improve_prompt', params: { verification: 'v1' }, report: { prompt: 'hero walks in the rain', changes: [] }, created_at: '2026-10-08T00:00:00Z' }),
     )
-    const view = mounted.renderSlot('dv.canvas.editor', { node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
+    const view = mounted.renderSlot('dv.canvas.editor', { staged: [], node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
     const toggle = view.view.getByRole('button', { name: 'Prompt 历史（2）' })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(toggle)
@@ -438,11 +438,11 @@ describe('the prompt history of the shot editor', () => {
     expect(view.view.getByTestId('dv-prompt-history').querySelector('ol')).toBeNull()
     // A version whose prompt is not text has no entry.
     state.components.proj.records = state.components.proj.records.map(entry => entry.id === 'g3' ? { ...entry, params: { ...entry.params, prompt: 7 } } : entry)
-    view.update({ node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
+    view.update({ staged: [], node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
     expect(view.view.getByRole('button', { name: 'Prompt 历史（1）' })).toBeTruthy()
     // A take without a prompt has no history.
     state.components.proj.records = state.components.proj.records.map(entry => entry.id === 'g2' ? { ...entry, params: { ...entry.params, prompt: 7 } } : entry)
-    view.update({ node: shotsOf(canvas, state).get('g2')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
+    view.update({ staged: [], node: shotsOf(canvas, state).get('g2')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
     await waitFor(() => { expect(view.view.queryByTestId('dv-prompt-history')).toBeNull() })
   })
 
@@ -452,7 +452,7 @@ describe('the prompt history of the shot editor', () => {
     const state = fixtureState()
     const g1Prompt = state.components.proj.records.find(entry => entry.id === 'g1')?.params['prompt']
     state.components.proj.records = state.components.proj.records.map(entry => entry.id === 'g3' ? { ...entry, params: { ...entry.params, prompt: g1Prompt } } : entry)
-    const view = mounted.renderSlot('dv.canvas.editor', { node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
+    const view = mounted.renderSlot('dv.canvas.editor', { staged: [], node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
     fireEvent.click(view.view.getByRole('button', { name: 'Prompt 历史（2）' }))
     const rows = [...view.view.getByTestId('dv-prompt-history').querySelectorAll('li')]
     expect(rows.map(row => [row.getAttribute('data-entry'), within(row).queryByText('输入框中') !== null])).toEqual([['g3', false], ['g1', true]])
@@ -462,7 +462,7 @@ describe('the prompt history of the shot editor', () => {
     document.documentElement.lang = 'zh-CN'
     const { runtime: mounted, canvas } = await mountShotRender()
     const state = fixtureState()
-    const view = mounted.renderSlot('dv.canvas.editor', { node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
+    const view = mounted.renderSlot('dv.canvas.editor', { staged: [], node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
     const seed = (): HTMLInputElement | null => view.container.querySelector<HTMLInputElement>('[data-param-chip="seed"]')
     const composed = async (prompt: string, seedValue: string): Promise<void> => {
       await waitFor(() => { expect([view.container.querySelector('[data-composer-input]')?.textContent, seed()?.value]).toEqual([prompt, seedValue]) })

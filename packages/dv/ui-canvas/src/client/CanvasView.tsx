@@ -10,16 +10,25 @@
  * trash button of its editor, and Delete or Backspace on the selected node remove it from the canvas with one
  * `canvas.node_remove` record after the user confirms. A right click on the empty canvas opens the canvas's menu:
  * Upload imports local files as canvas imports with their nodes at the click point, and under it each registered node
- * creator (`dvCanvas.creators`) makes a blank node with its write, which the canvas moves to the click point. F2 on the
- * selected node, its menu's Rename item, or a click on the editor's title renames the node with one
- * `canvas.node_rename` record, drawn at once the same way; a node whose type has `rename` writes that type's request
- * instead, which renames the item the node shows. A double click on a node whose type has `open` runs it instead of
- * opening the editor, and while a node whose entry declares `uses` is selected, the nodes it uses wear an accent
- * outline with a glow and the other nodes and edges fade. The toolbar's add button opens the menu of the registered
- * `AddMenuSection`s, whose picked item selects the node that shows it or writes the item's request and selects the new
- * node. The viewport is view state, stored per project through `/api/dv/canvas/layout`. The opened versions are kept
- * per project in `localStorage` for the unseen dot. Colors come from the `--dv-*` theme variables that `@dv/ui-shell`
- * defines and from each type's `color`. The canvas names no node type.
+ * creator (`dvCanvas.creators`) makes a blank node with its write, which the canvas moves to the click point. Dragging
+ * the link handle of the selected node onto another node whose type has `linkOperation` stages the dragged node's input
+ * in the one role of that operation it can fill, or opens the menu of the roles it can fill, with the type's
+ * `linkActions` writes above them; a picked role stages the dragged node's input for the target's next call
+ * (`EditorOwner.staged`); while the link is drawn, the node under the pointer glows in the accent color when it can
+ * take the link and wears the danger outline when it cannot. A staged link is drawn as a dashed edge with a remove
+ * button until a new version joins the target. A link reads its input from the dragged node when the target's editor
+ * needs it, so a link from an empty node waits, drawn fainter, until that node is filled. Staged links are view state
+ * and write nothing. A link dropped on empty canvas opens the canvas's menu there with only the node entries whose node
+ * can take it, each with a role, which create the node linked. F2 on the selected node, its menu's Rename item, or a
+ * click on the editor's title renames the node with one `canvas.node_rename` record, drawn at once the same way; a node
+ * whose type has `rename` writes that type's request instead, which renames the item the node shows. A double click on
+ * a node whose type has `open` runs it instead of opening the editor, and while a node whose entry declares `uses` is
+ * selected, the nodes it uses wear an accent outline with a glow and the other nodes and edges fade. The toolbar's add
+ * button opens the menu of the registered `AddMenuSection`s, whose picked item selects the node that shows it or writes
+ * the item's request and selects the new node. The viewport is view state, stored per project through
+ * `/api/dv/canvas/layout`. The opened versions are kept per project in `localStorage` for the unseen dot. Colors come
+ * from the `--dv-*` theme variables that `@dv/ui-shell` defines and from each type's `color`. The canvas names no node
+ * type.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
@@ -28,7 +37,7 @@ import { errorMessage } from '@dv/ui-kit/api.ts'
 import type { DvClient } from '@dv/ui-kit/api.ts'
 import type { InlineRenameProps } from '@dv/ui-kit/InlineRename.tsx'
 import { useLanguage } from '@dv/ui-kit/locale.ts'
-import type { Asset, OperationRequest, ProjectRecord } from '@dv/ui-kit/types.ts'
+import type { Asset, OperationRequest, ProjectRecord, WireOperation } from '@dv/ui-kit/types.ts'
 import { DV_ASSET_DRAG_TYPE } from '@dv/ui-kit/workspace-events.ts'
 import { readStored, writeStored } from '@dv/ui-kit/storage.ts'
 import { useOperations, useProjectState } from '@dv/ui-kit/useProject.ts'
@@ -38,13 +47,17 @@ import { AddMenu } from './AddMenu.tsx'
 import { cardsOf } from './agent-canvas.ts'
 import type { CanvasViews } from './agent-canvas.ts'
 import type {
-  AddMenuItem, AddMenuSection, CanvasRequest, EditorHost, NodeAction, NodeCreator, NodeHost, NodeView, RerunRequest,
+  AddMenuItem, AddMenuSection, CanvasRequest, EditorHost, LinkAction, LinkSource, NodeAction, NodeCreator, NodeHost, NodeView,
+  RerunRequest,
 } from './contract/index.ts'
-import { boxOf as storedBox, buildCanvasGraph, isFinished, nodeTitle, previewOf, withNames } from './graph.ts'
+import { boxOf as storedBox, buildCanvasGraph, edgePath, isFinished, nodeTitle, previewOf, withNames } from './graph.ts'
 import type { CanvasEdge, CanvasNode, CanvasRegistrations } from './graph.ts'
 import { cardHeight, DIMMED_OPACITY, edgeAnchorY, NodeCard, NodeMenu, textScaleAt, TypeLabelBody } from './NodeCard.tsx'
 import type { CanvasTranslate, NodeMenuItem } from './NodeCard.tsx'
 import { readLayout, writeLayout } from './layout-client.ts'
+import { linkRoles, linkSourceOf, liveLinks, offerFor, stageLink } from './links.ts'
+import type { StagedLink } from './links.ts'
+import type { DvCanvasKey } from './locales.ts'
 import { NodeEditor } from './NodeEditor.tsx'
 import type { EditorArea, RenderCanvasSlot, SurfaceHosts } from './NodeEditor.tsx'
 import { resizedBox } from './resize.ts'
@@ -247,6 +260,12 @@ type Gesture =
   | { kind: 'pan'; startX: number; startY: number; origin: CanvasViewport; moved: boolean }
   | { kind: 'node'; id: string; startX: number; startY: number; origin: NodePosition; at: NodePosition; moved: boolean }
   | { kind: 'resize'; node: CanvasNode; handle: ResizeHandle; startX: number; startY: number; origin: NodePosition; at: NodePosition; moved: boolean }
+  | { kind: 'link'; from: string; startX: number; startY: number; moved: boolean }
+
+/** The labels of the input roles of the generation operations; a role without one shows its name. */
+const ROLE_LABELS: Readonly<Record<string, DvCanvasKey>> = {
+  reference: 'link.role.reference', first_frame: 'link.role.firstFrame', last_frame: 'link.role.lastFrame',
+}
 
 /**
  * @param boxes - the boxes of the gestures and writes in flight, by node ID.
@@ -324,7 +343,15 @@ export function CanvasView(
   // The node whose right-click menu is open, at the click point in px from the canvas's top-left corner.
   const [menu, setMenu] = useState<{ node: string; x: number; y: number } | null>(null)
   // The empty canvas's right-click menu: the click point in px, the canvas point under it, and the page it shows.
-  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number; point: NodeSpot } | null>(null)
+  // The canvas's menu; `link` names the node of a link dropped on empty canvas, whose menu lists only the node entries
+  // that can take the link.
+  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number; point: NodeSpot; link?: string } | null>(null)
+  // The links staged for the next call of their targets, for this project only; view state that the canvas never writes.
+  const [staged, setStaged] = useState<StagedLink[]>([])
+  // The link being drawn from a node to the pointer, in canvas units, with the node under the pointer.
+  const [drawing, setDrawing] = useState<{ from: string; x: number; y: number; over: string | null } | null>(null)
+  // The role menu of a link dropped on a node, in px from the canvas area's top-left corner.
+  const [linkMenu, setLinkMenu] = useState<{ from: string; to: string; x: number; y: number } | null>(null)
   // The file chooser of the menu's Upload item, and the canvas point its files go to.
   const uploadInput = useRef<HTMLInputElement | null>(null)
   const uploadPoint = useRef<NodeSpot | null>(null)
@@ -362,6 +389,8 @@ export function CanvasView(
   useEffect(() => {
     let live = true
     setLayoutReady(false)
+    setStaged([])
+    setLinkMenu(null)
     // A canvas without a stored viewport fits its nodes, so a failed read counts as none.
     void readLayout(projectId).catch(() => ({ viewport: null })).then((layout) => {
       if (!live) return
@@ -466,20 +495,21 @@ export function CanvasView(
   }, [editing, stacked])
 
   // A press outside the open menu, Escape, and a pan or zoom close the menu.
-  const menuOpen = menu !== null || canvasMenu !== null
+  const menuOpen = menu !== null || canvasMenu !== null || linkMenu !== null
   useEffect(() => {
     if (!menuOpen) return
     const close = (event: Event): void => {
       if (event instanceof KeyboardEvent ? event.key === 'Escape' : !(event.target instanceof Node && menuRef.current?.contains(event.target) === true)) {
         setMenu(null)
         setCanvasMenu(null)
+        setLinkMenu(null)
       }
     }
     window.addEventListener('pointerdown', close)
     window.addEventListener('keydown', close)
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close) }
   }, [menuOpen])
-  useEffect(() => { setMenu(null); setCanvasMenu(null) }, [viewport])
+  useEffect(() => { setMenu(null); setCanvasMenu(null); setLinkMenu(null) }, [viewport])
   // A press outside the add menu and its button, Escape, and a pan or zoom close the add menu.
   useEffect(() => {
     if (!adding) return
@@ -759,6 +789,12 @@ export function CanvasView(
     gesture.current = { kind: 'resize', node, handle, startX: event.clientX, startY: event.clientY, origin, at: origin, moved: false }
     capture(event)
   }
+  // The handle stops the press before the card's `onNodeDown`, so drawing a link moves no node.
+  const onLinkDown = (node: CanvasNode) => (event: ReactPointerEvent<HTMLElement>): void => {
+    if (event.button !== 0) return
+    gesture.current = { kind: 'link', from: node.id, startX: event.clientX, startY: event.clientY, moved: false }
+    capture(event)
+  }
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const current = gesture.current
     if (current === null) return
@@ -767,6 +803,12 @@ export function CanvasView(
     if (!current.moved && Math.abs(dx) + Math.abs(dy) < DRAG_THRESHOLD) return
     if (!current.moved && current.kind === 'node') setTopNode(current.id)
     current.moved = true
+    if (current.kind === 'link') {
+      const at = pointAt(event, event.currentTarget)
+      const over = nodeAtPoint(event)?.id ?? null
+      setDrawing({ from: current.from, x: at.x, y: at.y + DROP_OFFSET_Y, over: over === current.from ? null : over })
+      return
+    }
     if (current.kind === 'pan') {
       autoFit.current = false
       setViewport({ ...current.origin, x: current.origin.x + dx, y: current.origin.y + dy })
@@ -783,10 +825,15 @@ export function CanvasView(
     current.at = at
     setPositions(all => ({ ...all, [current.id]: at }))
   }
-  const onPointerUp = (): void => {
+  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const current = gesture.current
     gesture.current = null
     if (current === null) return
+    if (current.kind === 'link') {
+      setDrawing(null)
+      if (current.moved) dropLink(current.from, event)
+      return
+    }
     // A click on a node selects it; a second click on the same node soon after opens its editor, and so does a click on an
     // already selected node whose type opens on click.
     if (current.kind === 'node' && !current.moved) {
@@ -823,7 +870,8 @@ export function CanvasView(
   const onPointerCancel = (): void => {
     const current = gesture.current
     gesture.current = null
-    if (current === null || !current.moved) return
+    if (current?.kind === 'link') setDrawing(null)
+    if (current === null || !current.moved || current.kind === 'link') return
     if (current.kind === 'pan') {
       scheduleSave()
       return
@@ -908,6 +956,127 @@ export function CanvasView(
     return { x: (event.clientX - rect.left - view.x) / view.zoom, y: (event.clientY - rect.top - view.y) / view.zoom - DROP_OFFSET_Y }
   }
   /**
+   * The operation that a link into a node stages an input for: its type's `linkOperation`, when that operation is
+   * declared and takes inputs.
+   * @param node - the node.
+   * @returns the operation, or undefined for a node that takes no links.
+   */
+  const linkOperationOf = (node: CanvasNode): WireOperation | undefined => {
+    const name = node.nodeType.linkOperation?.(viewFor(node), declared)
+    const operation = declared.find(each => each.name === name)
+    return operation !== undefined && Object.keys(operation.inputs).length > 0 ? operation : undefined
+  }
+  /**
+   * @param event - a pointer position.
+   * @returns the node of this canvas under it, or undefined.
+   */
+  const nodeAtPoint = (event: { clientX: number; clientY: number }): CanvasNode | undefined => {
+    const card = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-node-id]') ?? null
+    return card === null || container.current?.contains(card) !== true
+      ? undefined
+      : graph?.nodes.find(node => node.id === card.getAttribute('data-node-id'))
+  }
+  /**
+   * Whether a link from one node can go into another: the target takes links and the source fills one of their roles.
+   * @param from - the node the link starts at.
+   * @param to - the node under the pointer.
+   * @returns true when the release would open the role menu with a role to pick.
+   */
+  const linkFits = (from: CanvasNode, to: CanvasNode): boolean => {
+    const operation = linkOperationOf(to)
+    const source = graph === null ? null : linkSourceOf(from, graph.state, descriptors.versionKinds)
+    if (source === null) return false
+    return linkActionsOf(to, source).length > 0 || (operation !== undefined && linkRoles(operation, source).some(role => role.fits))
+  }
+  /**
+   * @param node - the node under a link.
+   * @param source - what the linked node offers.
+   * @returns the writes that its type offers for the link, top first.
+   */
+  const linkActionsOf = (node: CanvasNode, source: LinkSource): LinkAction[] =>
+    graph === null ? [] : node.nodeType.linkActions?.(viewFor(node), source, graph.state) ?? []
+  /**
+   * End a link on empty canvas: open the canvas's menu there with only the node entries whose node can take the link, or
+   * say that none can. A release over the zoom bar, a menu or a notice does nothing.
+   * @param from - the node the link starts at.
+   * @param event - the release.
+   */
+  const dropLinkOnCanvas = (from: string, event: { clientX: number; clientY: number }): void => {
+    const under = document.elementFromPoint(event.clientX, event.clientY)
+    const area = container.current
+    if (area === null || under === null || !area.contains(under) || under.closest('[role="toolbar"], [role="menu"], [role="alert"]') !== null) return
+    const open = { ...linkPoint(event, area), link: from }
+    if (linkCreations(open).length === 0) {
+      setNotice(t('link.noTarget'))
+      return
+    }
+    setMenu(null)
+    setCanvasMenu(open)
+  }
+  /**
+   * @param event - a pointer position.
+   * @param area - the canvas area.
+   * @returns the position in px from the area's top-left corner, and the canvas point under it.
+   */
+  const linkPoint = (event: { clientX: number; clientY: number }, area: Element): { x: number; y: number; point: NodeSpot } => {
+    const rect = area.getBoundingClientRect()
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top, point: pointAt(event, area) }
+  }
+  /**
+   * The canvas menu entries of a link dropped on empty canvas: one per node creator whose node's link operation takes inputs
+   * and role of that operation that the dragged node fills, in creator order then declared role order. A picked entry
+   * creates the node at the drop point and stages the link into it.
+   * @param open - the open menu with the dragged node.
+   * @returns the items, top first.
+   */
+  const linkCreations = (open: { point: NodeSpot; link?: string }): NodeMenuItem[] => {
+    const from = graph?.nodes.find(node => node.id === open.link)
+    const source = from === undefined || graph === null ? null : linkSourceOf(from, graph.state, descriptors.versionKinds)
+    if (from === undefined || source === null) return []
+    return descriptors.creators.toSorted((a, b) => a.order - b.order).flatMap((creator) => {
+      const name = creator.linkOperation?.(declared)
+      const operation = declared.find(each => each.name === name)
+      if (operation === undefined) return []
+      return linkRoles(operation, source).filter(role => role.fits).map(({ role }) => ({
+        id: `${creator.id}:${role}`, label: `${creator.label()} · ${roleLabel(role)}`,
+        run: () => {
+          setCanvasMenu(null)
+          createNode(creator, open.point, (id) => {
+            setStaged(links => stageLink(links, { from: from.id, to: id, role, record: id }, operation.inputs[role]?.many === true))
+          })
+        },
+      }))
+    })
+  }
+  /**
+   * End a link drawn from node `from` at the pointer: over another node with options for the link (`linkMenuItems`),
+   * select it and stage the link at once when its one option is a role, else open the menu of the options there; over a
+   * node without options, say in the notice that it takes no inputs, or none that the dragged node offers.
+   * @param from - the node the link starts at.
+   * @param event - the release.
+   */
+  const dropLink = (from: string, event: { clientX: number; clientY: number }): void => {
+    const target = nodeAtPoint(event)
+    if (target === undefined) {
+      dropLinkOnCanvas(from, event)
+      return
+    }
+    if (target.id === from) return
+    const rect = container.current?.getBoundingClientRect()
+    const open = { from, to: target.id, x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) }
+    const items = linkMenuItems(open)
+    if (items.length === 0) {
+      const takesNone = linkOperationOf(target) === undefined && target.nodeType.linkActions === undefined
+      setNotice(t(takesNone ? 'link.refused' : 'link.misfit', { title: target.title }))
+      return
+    }
+    setSelected(target.id)
+    // A link with one role to fill fills it; a write that a link runs at once always waits for a pick.
+    const only = items.length === 1 ? items[0] : undefined
+    if (only !== undefined && !only.id.startsWith('action:')) only.run()
+    else setLinkMenu(open)
+  }
+  /**
    * A right click on a node selects it and opens its menu at the pointer. A right click on the empty canvas, while no
    * editor is open, opens the canvas's menu there; on the zoom bar, a menu or a notice the browser's menu opens.
    * @param event - the right click inside the canvas.
@@ -954,8 +1123,9 @@ export function CanvasView(
    * Run a node creator's write and move its node to a canvas point once it appears.
    * @param creator - the creator.
    * @param point - the canvas point of the right click.
+   * @param created - called with the new node's ID once the write answers, before the node appears.
    */
-  const createNode = (creator: NodeCreator, point: NodeSpot): void => {
+  const createNode = (creator: NodeCreator, point: NodeSpot, created?: (id: string) => void): void => {
     if (graph === null) return
     const request = creator.request(graph.state)
     void run(async () => {
@@ -964,6 +1134,7 @@ export function CanvasView(
       if (failure !== undefined) throw new Error(failure)
       pendingNodes.current.set(record.id, point)
       placePending()
+      created?.(record.id)
     })
   }
   /**
@@ -1055,6 +1226,19 @@ export function CanvasView(
   const viewFor = (node: CanvasNode): NodeView => viewOf(
     node, seenNodes !== null && isFinished(node) && !wasSeen(seenNodes, node), node.id === rerunning?.node,
   )
+  const live = graph === null ? [] : liveLinks(staged, graph.nodes)
+  // The input that a link adds now: what its node offers, or null while that node is empty.
+  const refOf = (link: StagedLink): string | null => {
+    const from = graph?.nodes.find(node => node.id === link.from)
+    const to = graph?.nodes.find(node => node.id === link.to)
+    const operation = to === undefined ? undefined : linkOperationOf(to)
+    const source = from === undefined || graph === null ? null : linkSourceOf(from, graph.state, descriptors.versionKinds)
+    return operation === undefined || source === null ? null : offerFor(operation, link.role, source)
+  }
+  const roleLabel = (role: string): string => {
+    const key = ROLE_LABELS[role]
+    return key === undefined ? role : t(key)
+  }
   let content: ReactNode = null
   if (graph === null) {
     content = <p style={centered}>{base.error !== null ? t('error', { message: base.error }) : t('loading')}</p>
@@ -1071,6 +1255,18 @@ export function CanvasView(
     const fading = usedList !== undefined
     const anchorOf = (node: CanvasNode): number => edgeAnchorY(boxOf(node), viewport.zoom)
     const hosts = hostsOf(() => { setEditing(null) })
+    const nodeById = new Map(graph.nodes.map(node => [node.id, node]))
+    // A staged link runs from the right side of its node to the left side of its target, and its remove button sits
+    // halfway, kept at its screen size.
+    const stagedEnds = live.flatMap((link) => {
+      const from = nodeById.get(link.from)
+      const to = nodeById.get(link.to)
+      if (from === undefined || to === undefined) return []
+      const a = boxOf(from)
+      const b = boxOf(to)
+      return [{ link, waiting: refOf(link) === null, x1: a.x + a.width, y1: a.y + anchorOf(from), x2: b.x, y2: b.y + anchorOf(to) }]
+    })
+    const drawnFrom = drawing === null ? undefined : nodeById.get(drawing.from)
     content = (
       <div style={{ position: 'absolute', left: 0, top: 0, transform: `translate(${String(viewport.x)}px, ${String(viewport.y)}px) scale(${String(viewport.zoom)})`, transformOrigin: '0 0' }}>
         <svg style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, overflow: 'visible', pointerEvents: 'none' }} aria-hidden="true">
@@ -1081,12 +1277,11 @@ export function CanvasView(
             const y1 = a.y + anchorOf(from)
             const x2 = b.x
             const y2 = b.y + anchorOf(to)
-            const bend = Math.max(40, Math.abs(x2 - x1) / 2)
             const highlighted = touchesSelected(edge)
             return (
               <path
                 key={`${edge.from}>${edge.to}`}
-                d={`M ${String(x1)} ${String(y1)} C ${String(x1 + bend)} ${String(y1)}, ${String(x2 - bend)} ${String(y2)}, ${String(x2)} ${String(y2)}`}
+                d={edgePath(x1, y1, x2, y2)}
                 fill="none"
                 style={{
                   stroke: highlighted ? 'var(--dv-accent)' : from.nodeType.color,
@@ -1098,7 +1293,42 @@ export function CanvasView(
               />
             )
           })}
+          {stagedEnds.map(({ link, waiting, x1, y1, x2, y2 }) => (
+            <path
+              key={`staged:${link.from}>${link.to}:${link.role}`} d={edgePath(x1, y1, x2, y2)} fill="none"
+              style={{ stroke: 'var(--dv-accent)', strokeOpacity: waiting ? 0.4 : 0.9 }} strokeWidth={1.5} strokeDasharray={waiting ? '2 4' : '6 4'}
+              vectorEffect="non-scaling-stroke" data-staged-edge={`${link.from}>${link.to}:${link.role}`}
+              {...waiting ? { 'data-staged-waiting': '' } : {}}
+            />
+          ))}
+          {drawing !== null && drawnFrom !== undefined
+            ? (() => {
+              const a = boxOf(drawnFrom)
+              return (
+                <path
+                  d={edgePath(a.x + a.width, a.y + anchorOf(drawnFrom), drawing.x, drawing.y)} fill="none"
+                  style={{ stroke: 'var(--dv-accent)', strokeOpacity: 0.9 }} strokeWidth={1.5} strokeDasharray="6 4"
+                  vectorEffect="non-scaling-stroke" data-drawn-link=""
+                />
+              )
+            })()
+            : null}
         </svg>
+        {stagedEnds.map(({ link, x1, y1, x2, y2 }) => (
+          <button
+            key={`unstage:${link.from}>${link.to}:${link.role}`} type="button" className="dv-canvas-btn"
+            aria-label={t('link.remove', { role: roleLabel(link.role) })} title={t('link.remove', { role: roleLabel(link.role) })}
+            style={{
+              position: 'absolute', left: (x1 + x2) / 2, top: (y1 + y2) / 2, zIndex: 3, width: 20, height: 20, padding: 0, borderRadius: '50%',
+              border: '1px solid var(--dv-accent)', background: 'var(--dv-surface-1)', color: 'var(--dv-accent-text)', fontSize: 12, lineHeight: '18px',
+              cursor: 'pointer', transform: `translate(-50%, -50%) scale(${String(1 / viewport.zoom)})`,
+            }}
+            onPointerDown={(event) => { event.stopPropagation() }}
+            onClick={() => { setStaged(links => links.filter(each => each !== link)) }}
+          >
+            ×
+          </button>
+        ))}
         {[...graph.nodes.filter(node => node.id !== topNode), ...graph.nodes.filter(node => node.id === topNode)].map((node) => {
           const view = viewFor(node)
           const assets: Record<string, Asset> = {}
@@ -1130,6 +1360,8 @@ export function CanvasView(
               onAction={(action) => { action.run(view, hosts.action(action.id)) }}
               rename={renaming?.place === 'caption' && renaming.node === node.id ? renameField(node) : null}
               aboveRef={setAbove}
+              onLinkDown={linkSourceOf(node, graph.state, descriptors.versionKinds) === null ? null : onLinkDown(node)}
+              linkTarget={drawing?.over !== node.id || drawnFrom === undefined ? null : linkFits(drawnFrom, node) ? 'fits' : 'refuses'}
             />
           )
         })}
@@ -1203,17 +1435,52 @@ export function CanvasView(
    * @param open - the open menu.
    * @returns the items, top first.
    */
-  const canvasMenuItems = (open: NonNullable<typeof canvasMenu>): NodeMenuItem[] => [
+  const canvasMenuItems = (open: NonNullable<typeof canvasMenu>): NodeMenuItem[] => open.link !== undefined ? linkCreations(open) : [
     { id: 'upload', label: t('canvasMenu.upload'), run: () => { setCanvasMenu(null); uploadPoint.current = open.point; uploadInput.current?.click() } },
     ...descriptors.creators.toSorted((a, b) => a.order - b.order).map(creator => ({
       id: creator.id, label: creator.label(), run: () => { setCanvasMenu(null); createNode(creator, open.point) },
     })),
   ]
+  /**
+   * The items of a dropped link's menu: the writes that the target's type offers for the link (`NodeType.linkActions`),
+   * which run at once, then the input roles of the target's link operation that the dragged node can fill, in declared
+   * order. A picked role stages the link.
+   * @param open - the open menu.
+   * @returns the items, top first; none while either node or the dragged node's input is gone.
+   */
+  const linkMenuItems = (open: NonNullable<typeof linkMenu>): NodeMenuItem[] => {
+    const from = graph?.nodes.find(node => node.id === open.from)
+    const to = graph?.nodes.find(node => node.id === open.to)
+    const operation = to === undefined ? undefined : linkOperationOf(to)
+    const source = from === undefined || graph === null ? null : linkSourceOf(from, graph.state, descriptors.versionKinds)
+    if (graph === null || to === undefined || source === null) return []
+    const actions: NodeMenuItem[] = linkActionsOf(to, source).map(action => ({
+      id: `action:${action.id}`, label: action.label(),
+      run: () => {
+        setLinkMenu(null)
+        void run(() => client.runOperation(canvasRequest(action.request)))
+      },
+    }))
+    const fitting = operation === undefined ? [] : linkRoles(operation, source).filter(({ fits }) => fits)
+    const roles: NodeMenuItem[] = operation === undefined ? [] : fitting.map(({ role }) => ({
+      id: role, label: roleLabel(role),
+      run: () => {
+        setLinkMenu(null)
+        const link = { from: open.from, to: to.id, role, record: to.record.id }
+        setStaged(links => stageLink(links, link, operation.inputs[role]?.many === true))
+      },
+    }))
+    return [...actions, ...roles]
+  }
   /** The props that the editor of the open node and the stacked editor share. */
   const sharedEditorProps = (shown: NonNullable<typeof graph>, node: CanvasNode, close: () => void) => {
     const view = viewFor(node)
     return {
       node, view, viewAt: (record: string) => viewFor(shown.atVersion(node, record)),
+      staged: live.filter(link => link.to === node.id).flatMap((link) => {
+        const ref = refOf(link)
+        return ref === null ? [] : [{ role: link.role, ref }]
+      }),
       operations: declared, versionKinds: descriptors.versionKinds,
       actions: actionsFor(view), project: projectId, session, t, hosts: hostsOf(close), area, renderSlot, renderFactorySlot,
       onAcceptStale: (record: string) => { void run(() => client.acceptStale(projectId, record, 'canvas', session)) },
@@ -1254,6 +1521,14 @@ export function CanvasView(
           <NodeMenu
             key={`canvas@${String(canvasMenu.x)},${String(canvasMenu.y)}`} at={canvasMenu} area={area}
             items={canvasMenuItems(canvasMenu)} label={t('canvasMenu.label')} menuRef={menuRef}
+          />
+        )
+        : null}
+      {linkMenu !== null
+        ? (
+          <NodeMenu
+            key={`link:${linkMenu.from}>${linkMenu.to}@${String(linkMenu.x)},${String(linkMenu.y)}`} at={linkMenu} area={area}
+            items={linkMenuItems(linkMenu)} label={t('link.menuLabel')} menuRef={menuRef}
           />
         )
         : null}
