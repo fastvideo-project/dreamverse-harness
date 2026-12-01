@@ -1902,7 +1902,7 @@ describe('the editor panel', () => {
       },
     })
     const editor = await open('n1')
-    expect(editor.querySelector('header')?.textContent).toBe('Note · v1Note')
+    expect(editor.querySelector('header')?.textContent).toBe('NoteNote')
     await runtime.dispose()
   })
 })
@@ -1988,7 +1988,7 @@ describe('renaming a node', () => {
     const { runtime, view, node, server, open } = await mountCanvas({ holdOperations: true })
     const editor = await open('g2')
     const before = node('g2').getAttribute('aria-label') ?? ''
-    expect(within(editor).getByText(`镜头 · ${zh['node.version'].replace('{n}', '1')}`)).toBeTruthy()
+    expect(within(editor).getByText('镜头')).toBeTruthy()
     fireEvent.click(within(editor).getByTestId('dv-canvas-editor-title'))
     const input = field(editor)
     expect([input.value, input.selectionStart, input.selectionEnd]).toEqual([before, 0, before.length])

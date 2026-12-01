@@ -277,7 +277,7 @@ describe('dvAssetPool', () => {
     const { record } = await fill('face.png', 'image/png') as { record: ProjectRecord }
     const asset = record.outputs[0] as AssetId
     expect(canvas().order).toEqual([node])
-    expect(canvas().nodes[node]).toMatchObject({ kind: 'asset', versions: [empty.id, record.id] })
+    expect(canvas().nodes[node]).toMatchObject({ kind: 'asset', versions: [record.id] })
     expect(canvas().assets[asset]).toBe(node)
     await fixture.ctx.dvProject.undo(fixture.project)
     expect([canvas().nodes[node]?.kind, canvas().nodes[node]?.versions, canvas().assets]).toEqual(['blank', [empty.id], {}])

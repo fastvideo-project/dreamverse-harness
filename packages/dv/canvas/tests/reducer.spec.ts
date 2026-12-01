@@ -92,18 +92,27 @@ describe('canvasReducer', () => {
     ])
   })
 
-  it('turns a blank node into a node of the kind of the first maker\'s record based on it, and keeps that kind afterwards', () => {
+  it('fills a blank node with the first record based on it in place of the blank version, in that record\'s maker\'s kind', () => {
     const blank = record('asset.placeholder')
     const shot = record('shot.render', { based_on: blank.id, outputs: [brandString<AssetId>('v1')] })
     const character = record('character.create', { based_on: shot.id })
     const slice = reduceAll([blank, shot, character])
     expect(nodesOf(slice)).toEqual([
-      `${blank.id} shot [${blank.id},${shot.id}] 0,0 null×null`,
+      `${blank.id} shot [${shot.id}] 0,0 null×null`,
       `${character.id} character [${character.id}] 0,${String(ROW)} null×null`,
     ])
     expect(slice.assets).toEqual({ v1: blank.id })
+    // The chain up to the blank record alone, as after an undo of the fill, holds the blank node again.
+    expect(nodesOf(reduceAll([blank]))).toEqual([`${blank.id} blank [${blank.id}] 0,0 null×null`])
     const edit = record('note.edit', { based_on: blank.id })
-    expect(nodesOf(reduceAll([blank, edit]))[0]).toBe(`${blank.id} blank [${blank.id},${edit.id}] 0,0 null×null`)
+    expect(nodesOf(reduceAll([blank, edit]))[0]).toBe(`${blank.id} blank [${edit.id}] 0,0 null×null`)
+  })
+
+  it('adds a later record based on the blank record to the filled node as its next version', () => {
+    const blank = record('asset.placeholder')
+    const first = record('shot.render', { based_on: blank.id })
+    const second = record('shot.render', { based_on: blank.id })
+    expect(nodesOf(reduceAll([blank, first, second]))).toEqual([`${blank.id} shot [${first.id},${second.id}] 0,0 null×null`])
   })
 
   it('moves a node for a position record based on it, and places assets for a placement record based on a node, without a version', () => {
