@@ -44,6 +44,25 @@ it('loads a user upload through the preset filesystem row after API installation
   const first = await bundle.ctx.skills.get('my-video-style')
   expect(first?.content).toBe('Use warm light and three short shots.')
   await expect(`${first?.name}\n${first?.description}\n${first?.content}\n`).toMatchFileSnapshot('./expected/user-skill.txt')
+  const importRoute = bundle.ctx.dvApi.fetchRoutes().find(route => route.path === '/api/dv/skills/import')!
+  const form = new FormData()
+  form.append('file', new Blob([source.replace('my-video-style', 'my-opening')]), 'SKILL.md')
+  form.append('file', new Blob([source.replace('my-video-style', 'my-ending')]), 'SKILL.md')
+  const imported = await importRoute.fetch(new Request('http://localhost/api/dv/skills/import', { method: 'POST', body: form }))
+  expect(imported.status).toBe(200)
+  expect(await imported.json()).toMatchObject({
+    plugin: 'my-opening',
+    skills: [{ name: 'my-opening', plugin: 'my-opening' }, { name: 'my-ending', plugin: 'my-opening' }],
+  })
+  expect((await bundle.ctx.skills.get('my-opening'))?.provider).toBe('user-skills-my-opening')
+  expect((await bundle.ctx.skills.get('my-ending'))?.content).toBe(first?.content)
+  const savedRoute = bundle.ctx.dvApi.fetchRoutes().find(route => route.path === '/api/dv/skills')!
+  const saved = await savedRoute.fetch(new Request('http://localhost/api/dv/skills'))
+  expect(await saved.json()).toMatchObject([
+    { name: 'my-ending', plugin: 'my-opening' },
+    { name: 'my-opening', plugin: 'my-opening' },
+    { name: 'my-video-style' },
+  ])
   const earlier = { dir: bundle.dir, services: bundle.services }
   await bundle.stop()
   vi.stubEnv('DSH_HOME', home)
@@ -53,4 +72,5 @@ it('loads a user upload through the preset filesystem row after API installation
   await bundle.ctx.loader.create(include)
   await bundle.ctx.loader.await()
   expect((await bundle.ctx.skills.get('my-video-style'))?.content).toBe(first?.content)
+  expect((await bundle.ctx.skills.get('my-ending'))?.provider).toBe('user-skills-my-opening')
 })
