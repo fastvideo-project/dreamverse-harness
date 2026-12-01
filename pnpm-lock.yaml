@@ -2143,6 +2143,9 @@ importers:
       '@dv/chat-references':
         specifier: workspace:*
         version: link:../../dv/chat-references
+      '@dv/comfyui':
+        specifier: workspace:*
+        version: link:../../dv/comfyui
       '@dv/fastvideo':
         specifier: workspace:*
         version: link:../../dv/fastvideo
@@ -2206,6 +2209,9 @@ importers:
       '@dv/ui-character':
         specifier: workspace:*
         version: link:../../dv/ui-character
+      '@dv/ui-comfyui':
+        specifier: workspace:*
+        version: link:../../dv/ui-comfyui
       '@dv/ui-composer':
         specifier: workspace:*
         version: link:../../dv/ui-composer
@@ -7380,6 +7386,43 @@ importers:
         specifier: ^22.20.0
         version: 22.20.0
 
+  packages/dv/comfyui:
+    dependencies:
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../vendor/schemastery
+        version: link:../../../vendor/schemastery
+      '@dv/asset-pool':
+        specifier: workspace:*
+        version: link:../asset-pool
+      '@dv/audio-generate':
+        specifier: workspace:*
+        version: link:../audio-generate
+      '@dv/ffmpeg':
+        specifier: workspace:*
+        version: link:../ffmpeg
+      '@dv/image-generate':
+        specifier: workspace:*
+        version: link:../image-generate
+      '@dv/models':
+        specifier: workspace:*
+        version: link:../models
+      '@dv/project':
+        specifier: workspace:*
+        version: link:../project
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:~
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/cordis-plugin-loader':
+        specifier: workspace:~
+        version: link:../../../vendor/loader
+      '@deepseek-ai/dsh-client-connection':
+        specifier: workspace:*
+        version: link:../../client/connection
+      '@types/node':
+        specifier: ^22.20.0
+        version: 22.20.0
+
   packages/dv/e2e:
     devDependencies:
       '@deepseek-ai/dsh-llm-mock-server':
@@ -8384,6 +8427,42 @@ importers:
       react-dom:
         specifier: ^18.2.0
         version: 18.3.1(react@18.3.1)
+
+  packages/dv/ui-comfyui:
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:~
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-client-locale':
+        specifier: workspace:*
+        version: link:../../client/locale
+      '@deepseek-ai/dsh-client-test-runtime':
+        specifier: workspace:*
+        version: link:../../test-support/client-runtime
+      '@deepseek-ai/dsh-client-ui-primitives':
+        specifier: workspace:*
+        version: link:../../client/ui-primitives
+      '@deepseek-ai/dsh-client-ui-renderer':
+        specifier: workspace:*
+        version: link:../../client/ui-renderer
+      '@deepseek-ai/dsh-client-ui-settings':
+        specifier: workspace:*
+        version: link:../../client/ui-settings
+      '@deepseek-ai/dsh-client-ui-slots':
+        specifier: workspace:*
+        version: link:../../client/ui-slots
+      '@dv/comfyui':
+        specifier: workspace:*
+        version: link:../comfyui
+      '@dv/ui-kit':
+        specifier: workspace:*
+        version: link:../ui-kit
+      '@types/react':
+        specifier: ~18.3.1
+        version: 18.3.31
+      react:
+        specifier: ^18.2.0
+        version: 18.3.1
 
   packages/dv/ui-composer:
     devDependencies:
