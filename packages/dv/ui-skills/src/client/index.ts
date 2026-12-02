@@ -65,6 +65,7 @@ export function apply(ctx: ClientContext): void {
     list,
     listMine: () => api.listUserSkills(),
     upload: (file: File) => api.uploadUserSkill(file),
+    importSkills: (files: readonly File[]) => api.importUserSkills(files),
     use: (name) => {
       // The launcher belongs to a session-scoped composer, which need not be the right panel.
       const sessionId = source !== undefined && !source.signal.aborted ? source.sessionId : ctx.sidebarRight.mounted.getSnapshot()

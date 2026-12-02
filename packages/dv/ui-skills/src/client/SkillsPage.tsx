@@ -6,7 +6,7 @@
  */
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { UserSkillEntry } from '@dv/ui-kit/api.ts'
+import type { UserSkillEntry, UserSkillImport } from '@dv/ui-kit/api.ts'
 import type { SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import type { InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import { useText } from '@dv/ui-kit/locale.ts'
@@ -20,14 +20,18 @@ export interface SkillsInjected {
   listMine?: () => Promise<readonly UserSkillEntry[]>
   /** Validate and save a Markdown file or ZIP bundle on the server. */
   upload?: (file: File) => Promise<UserSkillEntry>
+  /** Import multiple files or a ZIP containing several skills. */
+  importSkills?: (files: readonly File[]) => Promise<UserSkillImport>
   /** Close the page and put `/name` into the chat composer. */
   use: (name: string) => void
 }
 
+type SkillCard = SkillEntry & Pick<UserSkillEntry, 'plugin'>
+
 /** The page's read of the skill list. */
 type ListState =
   | { phase: 'loading' }
-  | { phase: 'ready'; skills: readonly SkillEntry[] }
+  | { phase: 'ready'; skills: readonly SkillCard[] }
   | { phase: 'failed'; message: string }
 
 /**
@@ -80,13 +84,13 @@ export function SkillsPage(props: InjectFace<SkillsInjected>): ReactNode {
  * @returns the list element.
  */
 function SkillList(props: SkillsInjected): ReactNode {
-  const { list, listMine, upload, use } = props
+  const { list, listMine, upload, importSkills, use } = props
   const t = useText()
   const [mine, setMine] = useState(listMine !== undefined)
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [uploadError, setUploadError] = useState('')
-  const [saved, setSaved] = useState('')
+  const [saved, setSaved] = useState<UserSkillImport>()
   const [filename, setFilename] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
   const generation = useRef(0)
@@ -94,22 +98,34 @@ function SkillList(props: SkillsInjected): ReactNode {
   const load = useCallback(() => {
     setState({ phase: 'loading' })
     const current = ++generation.current
-    const read = mine && listMine !== undefined ? listMine : list
+    const read = async (): Promise<readonly SkillCard[]> => {
+      if (listMine === undefined) return list()
+      if (mine) return listMine()
+      const [available, saved] = await Promise.all([list(), listMine().catch(() => [])])
+      const plugins = new Map(saved.map(skill => [skill.name, skill.plugin]))
+      return available.map((skill) => {
+        const plugin = plugins.get(skill.name)
+        return plugin === undefined ? skill : { ...skill, plugin }
+      })
+    }
     read().then(
       (skills) => { if (current === generation.current) setState({ phase: 'ready', skills: [...skills].sort((a, b) => a.name.localeCompare(b.name)) }) },
       (error: unknown) => { if (current === generation.current) setState({ phase: 'failed', message: error instanceof Error ? error.message : String(error) }) },
     )
   }, [list, listMine, mine])
   useEffect(() => { load(); return () => { generation.current += 1 } }, [load])
-  const sendFile = async (file: File): Promise<void> => {
-    if (upload === undefined) return
+  const sendFiles = async (files: File[]): Promise<void> => {
+    const first = files[0]
+    if (upload === undefined || first === undefined) return
     setBusy(true)
-    setFilename(file.name)
+    setFilename(files.map(file => file.name).join(', '))
     setUploadError('')
-    setSaved('')
+    setSaved(undefined)
     try {
-      const skill = await upload(file)
-      setSaved(skill.name)
+      const result = importSkills !== undefined && (files.length > 1 || first.name.toLowerCase().endsWith('.zip'))
+        ? await importSkills(files)
+        : { skills: [await upload(first)] }
+      setSaved(result)
       setQuery('')
       load()
     } catch (error) { setUploadError(error instanceof Error ? error.message : String(error)) }
@@ -120,6 +136,34 @@ function SkillList(props: SkillsInjected): ReactNode {
   }
   const filtered = state.phase === 'ready' ? state.skills.filter(skill =>
     `${skill.name} ${skill.description}`.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim())) : []
+  const standalone: SkillCard[] = []
+  const plugins = new Map<string, SkillCard[]>()
+  for (const skill of filtered) {
+    if (skill.plugin === undefined) {
+      standalone.push(skill)
+      continue
+    }
+    const members = plugins.get(skill.plugin)
+    if (members === undefined) plugins.set(skill.plugin, [skill])
+    else members.push(skill)
+  }
+  const cards = (skills: readonly SkillCard[]) => (
+    <ul className={css.grid}>
+      {skills.map(skill => (
+        <li key={skill.name} className={css.card}>
+          <span className={css.name} title={skill.name}>{skill.name}</span>
+          <span className={css.description} title={skill.description}>{skill.description}</span>
+          <span className={css.foot}>
+            <code className={css.command} title={`/${skill.name}`}>/{skill.name}</code>
+            <button
+              type="button" className={css.useButton} aria-label={t(`使用 ${skill.name}`, `Use ${skill.name}`)}
+              onClick={() => { use(skill.name) }}
+            >{t('使用', 'Use')}</button>
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
   return (
     <>
       <div className={css.toolbar}>
@@ -140,18 +184,22 @@ function SkillList(props: SkillsInjected): ReactNode {
           <span className={css.filename} title={filename} aria-live="polite">
             {filename || t('未选择任何文件', 'No file selected')}
           </span>
-          <input ref={fileInput} type="file" accept=".md,.zip" hidden disabled={busy}
+          <input ref={fileInput} type="file" accept=".md,.zip" hidden disabled={busy} multiple={importSkills !== undefined}
             aria-label={t('上传 Skill 文件', 'Upload skill file')}
-            onChange={(event) => { const file = event.target.files?.[0]; if (file !== undefined) void sendFile(file) }} />
+            onChange={(event) => { void sendFiles(Array.from(event.target.files ?? [])) }} />
         </div>
-        <p className={css.note}>{t('支持 Markdown 或含 SKILL.md 的 ZIP 技能包，保存后可在后续对话中使用。', 'Upload Markdown or a ZIP bundle containing SKILL.md. Saved skills stay available for later chats.')}</p>
+        <p className={css.note}>{importSkills === undefined
+          ? t('支持 Markdown 或含 SKILL.md 的 ZIP 技能包，保存后可在后续对话中使用。', 'Upload Markdown or a ZIP bundle containing SKILL.md. Saved skills stay available for later chats.')
+          : t('支持 Markdown 和 ZIP。一次导入多个技能会注册为一个技能插件。', 'Upload Markdown or ZIP files. Importing several skills together registers a skill plugin.')}</p>
         <details className={css.format}>
           <summary>{t('查看技能文件格式', 'Skill file format')}</summary>
           <pre>{t('---\nname: my-video-skill\ndescription: 描述什么时候使用这个技能\n---\n在这里填写智能体应遵循的步骤。', '---\nname: my-video-skill\ndescription: Describe when to use this skill\n---\nWrite the instructions for the agent here.')}</pre>
           <p className={css.note}>{t('如需附带 references、scripts 或其他素材，请将它们与 SKILL.md 放在同一文件夹内打包。', 'Bundle references, scripts and other resources in the same folder as SKILL.md.')}</p>
         </details>
         {busy && <p className={css.note} role="status">{t('正在保存技能…', 'Saving skill…')}</p>}
-        {saved !== '' && <p className={css.note} role="status">{t(`已保存 /${saved}`, `Saved /${saved}`)}</p>}
+        {saved !== undefined && <p className={css.note} role="status">{saved.plugin === undefined
+          ? t(`已保存 /${saved.skills[0]?.name}`, `Saved /${saved.skills[0]?.name}`)
+          : t(`已注册技能插件 ${saved.plugin}（${saved.skills.length} 个技能）`, `Registered skill plugin ${saved.plugin} (${saved.skills.length} skills)`)}</p>}
         {uploadError !== '' && <p className={css.note} role="alert">{uploadError}</p>}
       </div>}
       {state.phase === 'loading' && <p className={css.note}>{t('正在读取技能…', 'Loading skills…')}</p>}
@@ -166,23 +214,13 @@ function SkillList(props: SkillsInjected): ReactNode {
         <p className={css.note}>{mine ? t('还没有保存的技能，上传你的第一个 Skill。', 'Upload your first skill to start your library.') : t('还没有可用的技能。', 'No skills are available yet.')}</p>
       )}
       {state.phase === 'ready' && state.skills.length > 0 && filtered.length === 0 && <p className={css.note}>{t('没有匹配的技能', 'No matching skills')}</p>}
-      {state.phase === 'ready' && filtered.length > 0 && (
-        <ul className={css.grid}>
-          {filtered.map(skill => (
-            <li key={skill.name} className={css.card}>
-              <span className={css.name} title={skill.name}>{skill.name}</span>
-              <span className={css.description} title={skill.description}>{skill.description}</span>
-              <span className={css.foot}>
-                <code className={css.command} title={`/${skill.name}`}>/{skill.name}</code>
-                <button
-                  type="button" className={css.useButton} aria-label={t(`使用 ${skill.name}`, `Use ${skill.name}`)}
-                  onClick={() => { use(skill.name) }}
-                >{t('使用', 'Use')}</button>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
+      {standalone.length > 0 && cards(standalone)}
+      {[...plugins].map(([plugin, skills]) => (
+        <section className={css.pluginGroup} key={plugin}>
+          <h2 className={css.pluginTitle}>{t(`技能插件 · ${plugin}`, `Skill plugin · ${plugin}`)}</h2>
+          {cards(skills)}
+        </section>
+      ))}
     </>
   )
 }

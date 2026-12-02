@@ -39,7 +39,7 @@ kind: "package-reference"
 | --- | --- | --- |
 | `keepaliveMs` | `15000` | 空闲事件流多久发一行注释，让代理保持连接 |
 
-用户技能通过认证的 `GET /api/dv/skills` 读取已保存列表，通过 `POST /api/dv/skills/upload?filename=...` 上传 Markdown 或 ZIP 原始请求体。必填配置 `skillLibraryDir` 指定技能库目录；DreamVerse bundle 将其设为 `$DSH_HOME/dreamverse-skills`（默认 `~/.dsh/dreamverse-skills`）。安装前校验 UTF-8 指令、元数据、归档路径和解压限制，保留附带文件，并原子发布完整目录。重名返回 `409 skill_exists`；无效上传返回 `400 invalid_skill`，不影响已有技能。配置 `skillUploadBytes`、`skillExtractedBytes`、`skillArchiveFiles` 分别默认为 8388608、33554432、256。DreamVerse 预设通过 YAML 别名扫描同一目录；使用其他预设时需将它加入文件系统技能提供方的扫描目录。
+用户技能通过认证的 `GET /api/dv/skills` 读取列表，通过 `POST /api/dv/skills/upload?filename=...` 上传单个 Markdown 或 ZIP，也可通过 `POST /api/dv/skills/import` 上传带 `filename` 的原始文件或包含多个 `file` 字段的表单。必填配置 `skillLibraryDir` 指定技能库目录。DreamVerse bundle 使用 `$DSH_HOME/dreamverse-skills`（默认 `~/.dsh/dreamverse-skills`），其预设从该目录读取独立技能。一次导入多个技能时，会以第一个技能的名称作为插件名，把完整目录发布到 `.plugins` 下。API 为每个插件挂载独立的文件系统技能提供方，重启后重新挂载。插件内的每个技能摘要都带有 `plugin` 名称。ZIP 导入识别 `SKILL.md` 的任意大小写写法，每个技能目录只允许一个入口文件，并统一保存为 `SKILL.md`。导入会校验 UTF-8 指令、元数据、归档路径和解压限制，并保留附带文件。重名返回 `409 skill_exists`，无效上传返回 `400 invalid_skill`，整批导入不会部分安装。配置 `skillUploadBytes`、`skillExtractedBytes`、`skillArchiveFiles` 分别默认为 8388608、33554432、256。
 
 | 路由 | 方法 | 请求 | 响应 |
 | --- | --- | --- | --- |

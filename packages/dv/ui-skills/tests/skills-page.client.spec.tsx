@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** The Skills page over a scripted list: the cards, 使用, the empty note, and a failed read with 重试. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import { SkillsPage } from '../src/client/SkillsPage.tsx'
 
@@ -61,6 +61,29 @@ describe('My Skills', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Available skills' }))
     expect(await screen.findByText('/storyboard')).toBeTruthy()
     expect(screen.queryByLabelText('Upload skill file')).toBeNull()
+  })
+
+  it('uploads a multi-file selection and shows the plugin on each saved skill', async () => {
+    const skills = SKILLS.map(skill => ({ ...skill, plugin: 'trailer' }))
+    const listMine = vi.fn().mockResolvedValueOnce([]).mockResolvedValue(skills)
+    const importSkills = vi.fn().mockResolvedValue({ plugin: 'trailer', skills })
+    const upload = vi.fn()
+    render(<SkillsPage list={() => Promise.resolve(SKILLS)} listMine={listMine}
+      upload={upload} importSkills={importSkills} use={vi.fn()} />)
+    const files = [new File(['first'], 'trailer.md'), new File(['second'], 'storyboard.md')]
+    const input = screen.getByLabelText<HTMLInputElement>('Upload skill file')
+    expect(input.multiple).toBe(true)
+    fireEvent.change(input, { target: { files } })
+    expect(await screen.findByText('Registered skill plugin trailer (2 skills)')).toBeTruthy()
+    const heading = await screen.findByRole('heading', { name: 'Skill plugin · trailer' })
+    const group = heading.closest('section')!
+    expect(within(group).getByText('/trailer')).toBeTruthy()
+    expect(within(group).getByText('/storyboard')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Available skills' }))
+    const availableGroup = (await screen.findByRole('heading', { name: 'Skill plugin · trailer' })).closest('section')!
+    expect(within(availableGroup).getByText('/storyboard')).toBeTruthy()
+    expect(importSkills).toHaveBeenCalledWith(files)
+    expect(upload).not.toHaveBeenCalled()
   })
 
   it('follows the page language for the file button and placeholder, and displays the chosen filename', async () => {

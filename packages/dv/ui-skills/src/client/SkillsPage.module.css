@@ -40,6 +40,16 @@
   cursor: pointer;
 }
 
+.pluginGroup {
+  margin-top: 20px;
+}
+
+.pluginTitle {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
