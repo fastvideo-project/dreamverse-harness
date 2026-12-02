@@ -204,7 +204,7 @@
     - id: dv-ui-shell
       name: '@dv/ui-shell'
 
-    # The MCP tools in the entry page's 探索 section; their names match the presets of the dv-mcp-presets row.
+    # The servers DreamVerse suggests, as a section of the MCP page; their names match the presets of the dv-mcp-presets row.
     - id: dv-ui-mcp-presets
       name: '@dv/ui-mcp-presets'
 
@@ -284,8 +284,12 @@
               compaction: true
               toolResultPruner: true
             config:
+              # The default 65,536-token headroom leaves no pressure budget on 65,536-token local models.
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  headroomTokens: 8192
+                  maxTokens: 4096
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
@@ -294,6 +298,12 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+
+# Match preset-dreamverse's compaction headroom in headless mode without altering Web mode's disabled state.
+- id: compaction-basic
+  config:
+    headroomTokens: 8192
+    maxTokens: 4096
 
 # The agent model: DeepSeek V4.1 served by SGLang on the cluster through its OpenAI-compatible API. No installed pi-ai
 # catalog describes that server, so the route is declared by hand with the model's modalities and thinking levels; the
@@ -343,7 +353,7 @@
   config:
     performanceUsage: compact
 
-# The MCP servers DreamVerse suggests on the entry page's 探索 section. The row offers them to the MCP plugin's roster
+# The MCP servers DreamVerse suggests on the MCP page. The row offers them to the MCP plugin's roster
 # while that plugin is on and offers nothing while it is off; adding one is the person's choice.
 - insert:
     - id: dv-mcp-presets
