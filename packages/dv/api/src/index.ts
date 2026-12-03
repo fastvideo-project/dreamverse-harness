@@ -9,6 +9,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {} from '@deepseek-ai/dsh-skill'
+import * as SkillFilesystem from '@deepseek-ai/dsh-skill-filesystem'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
@@ -104,12 +105,52 @@ export default class DvApi extends Service {
   readonly api: ApiHandlers
 
   private readonly config: Required<Config>
+  private readonly userSkills: UserSkillStore
 
   constructor(ctx: Context, config: Config) {
     super(ctx, 'dvApi')
     this.config = Config(config)
     const services: ApiServices = { project: ctx.dvProject, assets: ctx.dvAssetPool }
     this.api = new ApiHandlers(services)
+    const mountedSkillPlugins = new Map<string, () => Promise<void>>()
+    const mount = async (owner: Context, path: string, name: string): Promise<void> => {
+      const providerName = `user-skills-${name}`
+      const plugin = owner.plugin({
+        name: providerName,
+        inject: SkillFilesystem.inject,
+        apply: (child: Context) => SkillFilesystem.apply(child, {
+          providerName, includeDefaultRoots: false, customSkillDirs: [path],
+        }),
+      })
+      try { await plugin.await() }
+      catch (error) {
+        await plugin.dispose()
+        throw error
+      }
+      mountedSkillPlugins.set(name, async () => { await plugin.dispose() })
+    }
+    this.userSkills = new UserSkillStore(this.config.skillLibraryDir, {
+      uploadBytes: this.config.skillUploadBytes,
+      extractedBytes: this.config.skillExtractedBytes,
+      files: this.config.skillArchiveFiles,
+    }, async (name) => {
+      if (ctx.get('skills') !== undefined) await skillPlugins.await()
+      const registered = await ctx.get('skills')?.list()
+      if (registered?.some(skill => skill.name === name) === true) {
+        throw new ApiRequestError(409, 'A skill already uses this name; choose a different name', 'skill_exists')
+      }
+    }, async (path, name) => {
+      if (ctx.get('skills') === undefined) throw new Error('Skill registry is unavailable')
+      await skillPlugins.await()
+      await mount(skillPlugins.ctx, path, name)
+    }, async (name) => {
+      const unmount = mountedSkillPlugins.get(name)
+      mountedSkillPlugins.delete(name)
+      await unmount?.()
+    })
+    const skillPlugins = ctx.inject(['skills'], async (owner) => {
+      for (const { path, name } of await this.userSkills.plugins()) await mount(owner, path, name)
+    })
     ctx.inject(['connection'], (connected) => {
       for (const route of this.fetchRoutes()) {
         connected.effect(() => {
@@ -134,16 +175,7 @@ export default class DvApi extends Service {
       return answer(() => run(body))
     }
     return [
-      ...userSkillRoutes(new UserSkillStore(this.config.skillLibraryDir, {
-        uploadBytes: this.config.skillUploadBytes,
-        extractedBytes: this.config.skillExtractedBytes,
-        files: this.config.skillArchiveFiles,
-      }, async (name) => {
-        const registered = await this.ctx.get('skills')?.list()
-        if (registered?.some(skill => skill.name === name) === true) {
-          throw new ApiRequestError(409, 'A skill already uses this name; choose a different name', 'skill_exists')
-        }
-      })),
+      ...userSkillRoutes(this.userSkills),
       {
         path: ROUTES.projects, methods: ['GET', 'POST'], requestBody: 'buffered',
         fetch: request => request.method === 'GET'

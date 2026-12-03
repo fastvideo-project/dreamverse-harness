@@ -7,7 +7,7 @@ kind: "package-reference"
 
 [English](README.md) | 中文
 
-`DvClient.listUserSkills()` 无需会话即可读取持久保存的用户技能库。`uploadUserSkill(file)` 将 Markdown 文件或 ZIP 技能包作为原始请求体发送到 `/api/dv/skills/upload?filename=...`，返回保存后的元数据；校验失败和重名错误以 `DvApiError` 拒绝。
+`DvClient.listUserSkills()` 无需会话即可读取持久保存的用户技能库。`uploadUserSkill(file)` 发送单个 Markdown 文件或 ZIP 技能包，并返回保存后的元数据。`importUserSkills(files)` 接受多选文件或 ZIP，返回所有保存的条目，并在导入包含多个技能时返回插件名。`deleteUserSkill(name)` 删除一个已保存的技能。校验失败和重名错误以 `DvApiError` 拒绝。
 
 ## 概述
 
