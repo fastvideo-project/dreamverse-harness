@@ -46,6 +46,9 @@
     },
     {
       "path": "../../skill/skill"
+    },
+    {
+      "path": "../../skill/skill-filesystem"
     }
   ]
 }
