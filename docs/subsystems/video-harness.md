@@ -33,7 +33,7 @@ base libraries @dv/generation @dv/reference-kit
 models         @dv/models                 the model catalog dvModels, dv_models_list, dv_models_get, dv_models_select, video-model-selection
   ▲ register one entry per task a model serves
   │
-providers      @dv/fastvideo              provider fastvideo: fasth3 for tasks ref2v and t2v, a prompt skill per task
+providers      @dv/fastvideo              provider fastvideo: fasth3 for tasks ref2v and t2v, stable-audio-open-1.0 for t2a, a prompt skill per entry
                @dv/uniserve               provider uniserve: fasth3 for task ref2v, with its own prompt skill
                @dv/sglang-diffusion       provider sglang-diffusion: qwen-image-2.1-turbo for task t2i
                @dv/sglang-omni            provider sglang-omni: fish-audio-drama-3 for task t2a, a prompt skill
@@ -132,6 +132,7 @@ Skills hold procedures and model-specific rules, each registered by its owner:
 | `video-model-selection`                               | [`@dv/models`](../../packages/dv/models/README.md)                                          | `ctx.skills`                     | Choosing the model of each shot with `dv_models_list` and `dv_models_get`, and when to ask the user                                                                                                                          |
 | `fasth3-reference-prompting`, `fasth3-text-prompting` | the provider plugin of the model ([`@dv/fastvideo`](../../packages/dv/fastvideo/README.md)) | `ctx.skills`                     | The model's limits and prompt rules for that task                                                                                                                                                                            |
 | `fish-audio-drama-3-prompting`                        | [`@dv/sglang-omni`](../../packages/dv/sglang-omni/README.md)                                | `ctx.skills`                     | The prompt markup of `fish-audio-drama-3` for task `t2a`: speaker tags, sound events, clip length, and voices                                                                                                                |
+| `stable-audio-open-prompting`                         | [`@dv/fastvideo`](../../packages/dv/fastvideo/README.md)                                    | `ctx.skills`                     | The prompt rules of `stable-audio-open-1.0` for task `t2a`: how to describe a sound effect, an ambience or a music cue, its length and its seed                                                                              |
 
 ## The API and the views
 

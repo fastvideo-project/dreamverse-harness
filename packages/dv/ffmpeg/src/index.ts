@@ -19,6 +19,8 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import z from '@deepseek-ai/schemastery'
 
+export { wavDurationSec } from './wav.ts'
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     /** The ffmpeg runner: ffmpeg and ffprobe over files on disk. */

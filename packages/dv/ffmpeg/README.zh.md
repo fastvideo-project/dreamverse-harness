@@ -48,6 +48,8 @@ kind: "package-reference"
 
 命令失败、占位符未知，或命令没有写出某个声明的输出时，抛出带命令 stderr 的 `FfmpegError`。
 
+本包还导出 `wavDurationSec(bytes)`，供以字节形式收到 WAV 片段的提供方插件使用。它不运行 ffprobe，直接从头部读取时长：`data` 块的大小除以 `fmt ` 块的字节率，其他块按大小跳过。字节中没有位于至少 16 字节的 `fmt ` 块之后的完整 `data` 块时返回 null。
+
 -----
 
 <a id="understand-the-implementation"></a>
@@ -58,6 +60,7 @@ kind: "package-reference"
 | 文件 | 内容 |
 | --- | --- |
 | [`src/index.ts`](src/index.ts) | `dvFfmpeg`：`run`、`probe`、`lastFrame`、`FfmpegError` |
+| [`src/wav.ts`](src/wav.ts) | `wavDurationSec`：从头部读取 PCM WAV 片段的时长 |
 
 -----
 

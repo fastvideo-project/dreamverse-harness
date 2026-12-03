@@ -204,8 +204,8 @@ describe('DreamVerse bundle composition', () => {
     expect(ctx.get('tools')?.get('dv_models_list')).toBeDefined()
     expect(ctx.get('tools')?.get('dv_models_get')).toBeDefined()
     expect(ctx.get('tools')?.get('dv_image_generate')).toBeDefined()
-    // The FastVideo row is disabled and keeps one server per task of fasth3, with valid model facts, for a deployment
-    // that mounts it.
+    // The FastVideo row is disabled and keeps one server per task of fasth3, with valid model facts, and the server of
+    // Stable Audio Open, for a deployment that mounts it.
     expect(rows.find(row => row.id === 'dv-reactor')?.config).toEqual({ models: {} })
     expect(fastVideo.mounted).toBe(false)
     const fastVideoRow = rows.find(row => row.id === 'dv-fastvideo')
@@ -216,7 +216,9 @@ describe('DreamVerse bundle composition', () => {
         t2v: { baseUrl: 'http://127.0.0.1:8031', modelFacts: { modelId: 'fasth3', maxReferences: 0 } },
       } } },
     })
-    const fastVideoTasks = Object.values(FastVideoConfig(fastVideoRow?.config as Parameters<typeof FastVideoConfig>[0]).models['fasth3'] ?? {})
+    const fastVideoConfig = FastVideoConfig(fastVideoRow?.config as Parameters<typeof FastVideoConfig>[0])
+    expect(fastVideoConfig.audioModels).toEqual({ 'stable-audio-open-1.0': { baseUrl: 'http://127.0.0.1:8033', modelId: 'stable-audio' } })
+    const fastVideoTasks = Object.values(fastVideoConfig.models['fasth3'] ?? {})
     expect(fastVideoTasks.map(task => deriveModelFacts(task.modelFacts))).toMatchObject([
       { aspectRatios: ['16:9', '9:16', '1:1'], resolutions: ['768p'], minDurationSec: 5, maxDurationSec: 15 },
       { aspectRatios: ['16:9', '9:16', '1:1'], resolutions: ['768p'], minDurationSec: 5, maxDurationSec: 15 },

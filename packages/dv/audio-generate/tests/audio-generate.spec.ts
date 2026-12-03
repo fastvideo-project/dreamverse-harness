@@ -135,16 +135,20 @@ describe('dvAudioGenerate', () => {
       inputs: {}, outputs: [{ role: 'audio', type: 'audio' }],
     })
     const tool = fixture.ctx.tools.schemas().find(schema => schema.name === 'dv_audio_generate')
-    expect(tool?.description).toBe('Generate one audio clip from the prompt with a t2a model from dv_models_list; modality, task, '
-      + 'provider and model name it and are required. Before the first call for a model, load the prompt skill that '
-      + 'dv_models_list names for it, because the prompt is written in the model\'s own markup. dv_models_get lists the '
-      + 'model\'s own parameters for extra. The clip is the one output; the result gives its duration. You cannot hear the '
-      + 'clip, so ask the user which take to keep. Every call is a new take, and the same prompt gives a different clip. Uses the GPU.')
+    expect(tool?.description).toBe('Generate one audio clip, such as speech, music or a sound effect, from the prompt with a '
+      + 't2a model from dv_models_list; modality, task, provider and model name it and are required. Choose the model by '
+      + 'its description: a speech model speaks the prompt, and a music or sound-effect model makes the sound the prompt '
+      + 'describes. Before the first call for a model, load the prompt skill that dv_models_list names for it, because '
+      + 'each model reads the prompt in its own way. dv_models_get lists the model\'s own parameters for extra. The clip is '
+      + 'the one output; the result gives its duration. You cannot hear the clip, so ask the user which take to keep. A '
+      + 'model whose description says that it takes a seed gives the same clip for the same prompt, seed and extra; '
+      + 'other models give a new take on every call. Uses the GPU.')
     const params = audioSpec(fixture)?.params ?? {}
-    expect(Object.keys(params)).toEqual(['modality', 'task', 'provider', 'model', 'prompt', 'extra'])
+    expect(Object.keys(params)).toEqual(['modality', 'task', 'provider', 'model', 'prompt', 'seed', 'extra'])
     expect(params['prompt']).toEqual({
       type: 'string', required: true,
-      description: 'The text to speak, in the markup of the prompt skill that dv_models_list names for the model.',
+      description: 'The prompt, written as the prompt skill that dv_models_list names for the model says: the text to '
+        + 'speak for a speech model, a description of the sound for other models.',
     })
     expect(fixture.ctx.dvModels.taskLabels()).toEqual({ t2a: { zh: '文字生成音频', en: 'Audio from text' } })
     const entry = [...fixture.ctx.loader.entries()].find(candidate => candidate.options.name.endsWith('/dv-audio-generate.mjs'))
@@ -165,14 +169,13 @@ describe('dvAudioGenerate', () => {
 
   it('stores one clip with its duration and the backend time as its cost, and gives the agent the result text', async () => {
     const fixture = await start()
-    const args = { ...KEY, reason: 'greeting', prompt: '  <|speaker:0|> Welcome, traveler.  ', extra: { speed: 1.1 } }
+    const args = { ...KEY, reason: 'greeting', prompt: '  <|speaker:0|> Welcome, traveler.  ', seed: 7, extra: { speed: 1.1 } }
     const result = await fixture.call('dv_audio_generate', args)
     const take = value(result)
-    expect(fixture.speech.requests).toEqual([{ prompt: '<|speaker:0|> Welcome, traveler.', extra: { speed: 1.1 } }])
+    expect(fixture.speech.requests).toEqual([{ prompt: '<|speaker:0|> Welcome, traveler.', seed: 7, extra: { speed: 1.1 } }])
     const record = fixture.ctx.dvProject.getRecord(fixture.project, brandString<RecordId>(take.record))
     expect(record).toMatchObject({ status: 'done', component: 'audio', operation: 'audio.generate', actor: 'agent', inputs: [] })
-    expect(record.params).not.toHaveProperty('seed')
-    expect(record.report).toEqual({ model_id: 'test-speech', duration_sec: 2.25 })
+    expect(record.report).toEqual({ seed: 7, model_id: 'test-speech', duration_sec: 2.25 })
     const asset = record.outputs[0] as AssetId
     expect(fixture.ctx.dvAssetPool.get(asset)).toMatchObject({ mime: 'audio/wav', duration_sec: 2.25, name: `${record.id.slice(0, 8)}.wav`, created_by: record.id })
     const blocks = fixture.ctx.tools.get('dv_audio_generate')?.output.render(args, take)
@@ -180,24 +183,33 @@ describe('dvAudioGenerate', () => {
       type: 'text',
       text: `done ${record.id}: audio "<|speaker:0|> Welcome, traveler." (2.3s)\n`
         + `- audio: ${asset} (audio/wav) ${fixture.ctx.dvAssetPool.url(asset)}\n`
-        + `params: ${JSON.stringify({ modality: 'audio', task: 't2a', provider: 'test', model: 'fake', prompt: args.prompt, extra: { speed: 1.1 } })}\n`
-        + 'report: {"model_id":"test-speech","duration_sec":2.25}',
+        + `params: ${JSON.stringify({ modality: 'audio', task: 't2a', provider: 'test', model: 'fake', prompt: args.prompt, seed: 7, extra: { speed: 1.1 } })}\n`
+        + 'report: {"seed":7,"model_id":"test-speech","duration_sec":2.25}',
     }])
     const { report: _report, ...withoutReport } = record
     expect(audioSpec(fixture)?.summarize(withoutReport)).toBe('audio "<|speaker:0|> Welcome, traveler." (?s)')
+  })
+
+  it('draws and reports a seed when the call names none', async () => {
+    const fixture = await start()
+    const take = value(await fixture.call('dv_audio_generate', { ...KEY, reason: 'rain', prompt: 'rain on a tin roof' }))
+    const [request] = fixture.speech.requests
+    expect(Number.isInteger(request?.seed)).toBe(true)
+    expect(fixture.ctx.dvProject.getRecord(fixture.project, brandString<RecordId>(take.record)).report)
+      .toEqual({ seed: request?.seed, model_id: 'test-speech', duration_sec: 2.25 })
   })
 
   it('refuses an empty prompt and the problems of the model before any record', async () => {
     const fixture = await start()
     const before = fixture.history()
     expect(failure(await fixture.call('dv_audio_generate', { ...KEY, reason: 'blank', prompt: '   ' })))
-      .toBe('The prompt is empty; write the text to speak. Nothing was generated; change the inputs or params, then call again.')
+      .toBe('The prompt is empty; write the text to speak or the sound to make. Nothing was generated; change the inputs or params, then call again.')
     fixture.speech.check = request => request.prompt.includes('<|speaker:1|>') ? ['It speaks only <|speaker:0|>.'] : []
     expect(failure(await fixture.call('dv_audio_generate', { ...KEY, reason: 'guard', prompt: '<|speaker:1|> Who goes there?' })))
       .toBe('Model audio/t2a/test/fake cannot generate this: It speaks only <|speaker:0|>. Nothing was generated; change the inputs or params, then call again.')
     const state = fixture.ctx.dvProject.getState(fixture.project)
     expect(await fixture.ctx.dvAudioGenerate.check({ project: fixture.project, params: KEY, inputs: [] }, state))
-      .toEqual(['The prompt is empty; write the text to speak.'])
+      .toEqual(['The prompt is empty; write the text to speak or the sound to make.'])
     expect(fixture.history()).toBe(before)
     expect(fixture.speech.requests).toEqual([])
   })

@@ -11,13 +11,12 @@
  * model and task, which the catalog registers.
  *
  * Served models: `fasth3` (MiniMax H3 as FastH3), for task `ref2v` (FastH3 Ref2VA) and task `t2v` (FastH3 8-Step V2).
+ * The `audioModels` config registers the `t2a` entries of `./audio.ts`, one server per model: `stable-audio-open-1.0`.
  *
  * @module @dv/fastvideo
  */
-import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
-import { validateArgs, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import z from '@deepseek-ai/schemastery'
 import {
@@ -27,7 +26,11 @@ import type {} from '@dv/asset-pool'
 import type {} from '@dv/ffmpeg'
 import type { WorkerConnection } from '@dv/hardware'
 import { WorkerPool, type WorkerClient } from './worker-pool.ts'
-import type { ModelEntry, ModelExecutionTarget, RenderModelFacts, RenderRequest, RenderStreamEvent, TaskId } from '@dv/models'
+import { AUDIO_MODELS, audioEntry, type AudioServer } from './audio.ts'
+import { extraProblems, promptSkill } from './entry-parts.ts'
+import type {
+  ModelEntry, ModelExecutionTarget, RenderModelFacts, RenderRequest, RenderStreamEvent, TaskId, TaskOfPrimitive,
+} from '@dv/models'
 import { FASTH3 } from './fasth3.ts'
 import { OPEN_H3_REGENERATE_2K } from './open-h3-regenerate-2k.ts'
 import { PIKA_H3_FLEX } from './pika-h3-flex.ts'
@@ -42,6 +45,8 @@ export type TaskServer = GenerationConfig
 export interface Config {
   /** The models to register, by model name, and for each the tasks to serve it for, by task ID, with their servers. */
   models: Record<string, Record<string, TaskServer>>
+  /** The audio models to register, by model name, with their servers; a model left out is not registered. */
+  audioModels: Record<string, AudioServer>
   /** Route managed generations through the saved hardware inventory. */
   useHardware?: Volatile<boolean>
 }
@@ -49,6 +54,7 @@ export interface Config {
 /** Loader validation. */
 export const Config = z.object({
   models: z.dict(z.dict(DvFastvideoGeneration.Config)).required(),
+  audioModels: z.dict(z.object({ baseUrl: z.string().required(), modelId: z.string().required() })).default({}),
   useHardware: z.boolean().default(false).volatile(),
 })
 
@@ -65,6 +71,9 @@ interface InputLimits {
 
 /** The count limits by declared input; an input without an entry has no limit beyond its declaration. */
 type TaskInputLimits = Partial<Record<InputRole, InputLimits>>
+
+/** A task of the video entries; the audio entries of `./audio.ts` serve task `t2a`. */
+type VideoTask = TaskOfPrimitive<'video'>
 
 /** The models this plugin can serve, with the tasks it can serve each for. */
 const SERVED: Record<string, { [T in TaskId]?: ServedTask }> = {
@@ -224,7 +233,7 @@ function requestProblems(
 }
 
 /** The native task of each harness task, for a server configured without one. */
-const NATIVE_TASKS: Readonly<Record<TaskId, string>> = { t2v: 't2va', i2v: 'i2va', l2v: 'l2va', fl2v: 'fl2va', ref2v: 'ref2va', v2v: 'v2v' }
+const NATIVE_TASKS: Readonly<Record<VideoTask, string>> = { t2v: 't2va', i2v: 'i2va', l2v: 'l2va', fl2v: 'fl2va', ref2v: 'ref2va', v2v: 'v2v' }
 /** Native task aliases that a FastVideo server accepts in a request, after it lowercases the task. */
 const NATIVE_ALIASES: Readonly<Record<string, string>> = { t2v: 't2va', i2v: 'i2va' }
 
@@ -272,26 +281,6 @@ function servedProblems(
 }
 
 /**
- * The problems of a request's `extra` values for a task: names the task does not take are refused in one sentence that
- * lists its parameters, and the values of known names are checked against their schema.
- * @param model - the model name.
- * @param task - the task.
- * @param schema - the task's extra parameters.
- * @param extra - the request's `extra` values.
- * @returns one sentence per problem; empty when the values are valid.
- */
-function extraProblems(model: string, task: TaskId, schema: ParameterSchemaSpec, extra: Record<string, unknown>): string[] {
-  const known = Object.keys(schema)
-  const unknown = Object.keys(extra).filter(name => !known.includes(name))
-  if (unknown.length > 0) {
-    return [`${model} has no extra parameter ${unknown.map(name => `\`${name}\``).join(', ')} for task ${task}; `
-      + `its extra parameters: ${known.join(', ') || 'none'}.`]
-  }
-  /* v8 ignore next -- every served task declares no extra parameter, so every name is refused as unknown above. */
-  return validateArgs(schema, extra).map(message => `extra${message.startsWith('.') ? '' : '.'}${message}`)
-}
-
-/**
  * Assign a model's labels in the order the backend reads the media, and return them at the request's positions.
  * @param assign - the model's labels for media in the order that the model receives them.
  * @returns labels at the positions of the request's media: the references, then the first frame.
@@ -319,7 +308,7 @@ function backendOrderLabels(assign: AssignReferenceLabels): AssignReferenceLabel
  * @throws Error when the server's facts leave the task's inputs no room.
  */
 function modelEntry(
-  ctx: Context, model: string, task: TaskId, server: TaskServer, useHardware: () => boolean, pool: WorkerPool,
+  ctx: Context, model: string, task: VideoTask, server: TaskServer, useHardware: () => boolean, pool: WorkerPool,
 ): ModelEntry {
   const served = SERVED[model]?.[task]
   /* v8 ignore next -- checkConfig refuses unknown models and tasks before any entry is built. */
@@ -394,10 +383,7 @@ function modelEntry(
       },
     } },
     description: served.description,
-    promptSkill: {
-      name: skill.name, description: skill.description,
-      content: readFileSync(new URL(`../skills/${skill.file}`, import.meta.url), 'utf8'),
-    },
+    promptSkill: promptSkill(skill),
     async facts(target?: ModelExecutionTarget): Promise<RenderModelFacts> {
       const {
         modelId, aspectRatios, resolutions, frameSizes, minDurationSec, maxDurationSec, numFramesByDurationSec,
@@ -467,17 +453,23 @@ function modelEntry(
 }
 
 /**
- * Register one entry into `ctx.dvModels` per configured model and task.
+ * Register one entry into `ctx.dvModels` per configured model and task, and one per configured audio model.
  * @param ctx - the plugin context.
  * @param config - the validated configuration.
- * @throws Error when the config names a model or task this plugin does not serve.
+ * @throws Error when the config names a model, task or audio model this plugin does not serve.
  */
 export function apply(ctx: Context, config: Config): void {
   checkConfig(config)
   const pool = new WorkerPool()
   const entries = Object.entries(config.models).flatMap(([model, tasks]) =>
     Object.entries(tasks).map(([task, server]) =>
-      modelEntry(ctx, model, task as TaskId, server, () => config.useHardware?.get() ?? false, pool)))
+      modelEntry(ctx, model, task as VideoTask, server, () => config.useHardware?.get() ?? false, pool)))
+  const audio = Object.entries(config.audioModels).map(([model, server]) => {
+    // Object.hasOwn keeps a key such as `constructor` from resolving to an inherited property.
+    const served = Object.hasOwn(AUDIO_MODELS, model) ? AUDIO_MODELS[model] : undefined
+    if (served === undefined) throw new Error(`dv-fastvideo serves no audio model "${model}"; it serves: ${Object.keys(AUDIO_MODELS).join(', ')}.`)
+    return audioEntry(model, served, server)
+  })
   ctx.inject(['dvHardware'], scope => scope.effect(() => scope.dvHardware.registerInspector(PROVIDER, async (connection, signal) => {
     const response = await connection.fetch(new URL('/v1/model_state', connection.baseUrl), { signal })
     if (!response.ok) throw new Error('Worker inspection failed')
@@ -489,7 +481,7 @@ export function apply(ctx: Context, config: Config): void {
     }
     return { reachable: true, busy: state.busy, loadedModel: state.loaded_model, loadingModel: state.loading_model }
   }), 'FastVideo hardware inspection'))
-  for (const entry of entries) {
+  for (const entry of [...entries, ...audio]) {
     ctx.effect(() => ctx.dvModels.register(entry), `dvModels ${entry.model} ${entry.task}`)
   }
 }

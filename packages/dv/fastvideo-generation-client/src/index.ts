@@ -50,12 +50,24 @@ export interface Config {
 
 /**
  * The installed global dispatcher with its headers timeout turned off for each request. `/v1/videos/sync` sends its
- * headers only after the whole video is generated, which can take longer than undici's 300-second default.
+ * headers only after the whole video or audio clip is generated, which can take longer than undici's 300-second default.
  * @returns the dispatcher; it shares the global dispatcher's connections and proxy routing, and is never closed.
  */
 function untimedDispatcher(): Dispatcher {
-  // FastVideo answers with a FileResponse of the finished MP4, so the body keeps the global body timeout.
+  // FastVideo answers with a FileResponse of the finished file, so the body keeps the global body timeout.
   return getGlobalDispatcher().compose(dispatch => (options, handler) => dispatch({ ...options, headersTimeout: 0 }, handler))
+}
+
+/**
+ * Send one request to a FastVideo server without a headers timeout, as `POST /v1/videos/sync` needs.
+ * @param url - the URL of the route.
+ * @param init - the method, headers, body and abort signal.
+ * @returns the response of any status.
+ * @throws as undici `fetch` throws: the signal's reason on abort, TypeError when the server cannot be reached.
+ */
+export function fetchUntimed(url: URL, init: NativeRequestInit = {}): Promise<Response> {
+  // proxy-exempt: untimedDispatcher composes the installed global dispatcher, so the request keeps its proxy routing.
+  return fetch(url, { ...init, dispatcher: untimedDispatcher() })
 }
 
 /** Checks the served model and generates segments with the configured facts. */
@@ -173,7 +185,7 @@ export class DvFastvideoGeneration extends Service {
   }
   private async request(url: URL, init: NativeRequestInit = {}): Promise<Response | globalThis.Response> {
     if (this.fetchImpl !== undefined) return this.fetchImpl(url, init)
-    return fetch(url, { ...init, dispatcher: untimedDispatcher() })
+    return fetchUntimed(url, init)
   }
 
   /**

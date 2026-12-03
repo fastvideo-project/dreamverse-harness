@@ -538,7 +538,7 @@ describe('dv-fastvideo', () => {
     const [reference, text] = await Promise.all([startFakeServer(REFERENCE_FACTS), startFakeServer(TEXT_FACTS)])
     const ctx = await start({ t2v: text.server })
     const server = { ...reference.server, modelFacts: { ...REFERENCE_FACTS, ...update } }
-    expect(() => { FastVideo.apply(ctx, { models: { fasth3: { ref2v: server } } }) }).toThrow(message)
+    expect(() => { FastVideo.apply(ctx, { models: { fasth3: { ref2v: server } }, audioModels: {} }) }).toThrow(message)
   })
 
   it.each([
@@ -554,7 +554,7 @@ describe('dv-fastvideo', () => {
     const [reference, text] = await Promise.all([startFakeServer(REFERENCE_FACTS), startFakeServer(TEXT_FACTS)])
     const ctx = await start({ t2v: text.server }, 'pika-h3-flex')
     const server = { ...reference.server, modelFacts: { ...REFERENCE_FACTS, ...update } }
-    expect(() => { FastVideo.apply(ctx, { models: { 'pika-h3-flex': { [task]: server } } }) }).toThrow(message)
+    expect(() => { FastVideo.apply(ctx, { models: { 'pika-h3-flex': { [task]: server } }, audioModels: {} }) }).toThrow(message)
   })
 
   it.each([
@@ -616,10 +616,10 @@ describe('dv-fastvideo', () => {
     const reference = await startFakeServer(REFERENCE_FACTS)
     const ctx = await start({ ref2v: reference.server })
     const { server } = reference
-    expect(() => { FastVideo.apply(ctx, { models: { wan: { t2v: server } } }) }).toThrow('dv-fastvideo serves no model "wan"; it serves: fasth3, pika-h3-flex, open-h3-regenerate-2k.')
-    expect(() => { FastVideo.apply(ctx, { models: { fasth3: { reference: server } } }) })
+    expect(() => { FastVideo.apply(ctx, { models: { wan: { t2v: server } }, audioModels: {} }) }).toThrow('dv-fastvideo serves no model "wan"; it serves: fasth3, pika-h3-flex, open-h3-regenerate-2k.')
+    expect(() => { FastVideo.apply(ctx, { models: { fasth3: { reference: server } }, audioModels: {} }) })
       .toThrow('dv-fastvideo serves model "fasth3" for no task "reference"; its tasks: ref2v, t2v.')
-    expect(() => { FastVideo.apply(ctx, { models: { fasth3: {} } }) }).toThrow('dv-fastvideo: model "fasth3" names no task.')
+    expect(() => { FastVideo.apply(ctx, { models: { fasth3: {} }, audioModels: {} }) }).toThrow('dv-fastvideo: model "fasth3" names no task.')
     expect(ctx.dvModels.list().map(entry => entry.task)).toEqual(['ref2v'])
   })
 

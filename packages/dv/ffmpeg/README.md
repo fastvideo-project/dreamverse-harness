@@ -48,6 +48,8 @@ Mount the plugin with both binaries; components inject `dvFfmpeg`.
 
 A failed command, an unknown placeholder, or a declared output the command did not write throws `FfmpegError` with the command's stderr.
 
+The package also exports `wavDurationSec(bytes)` for provider plugins that receive a WAV clip as bytes. It reads the duration from the header without running ffprobe: the size of the `data` chunk divided by the byte rate of the `fmt ` chunk, with other chunks skipped by their sizes. It returns null for bytes that hold no complete `data` chunk after a `fmt ` chunk of at least 16 bytes.
+
 -----
 
 <a id="understand-the-implementation"></a>
@@ -58,6 +60,7 @@ A failed command, an unknown placeholder, or a declared output the command did n
 | File | Content |
 | --- | --- |
 | [`src/index.ts`](src/index.ts) | `dvFfmpeg`: `run`, `probe`, `lastFrame`, `FfmpegError` |
+| [`src/wav.ts`](src/wav.ts) | `wavDurationSec`, the duration of a PCM WAV clip read from its header |
 
 -----
 

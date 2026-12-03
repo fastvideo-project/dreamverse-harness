@@ -33,7 +33,7 @@ base libraries @dv/generation @dv/reference-kit
 models         @dv/models                 the model catalog dvModels, dv_models_list, dv_models_get, dv_models_select, video-model-selection
   ▲ register one entry per task a model serves
   │
-providers      @dv/fastvideo              provider fastvideo: fasth3 for tasks ref2v and t2v, a prompt skill per task
+providers      @dv/fastvideo              provider fastvideo: fasth3 for tasks ref2v and t2v, stable-audio-open-1.0 for t2a, a prompt skill per entry
                @dv/uniserve               provider uniserve: fasth3 for task ref2v, with its own prompt skill
                @dv/sglang-diffusion       provider sglang-diffusion: qwen-image-2.1-turbo for task t2i
                @dv/sglang-omni            provider sglang-omni: fish-audio-drama-3 for task t2a, a prompt skill
@@ -132,6 +132,7 @@ skill 承载工作流程和模型专属的规则，各由其主人注册：
 | `video-model-selection`                              | [`@dv/models`](../../packages/dv/models/README.zh.md)                           | `ctx.skills`          | 用 `dv_models_list` 和 `dv_models_get` 为每个镜头选择模型，以及何时询问用户                     |
 | `fasth3-reference-prompting`、`fasth3-text-prompting` | 模型的提供方插件（[`@dv/fastvideo`](../../packages/dv/fastvideo/README.zh.md)）           | `ctx.skills`          | 该生成任务下模型的限制和提示词规则                                                           |
 | `fish-audio-drama-3-prompting`                        | [`@dv/sglang-omni`](../../packages/dv/sglang-omni/README.zh.md)                             | `ctx.skills`          | `fish-audio-drama-3` 在任务 `t2a` 下的提示词标记：说话人标签、声音事件、片段长度和声音        |
+| `stable-audio-open-prompting`                         | [`@dv/fastvideo`](../../packages/dv/fastvideo/README.zh.md)                                 | `ctx.skills`          | `stable-audio-open-1.0` 在任务 `t2a` 下的提示词规则：如何描述音效、环境声或音乐片段，以及时长和种子|
 
 ## API 和视图
 

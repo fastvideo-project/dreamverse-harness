@@ -7476,6 +7476,9 @@ importers:
       '@dv/asset-pool':
         specifier: workspace:*
         version: link:../asset-pool
+      '@dv/audio-generate':
+        specifier: workspace:*
+        version: link:../audio-generate
       '@dv/fastvideo-generation-client':
         specifier: workspace:*
         version: link:../fastvideo-generation-client
@@ -8071,6 +8074,9 @@ importers:
       '@dv/audio-generate':
         specifier: workspace:*
         version: link:../audio-generate
+      '@dv/ffmpeg':
+        specifier: workspace:*
+        version: link:../ffmpeg
       '@dv/models':
         specifier: workspace:*
         version: link:../models
@@ -8099,9 +8105,6 @@ importers:
       '@dv/asset-pool':
         specifier: workspace:*
         version: link:../asset-pool
-      '@dv/ffmpeg':
-        specifier: workspace:*
-        version: link:../ffmpeg
       '@dv/project':
         specifier: workspace:*
         version: link:../project

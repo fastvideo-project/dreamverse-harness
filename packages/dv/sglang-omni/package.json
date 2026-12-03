@@ -12,6 +12,7 @@
     "@deepseek-ai/dsh-tools": "workspace:*",
     "@deepseek-ai/dsh-util-values": "workspace:*",
     "@dv/audio-generate": "workspace:*",
+    "@dv/ffmpeg": "workspace:*",
     "@dv/models": "workspace:*"
   },
   "peerDependencies": {
@@ -28,7 +29,6 @@
     "@deepseek-ai/dsh-system-prompt": "workspace:*",
     "@deepseek-ai/schemastery": "workspace:~",
     "@dv/asset-pool": "workspace:*",
-    "@dv/ffmpeg": "workspace:*",
     "@dv/project": "workspace:*",
     "@types/node": "^22.20.0"
   }
