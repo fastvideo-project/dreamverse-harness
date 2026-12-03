@@ -3,14 +3,14 @@
  * `dv_<operation name with _>`. A tool call is one `run` as the agent: the `reason` argument is the record's intent,
  * `inputs` names assets, versions of the registered reference kinds, or outputs of earlier records by role, and the
  * result names the record, its outputs with their URLs, and the records the call scheduled. Image outputs also reach
- * the model as image blocks through the attachment service.
+ * the model as image blocks through the attachment service. The result's presentation metadata also stores, as
+ * `dv_seen` (a `ProjectShown`), the record in the status the result returned, each scheduled record as `pending`, and
+ * the newest of them as the position, so the project updates do not repeat them; a read stores none.
  *
- * Confirmation: an operation whose `confirm` is `always` gets the tool-only argument `user_approved`; a call that
- * lacks it is refused, before anything is written, with the operation's `confirmSummary` and the instruction to ask
- * the user in the conversation with the question in bold. The record's turn is the DSH turn number of the calling
- * agent's session, read from the `turnBoundary` session projection.
+ * The record's turn is the DSH turn number of the calling agent's session, read from the `turnBoundary` session
+ * projection.
  *
- * Calls the sessions module (project binding, held work), the asset store (output types, bytes, URLs), and the
+ * Calls the sessions module (held work), the asset store (output types, bytes, URLs), and the
  * service's run, state, record, operation and history reads through {@link AgentToolDeps}. Called by the service,
  * which registers and removes the tools while the DSH `tools` registry is mounted.
  *
@@ -26,17 +26,19 @@ import { defineTool, type ParameterSchemaSpec, type ToolDefinition, type ToolRun
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { splitInputRef } from './grammar.ts'
-import type { OperationSpec, OperationToolCall } from './operation-types.ts'
+import type { OperationSpec } from './operation-types.ts'
 import type { Sessions } from './sessions.ts'
-import { ProjectError } from './shared.ts'
+import { ProjectError, SEEN_META_KEY } from './shared.ts'
 import type {
-  AssetId, AssetStore, HistoryEntry, HistoryQuery, ProjectId, ProjectRecord, ProjectState, RecordId,
-  RecordInputRef, RecordOrigin, RunRequest, RunResult, SessionId, TurnId,
+  AssetId, AssetStore, HistoryEntry, HistoryQuery, OperationOutput, ProjectId, ProjectRecord, ProjectState, RecordId,
+  ProjectShown, RecordInputRef, RecordOrigin, RecordStatus, RunRequest, RunResult, SessionId, TurnId,
 } from './types.ts'
 
 /** What the agent tools read and call. */
 export interface AgentToolDeps {
   sessions: Sessions
+  /** The project of a chat session, or null while it has none. */
+  sessionProject(session: SessionId): ProjectId | null
   /** The registered asset store; throws when none is registered. */
   assets(): AssetStore
   /** The service's read of the project's current state, which every write follows. */
@@ -57,41 +59,30 @@ const ANONYMOUS_SESSION = 'anonymous'
 const IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set<ImageMediaType>(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
 /** The arguments every operation tool takes besides the operation's params; they never reach the run's params. */
-const SHARED_ARGS = ['reason', 'project_id', 'inputs', 'supersedes', 'based_on'] as const
-
-/** The tool-only confirmation argument of each `OperationSpec.confirm` value, as the model sees it. */
-const CONFIRM_PARAMS: Record<OperationSpec['confirm'], ParameterSchemaSpec> = {
-  never: {},
-  always: {
-    user_approved: {
-      type: 'boolean',
-      description: 'Set true only after the user agreed to this exact call in the conversation. Without it the call is refused '
-        + 'with what to show the user and ask.',
-    },
-  },
-}
+const SHARED_ARGS = ['reason', 'inputs', 'supersedes', 'based_on'] as const
 
 /** The reference kinds as reference parsing reads them. */
 export type ReferenceKindLookup = Pick<AgentToolDeps, 'listReferenceKinds' | 'kindsWithVersion'>
+
+/** One output of a record in a tool result: its role, asset ID, media type and URL. */
+export const OUTPUT_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    role: { type: 'string', required: true }, asset_id: { type: 'string', required: true }, mime: { type: 'string', required: true },
+    url: { type: 'string', required: true },
+  },
+} as const
 
 /** The value every operation tool returns to the model. */
 const RESULT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
+    project: { type: 'string', required: true, description: 'The project of this call; not shown to the model.' },
     record: { type: 'string', required: true, description: 'The record of this call; empty for a read, which writes no record.' },
     status: { type: 'string', required: true, description: 'done, or pending (scheduled behind records that have not finished).' },
     summary: { type: 'string', required: true },
-    outputs: {
-      type: 'array', required: true,
-      items: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          role: { type: 'string', required: true }, asset_id: { type: 'string', required: true }, mime: { type: 'string', required: true },
-          url: { type: 'string', required: true },
-        },
-      },
-    },
+    outputs: { type: 'array', required: true, items: OUTPUT_SCHEMA },
     scheduled: {
       type: 'array', required: true, items: { type: 'string' },
       description: 'Records this call scheduled to run later, after the records they wait for.',
@@ -106,14 +97,40 @@ const RESULT_SCHEMA = {
 
 /** The result value of an operation tool call; a type literal so a validated `JsonValue` can be asserted to it. */
 export type OperationToolValue = {
+  project: string
   record: string
   status: string
   summary: string
-  outputs: Array<{ role: string; asset_id: string; mime: string; url: string }>
+  outputs: ToolOutput[]
   scheduled: string[]
   params: JsonValue
   report?: JsonValue
   images?: JsonValue[]
+}
+
+/** One output of a record in a tool result. */
+export type ToolOutput = { role: string; asset_id: string; mime: string; url: string }
+
+/**
+ * The outputs of a record in a tool result, in the record's order.
+ * @param outputs - the record's operation's declared outputs; a record output past them gets the role `output_<index>`.
+ * @param record - the record.
+ * @param assets - the asset store, for each output's media type and URL.
+ * @returns one entry per record output.
+ */
+export function outputsOf(outputs: readonly OperationOutput[], record: ProjectRecord, assets: AssetStore): ToolOutput[] {
+  return record.outputs.map((id, index) => ({
+    role: outputs[index]?.role ?? `output_${index}`, asset_id: id, mime: assets.get(id).mime, url: assets.url(id),
+  }))
+}
+
+/**
+ * The result line of one output.
+ * @param output - the output.
+ * @returns `- <role>: <asset ID> (<media type>) <URL>`.
+ */
+export function outputLine(output: ToolOutput): string {
+  return `- ${output.role}: ${output.asset_id} (${output.mime}) ${output.url}`
 }
 
 /**
@@ -221,16 +238,14 @@ export function optionalString(value: unknown): string | undefined {
 }
 
 /**
- * The project a tool call works on.
- * @param argument - the call's `project_id` argument.
+ * The project a tool call works on: the project of the call's chat session.
  * @param bound - the project the call's chat session is bound to, or null.
- * @returns the argument, else the bound project.
- * @throws Error telling the model to create or open a project first when neither names one.
+ * @returns the bound project.
+ * @throws Error telling the model to create a project first when the session has none.
  */
-export function callProject(argument: unknown, bound: ProjectId | null): ProjectId {
-  const id = optionalString(argument) ?? bound
-  if (id === null) throw new Error('No project selected: call dv_proj_create or dv_proj_open first, or pass project_id.')
-  return brandString<ProjectId>(id)
+export function callProject(bound: ProjectId | null): ProjectId {
+  if (bound === null) throw new Error('This conversation has no project yet: call dv_proj_create first.')
+  return bound
 }
 
 /**
@@ -258,9 +273,6 @@ function sharedParams(spec: OperationSpec, kinds: readonly string[]): ParameterS
       type: 'string', required: true,
       description: 'Why you call this, in the user\'s words or your own summary; recorded as the intent of the record.',
     },
-    project_id: {
-      type: 'string', description: 'The project; defaults to this conversation\'s project from dv_proj_create or dv_proj_open.',
-    },
     ...Object.keys(spec.inputs).length === 0 ? {} : {
       inputs: {
         type: 'object', additionalProperties: true,
@@ -281,13 +293,14 @@ function sharedParams(spec: OperationSpec, kinds: readonly string[]): ParameterS
 /**
  * The content blocks the model reads for an operation tool result: one text block, then the image outputs.
  * @param value - the result.
+ * @param spec - the operation; `omitParamsFromResult` leaves out the `params:` line.
  * @returns the content blocks.
  */
-export function formatToolResult(value: OperationToolValue): ContentBlock[] {
+export function formatToolResult(value: OperationToolValue, spec: Pick<OperationSpec, 'omitParamsFromResult'>): ContentBlock[] {
   const lines = [value.record === '' ? `${value.status}: ${value.summary}` : `${value.status} ${value.record}: ${value.summary}`]
-  for (const output of value.outputs) lines.push(`- ${output.role}: ${output.asset_id} (${output.mime}) ${output.url}`)
+  lines.push(...value.outputs.map(outputLine))
   if (value.scheduled.length > 0) lines.push(`scheduled: ${value.scheduled.join(', ')}`)
-  lines.push(`params: ${JSON.stringify(value.params)}`)
+  if (spec.omitParamsFromResult !== true) lines.push(`params: ${JSON.stringify(value.params)}`)
   if (value.report !== undefined) lines.push(`report: ${JSON.stringify(value.report)}`)
   const images = (value.images ?? []).flatMap((image): ContentBlock[] => isImageRef(image) ? [{ type: 'image', attachment: image }] : [])
   return [{ type: 'text', text: lines.join('\n') }, ...images]
@@ -315,7 +328,7 @@ export class AgentTools {
   define(spec: OperationSpec): ToolDefinition {
     const name = toolNameOf(spec)
     const parameters: ParameterSchemaSpec = {
-      ...spec.params, ...spec.toolParams, ...CONFIRM_PARAMS[spec.confirm], ...sharedParams(spec, this.deps.listReferenceKinds()),
+      ...spec.params, ...spec.toolParams, ...sharedParams(spec, this.deps.listReferenceKinds()),
     }
     // The description ends with where the operation runs and whether it writes a record or reuses earlier results.
     const hints = [
@@ -327,10 +340,21 @@ export class AgentTools {
       name,
       description: [spec.description, ...hints].join(' '),
       parameters,
+      isConcurrencySafe: args => spec.isConcurrencySafe?.(args) === true,
       output: {
         schema: RESULT_SCHEMA,
-        render: (_args, value) => formatToolResult(value),
-        presentationMeta: (_args, value) => ({ record: value.record, tool: spec.name, status: value.status, outputs: value.outputs }),
+        render: (_args, value) => formatToolResult(value, spec),
+        presentationMeta: (_args, value) => {
+          const card = { record: value.record, tool: spec.name, status: value.status, outputs: value.outputs }
+          if (value.record === '') return card
+          // A record outside the history leaves the current position where it was, so the result shows no position.
+          const shown: ProjectShown = {
+            project: brandString<ProjectId>(value.project),
+            ...spec.outsideHistory === true ? {} : { at: brandString<RecordId>(value.scheduled.at(-1) ?? value.record) },
+            records: { [value.record]: value.status as RecordStatus, ...Object.fromEntries(value.scheduled.map(id => [id, 'pending'])) },
+          }
+          return { ...card, [SEEN_META_KEY]: toJson(shown) }
+        },
       },
       execute: (args, exec) => this.call(spec, args, exec),
     })
@@ -338,21 +362,23 @@ export class AgentTools {
 
   /**
    * Run one tool call: wait for the session's held work, resolve the project and the inputs against the project's
-   * current state, let the operation prepare the call, refuse it when it needs the user's agreement, run it as the
-   * agent, and describe the record.
+   * current state, let the operation prepare the call, run it as the agent, and describe the record.
    */
   private async call(spec: OperationSpec, args: Record<string, unknown>, exec: ToolRunContext): Promise<OperationToolValue> {
     const { sessions } = this.deps
     const session = sessionOf(exec)
     await sessions.ready(session)
-    const project = callProject(args['project_id'], sessions.project(session))
+    const project = callProject(this.deps.sessionProject(session))
     const origin: RecordOrigin = {
       actor: 'agent', surface: 'chat', session, turn: turnOf(this.ctx, exec), tool_call: exec.callId,
       intent: optionalString(args['reason']) ?? spec.name,
     }
     const state = this.deps.currentState(project)
-    const toolOnly = new Set<string>([...SHARED_ARGS, ...Object.keys(spec.toolParams ?? {}), ...Object.keys(CONFIRM_PARAMS[spec.confirm])])
+    const toolOnly = new Set<string>([...SHARED_ARGS, ...Object.keys(spec.toolParams ?? {})])
     const params = Object.fromEntries(Object.entries(args).filter(([key]) => !toolOnly.has(key)))
+    // The registry accepts undeclared arguments; one stored in params would end deterministic reuse.
+    const undeclared = Object.keys(params).filter(key => !Object.hasOwn(spec.params, key))
+    if (undeclared.length > 0) throw new ProjectError('invalid_params', `${toolNameOf(spec)} has no argument ${undeclared.join(', ')}.`)
     const basedOn = optionalString(args['based_on'])
     const supersedes = args['supersedes']
     const request: RunRequest = {
@@ -363,7 +389,6 @@ export class AgentTools {
       ...Array.isArray(supersedes) ? { supersedes: supersedes.map(id => brandString<RecordId>(String(id))) } : {},
     }
     await spec.prepareToolCall?.({ args, request, state, exec })
-    this.confirm(spec, { args, request, state, exec })
     if (this.waitsForProducer(project, spec, request.inputs)) request.after = []
     const before = new Set(this.deps.listHistory({ project }).map(entry => entry.record.id))
     const result = await this.deps.run(request)
@@ -371,7 +396,7 @@ export class AgentTools {
     // A read writes no record: its answer is the report.
     if (record === null) {
       return {
-        record: '', status: 'done', summary: `${toolNameOf(spec)} answered`, outputs: [], scheduled: [], params: toJson(request.params),
+        project, record: '', status: 'done', summary: `${toolNameOf(spec)} answered`, outputs: [], scheduled: [], params: toJson(request.params),
         ...result.report === null ? {} : { report: toJson(result.report) },
       }
     }
@@ -380,27 +405,7 @@ export class AgentTools {
     const scheduled = this.deps.listHistory({ project, actor: 'system', kind: 'operation' })
       .map(entry => entry.record).filter(other => !before.has(other.id) && other.session === session)
       .map(other => other.id).reverse()
-    return await this.valueOf(spec, record, scheduled)
-  }
-
-  /**
-   * Refuse a call that needs the user's agreement and does not carry it (`OperationSpec.confirm`): `always` needs
-   * `user_approved: true`. The refusal names what the call will do and tells the model to ask in the conversation,
-   * with the question in bold.
-   * @param spec - the operation.
-   * @param call - the parsed call, after `prepareToolCall`.
-   * @throws Error with the refusal text.
-   */
-  private confirm(spec: OperationSpec, call: OperationToolCall): void {
-    if (spec.confirm === 'never' || spec.confirmSummary === undefined) return
-    if (call.args.user_approved === true) return
-    const summary = spec.confirmSummary(call, call.state)
-    throw new Error([
-      `${toolNameOf(spec)} needs the user's agreement.`,
-      'What it will do:', summary.text,
-      'Show this to the user and ask in the conversation, with the question in bold (for example **Run this now?**). '
-        + 'Wait for the user\'s answer, then call again with user_approved: true.',
-    ].join('\n'))
+    return await this.valueOf(spec, project, record, scheduled)
   }
 
   /**
@@ -434,16 +439,17 @@ export class AgentTools {
   }
 
   /** The result value of a record. */
-  private async valueOf(spec: OperationSpec, record: ProjectRecord, scheduled: RecordId[]): Promise<OperationToolValue> {
+  private async valueOf(
+    spec: OperationSpec, project: ProjectId, record: ProjectRecord, scheduled: RecordId[],
+  ): Promise<OperationToolValue> {
     const assets = this.deps.assets()
     const images = record.status === 'done' ? await this.imagesOf(record.outputs) : []
     return {
+      project,
       record: record.id,
       status: record.status,
       summary: record.status === 'done' ? spec.summarize(record) : `${toolNameOf(spec)} ${record.status}`,
-      outputs: record.outputs.map((id, index) => ({
-        role: spec.outputs[index]?.role ?? `output_${index}`, asset_id: id, mime: assets.get(id).mime, url: assets.url(id),
-      })),
+      outputs: outputsOf(spec.outputs, record, assets),
       scheduled,
       params: toJson(record.params),
       ...record.report === undefined ? {} : { report: toJson(record.report) },

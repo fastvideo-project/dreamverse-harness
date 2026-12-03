@@ -2,7 +2,7 @@
  * Types of the Project component: IDs, the record format of `records.jsonl`, operations, reducers, project state,
  * history queries, and run requests.
  *
- * Field case: types that are written to disk or sent over the wire (records, update lines, `project.json`, run
+ * Field case: types that are written to disk or sent over the wire (records, update lines, project metadata, run
  * requests, history queries) use snake_case fields, matching the record format. Types that only
  * code sees (operation specs, the execute context, reducers) use camelCase members.
  *
@@ -20,7 +20,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
  */
 export type AssetId = Branded<'DvAssetId'>
 
-/** The ID of a project; it names the project's directory under the store root. */
+/** The ID of a project: the ID of the project's DSH Workspace. */
 export type ProjectId = Branded<'DvProjectId'>
 
 /** The ID of one record in a project's `records.jsonl`. */
@@ -210,12 +210,15 @@ export interface RecordOrigin {
   intent: string
 }
 
-/** The contents of `project.json`. */
+/** A project's metadata, read from its DSH Workspace. */
 export interface ProjectInfo {
   id: ProjectId
+  /** The Workspace title. */
   title: string
-  /** When the project was created, ISO-8601 UTC. */
+  /** When the Workspace was registered, ISO-8601 UTC. */
   created_at: string
+  /** The canonical path of the project folder; its `.dreamverse/` directory holds the DreamVerse files. */
+  path: string
 }
 
 /** The result of an operation's execute function. */
@@ -241,7 +244,8 @@ export interface OperationContext {
   /** Aborted when the caller's run request aborts. */
   signal: AbortSignal
   /**
-   * Import a file or bytes the operation produced into the asset pool, as an asset created by this record.
+   * Import a file or bytes the operation produced into the asset pool, in the project's folder, as an asset created by
+   * this record.
    * @param source - the bytes, or a file path to copy.
    * @param meta - the asset's media type, display name, duration for audio and video, and pixel width and height of
    *   images and video when the operation knows them.
@@ -309,8 +313,8 @@ export interface Reducer<K extends ComponentKey = ComponentKey> {
    */
   initial(): ComponentStates[K]
   /**
-   * Apply one record. The reducer receives every record of the chain, of every component, in order, and
-   * ignores the records it does not interpret.
+   * Apply one record. The reducer receives every record of the chain, of every component, in order, then every record
+   * of its own component's `outsideHistory` operations in write order, and ignores the records it does not interpret.
    * @param slice - the slice before the record.
    * @param record - the record in its current form.
    * @returns the slice after the record.
@@ -324,9 +328,12 @@ export interface Reducer<K extends ComponentKey = ComponentKey> {
    * @param slice - the slice of the current state.
    * @param assets - the asset store, for the URLs of the assets the slice names.
    * @param state - the whole current state, for the records the slice refers to.
+   * @param session - the session whose agent reads the summary, for fields that differ per conversation.
    * @returns the fields by name.
    */
-  agentSummary?(slice: ComponentStates[K], assets: Pick<AssetStore, 'url'>, state: ProjectState): Record<string, JsonValue>
+  agentSummary?(
+    slice: ComponentStates[K], assets: Pick<AssetStore, 'url'>, state: ProjectState, session: SessionId,
+  ): Record<string, JsonValue>
 }
 
 /** The state of a project at one record: the result of the chain that ends there. */
@@ -407,6 +414,21 @@ export interface ProjectLine {
   at: RecordId
 }
 
+/**
+ * What one logged project message or DreamVerse tool result showed a chat session's agent of one project. Written to
+ * the DSH session log inside the source of a project message, and as `dv_seen` inside the persisted metadata of a tool
+ * result (`tool/result.meta`), which the model never reads. A project update lists what the session's entries have not
+ * shown.
+ */
+export type ProjectShown =
+  /** A project update message or a tool result: each record listed, in the status listed, and the position if shown. */
+  | { project: ProjectId; records: Partial<Record<RecordId, RecordStatus>>; at?: RecordId | undefined; base?: undefined }
+  /**
+   * The project state message: records `[0, base)` in write order count as shown in a final status, except the
+   * unfinished ones, which `records` lists in their status.
+   */
+  | { project: ProjectId; records: Partial<Record<RecordId, RecordStatus>>; at: RecordId; base: number }
+
 /** What a subscriber learns about a project change. */
 export type ProjectEvent =
   | { kind: 'record'; record: ProjectRecord }
@@ -435,13 +457,15 @@ export interface AssetStore {
    */
   read(asset: AssetId): Uint8Array
   /**
-   * Import a file or bytes into the asset pool.
+   * Import a file or bytes into the asset pool, in the project's folder.
+   * @param project - the project whose folder receives the bytes.
    * @param source - the bytes, or a file path to copy.
    * @param meta - the media type, the display name, the duration for audio and video, and the pixel size when known.
    * @param createdBy - the record that created the asset; null for a read-only operation.
-   * @returns the asset's ID.
+   * @returns the asset's ID; throws `unknown_project`.
    */
   importAsset(
+    project: ProjectId,
     source: Parameters<OperationContext['importAsset']>[0],
     meta: Parameters<OperationContext['importAsset']>[1],
     createdBy: RecordId | null,

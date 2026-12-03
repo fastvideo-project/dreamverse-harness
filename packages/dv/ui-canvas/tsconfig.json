@@ -5,7 +5,10 @@
     "outDir": "lib/types"
   },
   "include": [
-    "src"
+    "src/client",
+    "src/canvas-layout.ts",
+    "src/canvas.ts",
+    "src/types.ts"
   ],
   "references": [
     {
@@ -22,6 +25,9 @@
     },
     {
       "path": "../../client/ui-slots"
+    },
+    {
+      "path": "../ui-history"
     },
     {
       "path": "../ui-kit"

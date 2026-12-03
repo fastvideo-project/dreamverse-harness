@@ -15,10 +15,16 @@
       "path": "../../../vendor/schemastery"
     },
     {
+      "path": "../../api/workspace-controller/tsconfig.host.json"
+    },
+    {
       "path": "../../attachment/attachment"
     },
     {
       "path": "../../core/agent"
+    },
+    {
+      "path": "../../core/session"
     },
     {
       "path": "../../core/system-prompt"
@@ -30,6 +36,9 @@
       "path": "../../llm/llm"
     },
     {
+      "path": "../../session/session-persistence"
+    },
+    {
       "path": "../../session/session-projection"
     },
     {
@@ -37,6 +46,9 @@
     },
     {
       "path": "../../util/values"
+    },
+    {
+      "path": "../../workspace/workspace"
     }
   ]
 }

@@ -2,6 +2,8 @@
  * Project card summaries: the cover and the last edit time of a project's current state, and the
  * `/api/dv/projects/summary` route over the real Project service.
  */
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import type { AssetId, ProjectId, ProjectRecord, RecordId, RecordOrigin, SessionId, TurnId } from '@dv/project'
@@ -52,7 +54,7 @@ const assets = (...ids: string[]): AssetId[] => ids.map(id => brandString<AssetI
  */
 function clip(id: string, asset: string | null): Clip {
   const played = asset === null ? null : brandString<AssetId>(asset)
-  return { id: brandString<ClipId>(id), asset: played, source: null, in_sec: null, out_sec: null }
+  return { id: brandString<ClipId>(id), asset: played, source: null, in_sec: null, out_sec: null, start_sec: 0, track: 0 }
 }
 
 /**
@@ -75,8 +77,14 @@ function state(): SummarySource {
       },
       timeline: {
         timelines: [
-          { id: brandString<TimelineId>('t1'), name: '', clips: [clip('c0', null), clip('c1', 'shot1.mp4'), clip('c2', 'shot2.mp4')] },
-          { id: brandString<TimelineId>('t2'), name: '', clips: [clip('c4', 'notes.txt'), clip('c3', 'shot2.mp4')] },
+          {
+            id: brandString<TimelineId>('t1'), name: '', clips: [clip('c0', null), clip('c1', 'shot1.mp4'), clip('c2', 'shot2.mp4')],
+            sounds: [], sound_track_names: [], muted_sound_tracks: [], video_track_volumes: [], sound_track_volumes: [], muted_video_tracks: [], track_order: ['video', 'sound'],
+          },
+          {
+            id: brandString<TimelineId>('t2'), name: '', clips: [clip('c4', 'notes.txt'), clip('c3', 'shot2.mp4')],
+            sounds: [], sound_track_names: [], muted_sound_tracks: [], video_track_volumes: [], sound_track_volumes: [], muted_video_tracks: [], track_order: ['video', 'sound'],
+          },
         ],
       },
     },
@@ -95,6 +103,15 @@ describe('summarizeProject', () => {
   it('takes the named timeline when the project has it, else the first timeline, and skips a clip that is neither a video nor an image', () => {
     expect(summarizeProject(projectId, state(), mimeOf, 't2').cover).toEqual({ asset: 'shot2.mp4', mime: 'video/mp4' })
     expect(summarizeProject(projectId, state(), mimeOf, 't9').cover).toEqual({ asset: 'shot1.mp4', mime: 'video/mp4' })
+  })
+
+  it('takes the clip that starts first, of the lowest video track among clips that start together, in whatever order the timeline stores them', () => {
+    const source = state()
+    const [first] = source.components.timeline.timelines
+    if (first !== undefined) {
+      first.clips = [{ ...clip('c7', 'shot2.mp4'), start_sec: 20 }, { ...clip('c8', 'shot1.mp4'), track: 1 }, clip('c9', 'ref.png')]
+    }
+    expect(summarizeProject(projectId, source, mimeOf).cover).toEqual({ asset: 'ref.png', mime: 'image/png' })
   })
 
   it('falls back to the first finished image without a timeline clip, and reports no cover and no records on an empty state', () => {
@@ -138,10 +155,10 @@ describe(ROUTES.projectSummaries, () => {
     fixture = base
     const connection = new FakeConnection()
     base.context.provide('connection', connection)
-    await base.context.plugin(DvApi, { keepaliveMs: 50, stateRoot: base.root }).await()
-    const imported = (await base.project.createProject('imported', HUMAN)).id
-    const chatted = (await base.project.createProject('chatted', HUMAN)).id
-    const blank = (await base.project.createProject('blank', HUMAN)).id
+    await base.context.plugin(DvApi, { keepaliveMs: 50, skillLibraryDir: join(tmpdir(), 'dv-api-unused-skills') }).await()
+    const imported = (await base.project.createProject(await base.project.newProjectFolder('imported'), 'imported', HUMAN)).id
+    const chatted = (await base.project.createProject(await base.project.newProjectFolder('chatted'), 'chatted', HUMAN)).id
+    const blank = (await base.project.createProject(await base.project.newProjectFolder('blank'), 'blank', HUMAN)).id
     const importImage = async (projectId: ProjectId, name: string, session: string | null): Promise<AssetId> => {
       const origin: RecordOrigin = session === null ? HUMAN : {
         actor: 'agent', surface: 'chat', session: brandString<SessionId>(session), turn: brandString<TurnId>('turn-1'), tool_call: 'call-1',
@@ -183,9 +200,9 @@ describe(ROUTES.projectSummaries, () => {
     fixture = base
     const connection = new FakeConnection()
     base.context.provide('connection', connection)
-    await base.context.plugin(DvApi, { keepaliveMs: 50, stateRoot: base.root }).await()
-    const healthy = (await base.project.createProject('healthy', HUMAN)).id
-    const broken = (await base.project.createProject('broken', HUMAN)).id
+    await base.context.plugin(DvApi, { keepaliveMs: 50, skillLibraryDir: join(tmpdir(), 'dv-api-unused-skills') }).await()
+    const healthy = (await base.project.createProject(await base.project.newProjectFolder('healthy'), 'healthy', HUMAN)).id
+    const broken = (await base.project.createProject(await base.project.newProjectFolder('broken'), 'broken', HUMAN)).id
     const getState = base.project.getState.bind(base.project)
     vi.spyOn(base.project, 'getState').mockImplementation((projectId) => {
       if (projectId === broken) throw new Error('records.jsonl is corrupt')

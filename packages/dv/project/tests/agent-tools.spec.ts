@@ -1,9 +1,9 @@
 /**
- * The agent tools of operations and the chat session bindings, through the `dvProject` service with the real DSH tool
+ * The agent tools of operations and the chat session's project, through the `dvProject` service with the real DSH tool
  * registry: one `dv_*` tool per registered operation, calls that run as the agent on the session's project and turn,
- * confirmation, reads, held calls, input parsing, and the `dv:project` prompt section.
+ * reads, held calls, input parsing, and the `dv:project` prompt section.
  */
-import { writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -17,6 +17,7 @@ import DvProject, {
 } from '../src/index.ts'
 import { formatToolResult } from '../src/agent-tools.ts'
 import { MemoryAssets, STAND_IN_COMPONENTS, tempRoot, testKind } from './support.ts'
+import { chatProject, provideChatServices, type TestChatServices } from './workspaces.ts'
 
 /** An attachment service that accepts every image. */
 class MemoryAttachments {
@@ -33,6 +34,8 @@ interface Fixture {
   project: DvProject
   assets: MemoryAssets
   root: string
+  /** The stand-in Workspace registry and live sessions. */
+  services: TestChatServices
   /** Chat session → the DSH turn number its `turnBoundary` session projection reports. */
   turns: Map<string, number>
   /** Run one tool as the agent of chat session `session`. */
@@ -48,24 +51,31 @@ afterEach(async () => {
 /**
  * Mount the DSH tool registry, a session projection registry that answers `turnBoundary` from `turns`, and `dvProject`
  * with an in-memory asset store.
- * @param root - the store root; a fresh one by default.
+ * @param root - the folder that holds the project folders; a fresh one by default.
  * @param attachments - whether an attachment service is mounted.
+ * @param services - the stand-in Workspace registry and live sessions; fresh ones by default.
  * @returns the fixture.
  */
-async function start(root = tempRoot(), attachments = true): Promise<Fixture> {
+async function start(root = tempRoot(), attachments = true, services?: TestChatServices): Promise<Fixture> {
   const context = new Context()
   contexts.push(context)
+  const provided = services ?? provideChatServices(context)
+  if (services !== undefined) {
+    context.provide('workspaceRegistry', services.workspaces as never)
+    context.provide('sessions', services.chats as never)
+  }
   if (attachments) context.provide('attachments', new MemoryAttachments())
   const turns = new Map<string, number>()
   // A session stands in as `{id}`; the agent loop's `turnBoundary` projection reports the session's latest turn.
   const projections = {
     stateOf: (session: { id: string }, key: string) => key === 'turnBoundary' ? { lastTurn: turns.get(session.id) ?? 0 } : undefined,
+    register: () => () => {},
   }
   context.provide('sessionProjections', projections as never)
   await context.plugin(SystemPrompt, {}).await()
   await context.plugin(ToolRuntime).await()
   await context.plugin(DvProject, {
-    root: join(root, 'projects'), sessionRoot: join(root, 'sessions'), cpuConcurrency: 4, gpuConcurrency: 1,
+    projectsFolder: join(root, 'projects'), cpuConcurrency: 4, gpuConcurrency: 1,
     promptSectionOrder: 4900,
   }).await()
   const assets = new MemoryAssets()
@@ -73,7 +83,7 @@ async function start(root = tempRoot(), attachments = true): Promise<Fixture> {
   for (const key of STAND_IN_COMPONENTS) context.dvProject.registerComponent(key)
   let calls = 0
   return {
-    context, project: context.dvProject, assets, root, turns,
+    context, project: context.dvProject, assets, root, services: provided, turns,
     call(name, args, session = 's1') {
       calls += 1
       const agent = { id: session, session: { id: session } }
@@ -91,7 +101,7 @@ function operation(overrides: Partial<OperationSpec> & Pick<OperationSpec, 'name
   return {
     version: '1', description: 'A test operation.', params: { prompt: { type: 'string' } },
     inputs: { reference: { type: 'image', description: 'A reference.', many: true, versioned: true } }, outputs: [{ role: 'still', type: 'image' }],
-    confirm: 'never', deterministic: false, resource: 'none', summarize: record => `made from ${String(record.params['prompt'])}`,
+    deterministic: false, resource: 'none', summarize: record => `made from ${String(record.params['prompt'])}`,
     execute: context => Promise.resolve({ outputs: [context.importAsset(Buffer.from(`still ${String(context.params['prompt'])}`), { mime: 'image/png', name: 'still.png' })] }),
     ...overrides,
   }
@@ -103,12 +113,12 @@ function value(result: ToolExecutionResult): OperationToolValue {
   return result.value as OperationToolValue
 }
 
-/** A project bound to chat session `s1`. */
-async function boundProject(fixture: Fixture): Promise<ProjectId> {
-  const origin = { actor: 'user' as const, surface: 'api' as const, session: null, turn: null, tool_call: null, intent: 'create' }
-  const info = await fixture.project.createProject('demo', origin)
-  fixture.project.bindSession(brandString<SessionId>('s1'), info.id)
-  return info.id
+/** The record origin of a project the tests create. */
+const CREATE = { actor: 'user' as const, surface: 'api' as const, session: null, turn: null, tool_call: null, intent: 'create' }
+
+/** A project whose folder chat session `s1` runs in. */
+function boundProject(fixture: Fixture): Promise<ProjectId> {
+  return chatProject(fixture.project, fixture.services, 'demo', CREATE)
 }
 
 describe('agent tools', () => {
@@ -119,7 +129,7 @@ describe('agent tools', () => {
     const schema = fixture.context.tools.schemas().find(tool => tool.name === 'dv_asset_grab_still')
     expect(schema?.description).toBe('A test operation.')
     expect(Object.keys((schema?.parameters as { properties: object }).properties).sort())
-      .toEqual(['based_on', 'inputs', 'project_id', 'prompt', 'reason', 'supersedes'])
+      .toEqual(['based_on', 'inputs', 'prompt', 'reason', 'supersedes'])
     // The description ends with the resource hint and, for a read or a deterministic operation, how calls reuse work.
     const removeRender = fixture.project.registerOperation(operation({
       name: 'shot.render', component: 'shot', resource: 'gpu', deterministic: true,
@@ -139,11 +149,20 @@ describe('agent tools', () => {
     expect(fixture.project.listOperations()).toEqual([])
   })
 
+  it('refuses a call with an argument the tool does not declare, such as a project, before any record', async () => {
+    const fixture = await start()
+    fixture.project.registerOperation(operation({ name: 'asset.grab_still', component: 'asset' }))
+    const projectId = await boundProject(fixture)
+    const stray = await fixture.call('dv_asset_grab_still', { reason: 'elsewhere', prompt: 'x', project_id: 'other' })
+    expect(stray.isError && stray.error.message).toBe('dv_asset_grab_still has no argument project_id.')
+    expect(fixture.project.listHistory({ project: projectId, operation: 'asset.grab_still' })).toEqual([])
+  })
+
   it('runs a call as the agent on its conversation\'s project and turn, and describes the record with URLs and images', async () => {
     const fixture = await start()
     fixture.project.registerOperation(operation({ name: 'asset.grab_still', component: 'asset' }))
     const refused = await fixture.call('dv_asset_grab_still', { reason: 'no project yet', prompt: 'x' })
-    expect(refused.isError && refused.error.message).toContain('No project selected')
+    expect(refused.isError && refused.error.message).toBe('This conversation has no project yet: call dv_proj_create first.')
     const projectId = await boundProject(fixture)
     fixture.turns.set('s1', 3)
     const result = await fixture.call('dv_asset_grab_still', { reason: 'the kite', prompt: 'kite' })
@@ -158,7 +177,10 @@ describe('agent tools', () => {
     })
     expect(grabbed.images).toHaveLength(1)
     expect(result.content.filter(block => block.type === 'image')).toHaveLength(1)
-    expect(result.meta).toMatchObject({ record: grabbed.record, tool: 'asset.grab_still', status: 'done' })
+    expect(result.meta).toMatchObject({
+      record: grabbed.record, tool: 'asset.grab_still', status: 'done',
+      dv_seen: { project: projectId, at: grabbed.record, records: { [grabbed.record]: 'done' } },
+    })
     // An empty reason falls back to the operation name; based_on and supersedes reach the record.
     const again = value(await fixture.call('dv_asset_grab_still', { reason: '', prompt: 'kite 2', based_on: grabbed.record, supersedes: [grabbed.record] }))
     expect(fixture.project.getRecord(projectId, brandString<RecordId>(again.record)))
@@ -224,32 +246,6 @@ describe('agent tools', () => {
     expect(fixture.project.getRecord(projectId, brandString<RecordId>(still.record)).status).toBe('done')
   })
 
-  it('refuses an always call without user_approved before any record, and runs it with the argument kept out of params', async () => {
-    const fixture = await start()
-    const projectId = await boundProject(fixture)
-    fixture.project.registerOperation(operation({
-      name: 'plan.approve', component: 'plan', confirm: 'always',
-      confirmSummary: call => ({ text: `1. ${String(call.request.params['prompt'])} (5 s)` }),
-    }))
-    const properties = Object.keys((fixture.context.tools.schemas().find(tool => tool.name === 'dv_plan_approve')?.parameters as { properties: object }).properties)
-    expect(properties).toContain('user_approved')
-    const before = fixture.project.listHistory({ project: projectId }).length
-    const refused = await fixture.call('dv_plan_approve', { reason: 'approve', prompt: 'kite' })
-    expect(refused.isError && refused.error.message).toBe([
-      'dv_plan_approve needs the user\'s agreement.', 'What it will do:', '1. kite (5 s)',
-      'Show this to the user and ask in the conversation, with the question in bold (for example **Run this now?**). '
-        + 'Wait for the user\'s answer, then call again with user_approved: true.',
-    ].join('\n'))
-    expect(fixture.project.listHistory({ project: projectId })).toHaveLength(before)
-    const approved = value(await fixture.call('dv_plan_approve', { reason: 'approve', prompt: 'kite', user_approved: true }))
-    expect(approved).toMatchObject({ status: 'done', params: { prompt: 'kite' } })
-    expect(fixture.project.getRecord(projectId, brandString<RecordId>(approved.record)).params).toEqual({ prompt: 'kite' })
-    // A human call through the run path is never refused.
-    const origin = { actor: 'user' as const, surface: 'canvas' as const, session: null, turn: null, tool_call: null, intent: 'approve' }
-    const human = await fixture.project.run({ ...origin, project: projectId, operation: 'plan.approve', params: { prompt: 'kite' }, inputs: [] })
-    expect(human.record?.status).toBe('done')
-  })
-
   it('records no turn for a call outside any turn', async () => {
     const fixture = await start()
     const projectId = await boundProject(fixture)
@@ -258,33 +254,27 @@ describe('agent tools', () => {
     expect(fixture.project.getRecord(projectId, brandString<RecordId>(grabbed.record)).turn).toBeNull()
   })
 
-  it('refuses to register an operation that asks for confirmation without a confirmSummary', async () => {
+  it('gives the agent the dv:project prompt section: Project\'s rules, the same text for an unbound and a bound conversation', async () => {
     const fixture = await start()
-    expect(() => fixture.project.registerOperation(operation({ name: 'plan.approve', component: 'plan', confirm: 'always' })))
-      .toThrow(expect.objectContaining({ code: 'invalid_params' }))
-    expect(fixture.project.listOperations()).toEqual([])
-  })
-
-  it('gives the agent the dv:project prompt section: Project\'s rules, and the summary of the bound project\'s current state', async () => {
-    const fixture = await start()
+    fixture.project.registerOperation(operation({ name: 'asset.grab_still', component: 'asset' }))
     const sectionOf = async (session: string): Promise<string | undefined> => {
       const assembly = await fixture.context.systemPrompt.assemble({ agent: { id: session } as never })
       return assembly.sections.find(section => section.name === 'dv:project')?.text
     }
     const unbound = await sectionOf('s1')
     expect(unbound).toContain('DreamVerse project rules:')
-    expect(unbound).toContain('ask in the conversation with the question in bold')
+    expect(unbound).toContain('- A conversation without a project starts the work with dv_proj_create. Once the DreamVerse project '
+      + 'state message or dv_proj_create names this conversation\'s project, do all work in it and never call dv_proj_create '
+      + 'again. Changes of the project that your own tool results did not show reach you as DreamVerse project updates; '
+      + 'dv_proj_state reads the whole project at any time.')
     expect(unbound).toContain('is a step of the project history at once; the user does not accept changes.')
     expect(unbound).toContain('dv_proj_redo goes forward one step. These moves add no step.')
     expect(unbound).toContain('A new change after a move discards the steps after the current one for good')
     expect(unbound).not.toMatch(/branch/)
-    expect(unbound).toMatch(/No project is bound to this conversation yet: start the work with dv_proj_create\.$/)
-    const projectId = await boundProject(fixture)
-    const bound = await sectionOf('s1')
-    expect(bound).toContain(`This conversation belongs to project ${projectId}`)
-    expect(bound).toContain('Project summary of the current state, as dv_proj_state returns it:')
-    expect(bound).toContain(`"project_id": "${projectId}"`)
-    expect(bound).not.toContain('selection')
+    await boundProject(fixture)
+    expect(await sectionOf('s1')).toBe(unbound)
+    await fixture.call('dv_asset_grab_still', { reason: 'still', prompt: 'a' })
+    expect(await sectionOf('s1')).toBe(unbound)
   })
 
   it('names the registered reference kinds in the naming rule of the dv:project prompt section', async () => {
@@ -345,7 +335,7 @@ describe('agent tools', () => {
     fixture.project.registerOperation(operation({ name: 'shot.render', component: 'shot', inputs: {
       first_frame: { type: 'image', description: 'A frame.', required: true }, reference: { type: 'image', description: 'refs', many: true, versioned: true },
     } }))
-    fixture.project.registerOperation(operation({ name: 'plan.create', component: 'plan', inputs: {} }))
+    fixture.project.registerOperation(operation({ name: 'bible.create', component: 'bible', inputs: {} }))
     const creators: Record<string, RecordId> = {
       'test_location:l1@2': brandString<RecordId>('r-location'), 'test_location:dup@1': brandString<RecordId>('r1'), 'test_style:dup@1': brandString<RecordId>('r2'),
     }
@@ -374,7 +364,7 @@ describe('agent tools', () => {
     expect(() => parse('shot.render', { first_frame: ['a', 'b'] })).toThrow('takes one reference')
     expect(() => parse('shot.render', { first_frame: 1 })).toThrow('must be <asset>, <record>#<output>, or <id>@<version>')
     expect(() => parse('shot.render', { first_frame: 'a', other: 'b' })).toThrow('Unknown input role "other"')
-    expect(() => parse('plan.create', { first_frame: 'a' })).toThrow('roles: none')
+    expect(() => parse('bible.create', { first_frame: 'a' })).toThrow('roles: none')
     expect(() => parse('no.such', {})).toThrow(expect.objectContaining({ code: 'unknown_operation' }))
     // formatInputRef writes each reference form as the text parseInputs reads back.
     const inputs = parse('shot.render', { first_frame: 'r1#1', reference: ['a1', 'l1@2'] })
@@ -387,20 +377,25 @@ describe('agent tools', () => {
   })
 })
 
-describe('session bindings and the asset store', () => {
-  it('keeps a session\'s project across a restart and refuses a broken binding file', async () => {
+describe('the chat session\'s project and the asset store', () => {
+  it('finds a session\'s project by its folder, across a restart, and only while the folder is a project', async () => {
     const root = tempRoot()
     const first = await start(root)
     const projectId = await boundProject(first)
     await first.context.fiber.dispose()
     contexts.splice(0)
-    const second = await start(root)
+    const second = await start(root, true, first.services)
     expect(second.project.sessionProject(brandString<SessionId>('s1'))).toBe(projectId)
+    // A chat that is not live, a chat in a folder that is no Workspace, and a chat in a Workspace without records.
     expect(second.project.sessionProject(brandString<SessionId>('s2'))).toBeNull()
-    writeFileSync(join(root, 'sessions', 's3.json'), '{"project":null}')
+    const plain = join(root, 'plain')
+    mkdirSync(plain)
+    second.services.chats.open('s3', plain)
     expect(second.project.sessionProject(brandString<SessionId>('s3'))).toBeNull()
-    writeFileSync(join(root, 'sessions', 's4.json'), '"text"')
-    expect(() => second.project.sessionProject(brandString<SessionId>('s4'))).toThrow('is not a session binding')
+    await second.services.workspaces.create(plain)
+    expect(second.project.sessionProject(brandString<SessionId>('s3'))).toBeNull()
+    await second.project.removeProject(projectId)
+    expect(second.project.sessionProject(brandString<SessionId>('s1'))).toBeNull()
   })
 
   it('fails a run that needs the asset pool while no asset store is registered', async () => {
@@ -415,13 +410,14 @@ describe('session bindings and the asset store', () => {
     expect(result.record).toMatchObject({ status: 'failed', error: { message: 'No asset store is registered with dvProject; mount the asset pool.' } })
   })
 
-  it('formats a result as text plus image blocks', () => {
+  it('formats a result as text plus image blocks, with its params unless the operation omits them', () => {
     const base: OperationToolValue = {
-      record: 'r1', status: 'done', summary: 'did it', outputs: [{ role: 'video', asset_id: 'a1', mime: 'video/mp4', url: '/a1' }], scheduled: ['r2'],
+      project: 'p1', record: 'r1', status: 'done', summary: 'did it', outputs: [{ role: 'video', asset_id: 'a1', mime: 'video/mp4', url: '/a1' }], scheduled: ['r2'],
       params: { seed: 1 },
     }
-    expect(formatToolResult(base)).toEqual([{ type: 'text', text: 'done r1: did it\n- video: a1 (video/mp4) /a1\nscheduled: r2\nparams: {"seed":1}' }])
-    const withImages = formatToolResult({ ...base, scheduled: [], images: [{ attachmentId: 'att', mediaType: 'image/png' }, 'junk', null, ['x'], { attachmentId: 3 }] })
+    expect(formatToolResult(base, {})).toEqual([{ type: 'text', text: 'done r1: did it\n- video: a1 (video/mp4) /a1\nscheduled: r2\nparams: {"seed":1}' }])
+    expect(formatToolResult(base, { omitParamsFromResult: true })).toEqual([{ type: 'text', text: 'done r1: did it\n- video: a1 (video/mp4) /a1\nscheduled: r2' }])
+    const withImages = formatToolResult({ ...base, scheduled: [], images: [{ attachmentId: 'att', mediaType: 'image/png' }, 'junk', null, ['x'], { attachmentId: 3 }] }, {})
     expect(withImages).toHaveLength(2)
     expect(withImages[1]).toMatchObject({ type: 'image', attachment: { attachmentId: 'att' } })
   })

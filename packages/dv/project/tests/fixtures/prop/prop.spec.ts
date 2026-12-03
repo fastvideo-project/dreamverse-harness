@@ -7,16 +7,16 @@
  */
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { brandString } from '@deepseek-ai/dsh-brand'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { afterEach, describe, expect, it } from 'vitest'
 import DvProject, {
   type AssetId, type OperationSpec, type OperationToolValue, type ProjectRecord, type RecordId, type Reducer, type ReferenceKindSpec,
-  type RunRequest, type SessionId,
+  type RunRequest,
 } from '../../../src/index.ts'
 import { MemoryAssets, tempRoot } from '../../support.ts'
+import { chatProject, provideChatServices } from '../../workspaces.ts'
 
 /** The `prop` slice: each prop's versions, oldest first, with the assets and the record of each. */
 type PropSlice = Record<string, Array<{ assets: AssetId[]; record: RecordId }>>
@@ -46,7 +46,7 @@ function propOperation(verb: 'create' | 'update'): OperationSpec {
     name: `prop.${verb}`, component: 'prop', version: '1', description: `Prop ${verb}.`,
     params: { prop: { type: 'string', required: true, description: 'The prop ID.' } },
     inputs: { reference: { type: 'image', many: true, description: 'Images of the prop.' } },
-    outputs: [], deterministic: false, resource: 'none', confirm: 'never', summarize: () => `prop ${verb}`,
+    outputs: [], deterministic: false, resource: 'none', summarize: () => `prop ${verb}`,
     supersedes: (params, state) => verb === 'create' ? [] : state.components.proj.records
       .filter(record => record.component === 'prop' && record.params['prop'] === params['prop']).slice(-1).map(record => record.id),
     execute: () => Promise.resolve({ outputs: [] }),
@@ -77,10 +77,11 @@ describe('the prop fixture', () => {
     const root = tempRoot()
     const context = new Context()
     contexts.push(context)
+    const services = provideChatServices(context)
     await context.plugin(SystemPrompt, {}).await()
     await context.plugin(ToolRuntime).await()
     await context.plugin(DvProject, {
-      root: join(root, 'projects'), sessionRoot: join(root, 'sessions'), cpuConcurrency: 1, gpuConcurrency: 1,
+      projectsFolder: join(root, 'projects'), cpuConcurrency: 1, gpuConcurrency: 1,
       promptSectionOrder: 4900,
     }).await()
     const dv = context.dvProject
@@ -90,15 +91,14 @@ describe('the prop fixture', () => {
     dv.registerOperation({
       name: 'look.make', component: 'look', version: '1', description: 'Make a look.', params: {},
       inputs: { reference: { type: 'image', many: true, versioned: true, description: 'References.' } },
-      outputs: [], deterministic: false, resource: 'none', confirm: 'never', summarize: () => 'look', execute: () => Promise.resolve({ outputs: [] }),
+      outputs: [], deterministic: false, resource: 'none', summarize: () => 'look', execute: () => Promise.resolve({ outputs: [] }),
     })
     const removeProp = registerProp(dv)
     const user = { actor: 'user', surface: 'api', session: null, turn: null, tool_call: null, intent: 'edit' } as const
-    const project = (await dv.createProject('props', user)).id
-    dv.bindSession(brandString<SessionId>('s1'), project)
+    const project = await chatProject(dv, services, 'props', user)
     const run = async (operation: string, params: Record<string, unknown>, inputs: RunRequest['inputs']) =>
       (await dv.run({ ...user, project, operation, params, inputs })).record?.id
-    const lamp = assets.importAsset(Buffer.from('lamp'), { mime: 'image/png', name: 'lamp.png' })
+    const lamp = assets.importAsset(project, Buffer.from('lamp'), { mime: 'image/png', name: 'lamp.png' })
     await run('prop.create', { prop: 'p1' }, [{ role: 'reference', ref: { asset: lamp } }])
     const inputsText = () => JSON.stringify(context.tools.schemas().find(tool => tool.name === 'dv_look_make')?.parameters)
     expect(dv.listReferenceKinds()).toEqual(['prop'])

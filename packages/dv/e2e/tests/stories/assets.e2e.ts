@@ -1,12 +1,12 @@
 // The asset pool panel (素材库): user stories driven in Chromium against the shipped profile with the fake video backend and
 // a scripted model. Each story opens a fresh browser context and its own project, then checks the screen against the
 // UI state contract: the destination is shown, nothing is left over, and the log holds what the user did.
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
 import type { Browser, BrowserContext, Locator, Page } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { ProjectRecord, WireState } from '../wire-state.ts'
+import { placedAssets, type ProjectRecord, type WireState } from '../wire-state.ts'
 import { bootHarness, escapeRegExp, playwright, waitFor, type BootedHarness } from '../harness.ts'
 import { assetIdOf, startScriptedModel, type ScriptedModel, type ScriptedRule } from '../scripted-model.ts'
 
@@ -34,6 +34,30 @@ function solidPng(rgb: [number, number, number]): Buffer {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))])
 }
 
+/**
+ * A mono 16-bit PCM WAV file of silence.
+ * @param seconds - the length.
+ * @returns the file's bytes.
+ */
+function silentWav(seconds: number): Buffer {
+  const rate = 8000
+  const data = Buffer.alloc(rate * seconds * 2)
+  const header = Buffer.alloc(44)
+  header.write('RIFF', 0)
+  header.writeUInt32LE(36 + data.length, 4)
+  header.write('WAVEfmt ', 8)
+  header.writeUInt32LE(16, 16)
+  header.writeUInt16LE(1, 20)
+  header.writeUInt16LE(1, 22)
+  header.writeUInt32LE(rate, 24)
+  header.writeUInt32LE(rate * 2, 28)
+  header.writeUInt16LE(2, 32)
+  header.writeUInt16LE(16, 34)
+  header.write('data', 36)
+  header.writeUInt32LE(data.length, 40)
+  return Buffer.concat([header, data])
+}
+
 let colorSeed = 1
 /** A PNG whose bytes no other test imports. */
 function freshPng(): Buffer {
@@ -42,8 +66,8 @@ function freshPng(): Buffer {
 }
 
 /**
- * The scripted agent. `只回复<X>` answers `收到<X>`; `做广告` imports a reference, plans one shot, approves, and waits;
- * every record goes at the end of the project's history at once.
+ * The scripted agent. `只回复<X>` answers `收到<X>`; `做广告` imports a reference, renders one shot from it, and lays the
+ * take on timeline t1; every record goes at the end of the project's history at once.
  */
 const RULES: ScriptedRule[] = [
   { match: /只回复\S+/, steps: [view => ({ text: `收到${/只回复(\S+)/.exec(view.userText)?.[1] ?? ''}` })] },
@@ -51,14 +75,11 @@ const RULES: ScriptedRule[] = [
     match: '做广告',
     steps: [
       { calls: [{ name: 'dv_asset_import', args: { reason: '产品图', base64: solidPng([200, 40, 40]).toString('base64'), mime: 'image/png', name: 'agent-product.png' } }] },
-      view => ({ calls: [{ name: 'dv_plan_create', args: {
-        reason: '规划', title: '智能体广告', references: [assetIdOf(view.toolResults[0], 'asset')],
-        shots: [{ prompt: '广告镜头一', duration_sec: 1, modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3' }],
+      view => ({ calls: [{ name: 'dv_shot_render', args: {
+        reason: '广告镜头', modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', prompt: '广告镜头一', duration_sec: 1,
+        inputs: { reference: assetIdOf(view.toolResults[0], 'asset') },
       } }] }),
-      // The story's project is new, so its first plan is p1.
-      { calls: [{ name: 'dv_story_preview', args: { reason: '预览计划', plan: 'p1' } }] },
-      { calls: [{ name: 'dv_story_approve', args: { reason: '用户同意', plan: 'p1', user_approved: true } }] },
-      { calls: [{ name: 'dv_proj_wait', args: {} }] },
+      view => ({ calls: [{ name: 'dv_timeline_create', args: { reason: '成片', assets: [assetIdOf(view.toolResults[1], 'video')] } }] }),
     ],
     endText: '镜头已渲染。',
   },
@@ -217,7 +238,7 @@ describe('The asset pool panel', () => {
       await openProject(page, empty.title)
       await openAssets(page)
       await expect.poll(() => assetsPanel(page).locator('[data-asset-id]').count()).toBe(0)
-      expect(await assetsPanel(page).innerText()).toContain('拖入图片或视频导入，或点击选择文件')
+      expect(await assetsPanel(page).innerText()).toContain('拖入图片、视频或音频导入，或点击选择文件')
       expect(errors).toEqual([])
     })
 
@@ -247,7 +268,7 @@ describe('The asset pool panel', () => {
         zone?.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: transfer }))
         zone?.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }))
       })
-      await expect.poll(() => assetsPanel(page).innerText()).toContain('「notes.txt」不是图片或视频，没有导入。')
+      await expect.poll(() => assetsPanel(page).innerText()).toContain('「notes.txt」不是图片、视频或音频，没有导入。')
       await page.waitForTimeout(1000)
       expect(await assetsPanel(page).locator('[data-asset-id]').count()).toBe(2)
       expect(errors).toEqual([])
@@ -319,14 +340,16 @@ describe('The asset pool panel', () => {
       const canvas = page.locator('[data-testid="dv-canvas-view"]')
       await canvas.waitFor()
       await assetsPanel(page).locator(`[data-asset-id="${undone}"]`).first().dragTo(canvas)
-      await expect.poll(async () => (await stateOf(project.id)).components.asset.placed, { timeout: 10_000 }).toEqual([undone])
-      await expect.poll(() => page.locator(`[data-node-id="asset:${undone}"]`).count(), { timeout: 15_000 }).toBe(1)
+      await expect.poll(async () => placedAssets(await stateOf(project.id)), { timeout: 10_000 }).toEqual([undone])
+      const placed = (await stateOf(project.id)).components.canvas.assets[undone]
+      await expect.poll(() => page.locator(`[data-node-id="${placed ?? ''}"][data-node-type="asset"]`).count(), { timeout: 15_000 }).toBe(1)
       const listed = (await harness.api.post('/api/dv/history', { project: project.id, limit: 200 }) as { entries: Array<{ record: ProjectRecord }> }).entries
       expect(listed.some(entry => entry.record.outputs.includes(undone))).toBe(false)
       expect(await assetsPanel(page).locator(`[data-asset-id="${undone}"]`).count()).toBe(1)
-      // Undo the drop and then the render: the render's video leaves the panel, the imported asset stays.
-      await harness.api.post('/api/dv/undo', { project: project.id })
-      await harness.api.post('/api/dv/undo', { project: project.id })
+      // Undo the drop (asset.place and the canvas.node_position under the pointer) and then the render: the render's
+      // video leaves the panel, the imported asset stays.
+      await expect.poll(async () => (await stateOf(project.id)).components.proj.records.at(-1)?.operation, { timeout: 10_000 }).toBe('canvas.node_position')
+      for (let step = 0; step < 3; step += 1) await harness.api.post('/api/dv/undo', { project: project.id })
       await expect.poll(() => assetsPanel(page).locator(`[data-asset-id="${video}"]`).count(), { timeout: 15_000 }).toBe(0)
       expect(await assetsPanel(page).locator(`[data-asset-id="${undone}"]`).count()).toBe(1)
       expect(errors).toEqual([])
@@ -371,7 +394,7 @@ describe('The asset pool panel', () => {
       const video = await seedVideo(project.id, 'agent insert prompt')
       await openProject(page, project.title)
       await agentAd(page)
-      // The approved plan's timeline is in the project at once; no accept step comes between.
+      // The agent's timeline is in the project at once; no accept step comes between.
       const clips = async (): Promise<Array<{ asset: string | null }>> =>
         (await stateOf(project.id)).components.timeline.timelines[0]?.clips ?? []
       const before = (await clips()).length
@@ -426,16 +449,40 @@ describe('The asset pool panel', () => {
       expect(accepted).toBe(true)
       expect(errors).toEqual([])
     })
+
+    it('imports a WAV file under 音频 with its length, adds its tile dragged onto a sound track, and refuses it on the video track', async () => {
+      const { page, errors } = await openPage()
+      const project = await createProject()
+      await harness.api.post('/api/dv/operation', { project: project.id, operation: 'timeline.create', params: { timeline: 't1', assets: [] }, inputs: [], surface: 'timeline', intent: 'seed' })
+      await openProject(page, project.title)
+      await page.getByRole('tab', { name: '时间线', exact: true }).click()
+      await openAssets(page)
+      await assetsPanel(page).locator('input[type="file"]').setInputFiles({ name: 'voice.wav', mimeType: 'audio/wav', buffer: silentWav(2) })
+      const tile = sectionThumbs(page, '音频').first()
+      await expect.poll(() => tile.innerText(), { timeout: 10_000 }).toMatch(/2\.0s$/)
+      const asset = await tile.getAttribute('data-asset-id')
+      await tile.dragTo(page.locator('[data-sound-track="0"]'))
+      const sounds = async (): Promise<Array<{ asset: string; track: number }>> => {
+        const added = (await stateOf(project.id)).components.timeline.timelines[0]?.sounds ?? []
+        return added.map(sound => ({ asset: sound.asset, track: sound.track }))
+      }
+      await expect.poll(sounds, { timeout: 10_000 }).toEqual([{ asset, track: 0 }])
+      await tile.dragTo(page.locator('[role="list"]').first())
+      await expect.poll(() => page.getByRole('status').filter({ hasText: '视频轨道只接受视频。音频请拖到声音轨道上。' }).count()).toBe(1)
+      expect((await stateOf(project.id)).components.timeline.timelines[0]?.clips).toEqual([])
+      expect(errors).toEqual([])
+    })
   })
 
   describe('project deletion', () => {
-    it('deletes the project\'s canvas layout file with the project', async () => {
+    it('keeps the canvas layout file in the project folder after the project is removed', async () => {
       const project = await createProject()
-      await harness.api.post('/api/dv/layout', { project: project.id, positions: { n1: { x: 10, y: 20 } } })
-      const file = join(harness.stateRoot, 'canvas-layout', `${project.id}.json`)
-      expect(existsSync(file)).toBe(true)
+      await harness.api.post('/api/dv/canvas/layout', { project: project.id, viewport: { x: 10, y: 20, zoom: 1.5 } })
+      const { path } = (await harness.api.get('/api/dv/projects') as Array<{ id: string; path: string }>).find(row => row.id === project.id) ?? { path: '' }
+      const file = join(path, '.dreamverse', 'canvas-layout.json')
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ viewport: { x: 10, y: 20, zoom: 1.5 } })
       await harness.api.post('/api/dv/projects/delete', { project: project.id })
-      expect(existsSync(file)).toBe(false)
+      expect(existsSync(file)).toBe(true)
     })
   })
 

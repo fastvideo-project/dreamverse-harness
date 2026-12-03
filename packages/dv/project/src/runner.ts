@@ -1,7 +1,7 @@
 /**
  * The operation runner: the operation registry and the single change path of operations. `run` checks a request,
  * writes its pending record after the project's current position, then executes the operation now or hands the record to the
- * scheduler. The agent's confirmation (`OperationSpec.confirm`) is checked earlier, in the agent tool call.
+ * scheduler.
  *
  * Lock scope: the runner holds the project lock (from the record store) while it checks and appends a record and
  * while it writes each update line. It releases the lock while `execute` runs, so a long render does not block other
@@ -36,13 +36,15 @@ export interface RunnerAssets {
    */
   has(asset: AssetId): boolean
   /**
-   * Import a file or bytes into the asset store.
+   * Import a file or bytes into the asset store, in the project's folder.
+   * @param project - the project whose folder receives the bytes.
    * @param source - the bytes, or a file path to copy.
    * @param meta - the media type, the display name, the duration for audio and video, and the pixel size when known.
    * @param createdBy - the record that created the asset; null for a read-only operation.
    * @returns the asset's ID.
    */
   importAsset(
+    project: ProjectId,
     source: Parameters<OperationContext['importAsset']>[0],
     meta: Parameters<OperationContext['importAsset']>[1],
     createdBy: RecordId | null,
@@ -136,8 +138,7 @@ export class Runner {
 
   /**
    * Register an operation. Refused with `operation_exists` when the name is registered, and with `invalid_params` when
-   * `component` is not a registered component key, when `name` does not start with `<component>.`, or when `confirm`
-   * is not `never` and the spec has no `confirmSummary`.
+   * `component` is not a registered component key, or when `name` does not start with `<component>.`.
    * @param spec - the operation.
    * @returns a function that removes the registration (only if it is still this spec).
    */
@@ -149,9 +150,6 @@ export class Runner {
     if (!spec.name.startsWith(`${spec.component}.`)) {
       throw new ProjectError('invalid_params', `Operation ${spec.name} does not start with its component key '${spec.component}.'.`)
     }
-    if (spec.confirm !== 'never' && spec.confirmSummary === undefined) {
-      throw new ProjectError('invalid_params', `Operation ${spec.name} asks for confirmation (${spec.confirm}) but has no confirmSummary.`)
-    }
     this.operations.set(spec.name, spec)
     return () => {
       if (this.operations.get(spec.name) === spec) this.operations.delete(spec.name)
@@ -161,6 +159,14 @@ export class Runner {
   /** @returns every registered operation, in registration order. */
   listOperations(): OperationSpec[] {
     return [...this.operations.values()]
+  }
+
+  /**
+   * @param record - a record.
+   * @returns whether the record's operation is registered with `outsideHistory`.
+   */
+  isOutsideHistory(record: ProjectRecord): boolean {
+    return record.operation !== null && this.operations.get(record.operation)?.outsideHistory === true
   }
 
   /**
@@ -187,12 +193,14 @@ export class Runner {
       // The operation names the records it replaces itself; the caller may name more.
       const supersedes = [...new Set([...request.supersedes ?? [], ...spec.supersedes?.(request.params, state) ?? []])]
       const origin = originOf(request)
-      return this.appendStep(request.project, {
+      const line: RecordLineInput = {
         parents: [this.headOf(request.project)], kind: 'operation', component: spec.component, operation: spec.name,
-        operation_version: spec.version, ...origin, params: request.params, inputs, outputs: [], based_on: request.based_on ?? null,
+        operation_version: spec.version, ...origin, params: request.params, inputs, outputs: [],
+        based_on: request.based_on ?? spec.basedOn?.(request.params, state) ?? null,
         supersedes, deterministic: spec.deterministic, status: 'pending',
         ...request.started_by === undefined ? {} : { started_by: request.started_by },
-      })
+      }
+      return spec.outsideHistory === true ? store.appendOutsideHistory(request.project, line) : this.appendStep(request.project, line)
     })
 
     if (request.after !== undefined) {
@@ -254,7 +262,7 @@ export class Runner {
       const result = await spec.execute({
         project, record: running, params: running.params, inputs: running.inputs, state, scratchDir,
         signal: controller.signal,
-        importAsset: (source, meta) => assets.importAsset(source, meta, record),
+        importAsset: (source, meta) => assets.importAsset(project, source, meta, record),
       })
       const wallSeconds = Math.round(performance.now() - started) / 1000
       return await this.update(project, {
@@ -368,7 +376,7 @@ export class Runner {
   }
 
   /**
-   * Run a read-only operation on the project's current state: no lock, no record, no confirmation.
+   * Run a read-only operation on the project's current state: no lock and no record.
    * @param spec - a read-only operation.
    * @param request - the call.
    * @returns the outputs and the report; the record is null.
@@ -382,7 +390,7 @@ export class Runner {
       const result = await spec.execute({
         project: request.project, record: null, params: request.params, inputs, state, scratchDir,
         signal: request.signal ?? new AbortController().signal,
-        importAsset: (source, meta) => assets.importAsset(source, meta, null),
+        importAsset: (source, meta) => assets.importAsset(request.project, source, meta, null),
       })
       return { record: null, outputs: result.outputs, report: result.report ?? null }
     } finally {

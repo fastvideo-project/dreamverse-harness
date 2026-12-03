@@ -14,7 +14,7 @@ This file is the recipe for one DreamVerse component package under `packages/dv`
 
 ## 1. What a component is
 
-A component owns one capability: its implementation, its data, its operations, the reducer that turns its records into its state slice, and (through Project) the agent tool of each operation. It depends only on the kernel `@dv/project` and the base packages (`@dv/asset-pool` to read and import assets, `@dv/models`, `@dv/generation`, `@dv/reference-kit`, and `@dv/ffmpeg` for outside tools). A component never imports another component's package, not even for types, and names no operation of another component. A workflow package (`workflow-*`, such as `@dv/workflow-story`) instead depends on domain services: it lists them in `static inject`, calls their methods (`ctx.dvShotPlan.shots`), and runs no other component's operation by name.
+A component owns one capability: its implementation, its data, its operations, the reducer that turns its records into its state slice, and (through Project) the agent tool of each operation. It depends only on the kernel `@dv/project` and the base packages (`@dv/asset-pool` to read and import assets, `@dv/models`, `@dv/generation`, `@dv/reference-kit`, and `@dv/ffmpeg` for outside tools). A component never imports another component's package, not even for types, and names no operation of another component. A workflow package (`workflow-*`, such as `@dv/workflow-story`) holds workflow skills only, and lists in its `dependencies` the packages whose tools its skills call.
 
 ## 2. Package layout
 
@@ -70,17 +70,16 @@ Every registration is inside `ctx.effect`, so disposal removes it. An operation 
 | `inputs`          | role → `{type, description, required?, many?, versioned?}`; `versioned` accepts `<id>@<version>`      |
 | `outputs`         | the roles of the assets `execute` returns, in order                                                   |
 | `summarize`       | one line for chat cards and canvas nodes, from a finished record                                      |
-| `confirm`         | `never` or `always` (`story.approve`); with `confirmSummary`                                          |
 | `deterministic`   | true when the same params and inputs give the same outputs (the runner then reuses outputs)           |
 | `resource`        | `gpu`, `cpu` or `none`                                                                                |
-| `readOnly`        | true for reads; no record, no confirmation, the answer is `report`                                    |
+| `readOnly`        | true for reads; no record, the answer is `report`                                                     |
 | `supersedes`      | the records a call replaces (a character update replaces the record of the previous version)          |
 | `toolParams`      | tool-only arguments, removed from `params` before the run (`continue_from` of `shot.render`)          |
 | `precondition`    | refuses a call of any caller before a record is written (the reference-image rule)                    |
-| `prepareToolCall` | component logic before an agent call (`continue_from`); Project applies `confirm` after it            |
+| `prepareToolCall` | component logic before an agent call (`continue_from`)                                                |
 | `execute`         | does the work; creates files only through `context.importAsset`; throws to fail the record            |
 
-**Tools.** `registerOperation` also registers the agent tool `dv_<name with _>` while the DSH `tools` registry is mounted, with the shared arguments `reason`, `project_id`, `inputs`, `supersedes` and `based_on`, and the result `{record, status, summary, outputs, scheduled, params, report?, images?}`. A component writes no tool code. An operation that needs the user's agreement before an agent call declares it in its own spec: `confirm: 'always'` (the tool takes `user_approved`), and `confirmSummary(call, state)`, which returns `{text}` for the refusal that tells the agent to ask the user in the conversation with the question in bold. Calls by the human and by the system are never refused. A rule that every caller must meet belongs in the operation's `precondition`, which the runner calls for every caller.
+**Tools.** `registerOperation` also registers the agent tool `dv_<name with _>` while the DSH `tools` registry is mounted, with the shared arguments `reason`, `inputs`, `supersedes` and `based_on`, and the result `{record, status, summary, outputs, scheduled, params, report?, images?}`. A component writes no tool code. A rule that every caller must meet belongs in the operation's `precondition`, which the runner calls for every caller.
 
 **Reducer.** Declare the slice in `src/types.ts` and register the reducer under the component key:
 
@@ -94,7 +93,7 @@ The reducer is pure: `initial()`, and `reduce(slice, record)` that ignores recor
 
 | Member         | Who                                                                                              | Meaning                                                                                                                      |
 | -------------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `agentSummary` | Character, Location and Style (through `@dv/reference-kit`), Shot plan, Story workflow, Timeline | the fields of the slice that the agent reads in the project summary of `dv_proj_state`; field names unique across components |
+| `agentSummary` | Character, Location and Style (through `@dv/reference-kit`), Timeline                            | the fields of the slice that the agent reads in the project summary of `dv_proj_state`; field names unique across components |
 
 **Reference kinds.** A component whose items an input names as `<id>@<version>` declares each kind in `ReferenceKinds` (as `@dv/character` declares `character`) and registers it after its component key: `ctx.effect(() => ctx.dvProject.registerReferenceKind({ kind, component, assetsOf, createdBy, latest }))`; a noun whose items keep reference images declares all of this with one `defineReference` call of `@dv/reference-kit`, as `@dv/character` does. `assetsOf(slice, id, version)` gives the assets a version stands for, which the runner resolves version inputs to; `createdBy(slice, id, version)` gives the record that wrote the version, which Project uses for stale marks and for `<id>@<n>` parsing; `latest(slice, id)` gives the newest version of an ID, or null. One plugin owns each kind (`kind_exists`). IDs are unique across kinds: the kind's create refuses an ID that `ctx.dvProject.kindsWithId(context.state, id)` lists.
 

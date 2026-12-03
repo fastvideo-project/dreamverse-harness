@@ -29,7 +29,7 @@ Mount this package once. Mount one or more provider plugins that register models
 
 ### When to choose it
 
-Mount this package in each composition that renders video shots. [`@dv/shot-render`](../shot-render/README.md) and [`@dv/shot-plan`](../shot-plan/README.md) inject `dvModels`, so they start only when this package is mounted. This package renders nothing. A provider plugin, such as [`@dv/fastvideo`](../fastvideo/README.md), supplies each model.
+Mount this package in each composition that renders video shots. [`@dv/shot-render`](../shot-render/README.md) injects `dvModels`, so it starts only when this package is mounted. This package renders nothing. A provider plugin, such as [`@dv/fastvideo`](../fastvideo/README.md), supplies each model.
 
 ### Minimal configuration
 
@@ -50,7 +50,7 @@ A provider is a video generation system, such as FastVideo, fal, or SGLang. A se
 | Field | Meaning | Values in this package |
 | --- | --- | --- |
 | `modality` | The output that the task produces: the `modality` of the primitive that the task runs on. | `video` |
-| `task` | The generation task. `TaskMap` declares each task name and maps it to the primitive that it runs on. | `t2v`: a video from the prompt only. `ref2v`: a video from reference media and the prompt, with an optional first frame. |
+| `task` | The generation task. `TaskMap` declares each task name and maps it to the primitive that it runs on. | `t2v`: a video from the prompt only. `ref2v`: a video from reference media and the prompt, with an optional first frame. `i2v`: a video beginning at one image. `l2v`: a video ending at one image. `fl2v`: a video between first and last images. These endpoint tasks use a prompt and no reference media. `v2v`: the same video regenerated from one reference video, such as a draft upscaled to 2K. |
 | `provider` | The name of the provider. The provider plugin sets this name. | Each provider plugin sets its own name, such as `fastvideo`. |
 | `model` | The name that the provider gives to the model. | Each provider plugin sets its own names, such as `fasth3`. |
 
@@ -63,6 +63,7 @@ A provider plugin implements one `ModelEntry` for each key. `ModelEntry<T>` take
 | Member | Contract |
 | --- | --- |
 | `description` | The strengths and weaknesses of the model. The agent and the user compare descriptions to choose between similar models. |
+| `hosting` | Required. `managed` when a hosted service operates the server that runs the model, `self-hosted` when the user does. `dv_models_list` and `dv_models_get` return the value. |
 | `facts()` | Resolves with the `RenderModelFacts` that the backend reports. Rejects when the backend cannot be reached. |
 | `schema()` | Resolves with a JSON description of the requests that the model accepts: the limits that the agent needs, such as durations, aspect ratios and resolutions, the inputs with their media types and counts, and the parameters in `extra`. The provider plugin defines this JSON. The catalog gives it to the agent unchanged. Rejects when the backend cannot be reached. |
 | `validateGenerationRequest(request)` | Resolves with each reason that the model cannot render a `RenderRequest`, one agent-facing sentence for each reason. The reasons include invalid `extra` values. Resolves with an empty list when the model can render the request. Rejects when the backend cannot be reached. |
@@ -78,12 +79,13 @@ A provider plugin implements one `ModelEntry` for each key. `ModelEntry<T>` take
 | `prompt` | The text prompt. |
 | `references` | The reference assets as asset IDs, in input order. The list is empty for a task without references. |
 | `firstFrame` | The asset ID of the image that the video starts from, or `null`. |
+| `lastFrame` | The asset ID of the image that the video ends at, or `null`. |
 | `frameWidth`, `frameHeight` | The frame size in pixels. A consumer takes it from `frameSizes` in the facts. |
 | `numFrames` | The frame count. A consumer takes it from `numFramesByDurationSec` in the facts. |
 | `seed` | The random seed. |
 | `extra` | The values of the model's own parameters. `schema()` describes them, and `validateGenerationRequest` checks them. |
 
-`references` and `firstFrame` carry the `reference` and `first_frame` inputs of `dv_shot_render`.
+`references`, `firstFrame` and `lastFrame` carry the distinct `reference`, `first_frame` and `last_frame` inputs of `dv_shot_render`. Providers opt into `fl2v` by registering a catalog entry for that task and validating both image endpoints. Existing records without a last-frame input resolve to `lastFrame: null`. The task does not require audio; sound depends on the selected model.
 
 | `RenderModelFacts` field | Meaning |
 | --- | --- |
@@ -91,7 +93,7 @@ A provider plugin implements one `ModelEntry` for each key. `ModelEntry<T>` take
 | `aspectRatios` | The aspect ratios that the model renders. The default comes first. |
 | `resolutions` | The resolutions that the model renders. The default comes first. |
 | `frameSizes` | The `[width, height]` in pixels, by aspect ratio and then by resolution. |
-| `minDurationSec`, `maxDurationSec` | The shortest and the longest shot, in whole seconds. |
+| `minDurationSec`, `maxDurationSec` | The shortest and longest shot, in seconds. |
 | `numFramesByDurationSec` | The frame count for each whole-second duration from the minimum to the maximum. |
 
 | `RenderStreamEvent` kind | Meaning |
@@ -99,7 +101,9 @@ A provider plugin implements one `ModelEntry` for each key. `ModelEntry<T>` take
 | `last_frame` | `png`: the last frame of the video as PNG bytes. The event comes before `video_start` or after the last `chunk`. |
 | `video_start` | `mime`: the media type of the video. |
 | `chunk` | `bytes`: the next part of the video bytes. |
-| `done` | `timings`: the backend's timings. Keys that end in `_ms` are milliseconds. Other keys are seconds. |
+| `done` | `timings`: the backend's timings. Keys that end in `_ms` are milliseconds. Other keys are seconds. `durationSec` is optional and reports the delivered video duration when the provider measures it. |
+
+`renderTimings(headers)` reads the `done` timings from the headers of a FastVideo or UniServe answer: `inference_s` from `x-inference-time-s`, and one `<stage>_s` per stage of the JSON object in `x-stage-durations`. An absent header, an `x-stage-durations` that is not JSON, and a value that is not a finite number add no timing, so the provider still yields the finished video.
 
 ### The `dvModels` service
 
@@ -118,6 +122,10 @@ A provider plugin calls `register`. A consumer calls the other methods.
 | `catalog()` | `Promise<Record<string, JsonValue>[]>` | Every entry as `dv_models_get` returns it, in registration order: the key, the description and the `schema()`. An entry whose `schema()` rejects, or does not answer within the `Config` field `catalogSchemaTimeoutMs` (default 5000 ms), has schema null. [`@dv/api`](../api/README.md) serves it at `GET /api/dv/models`, so the browser and the agent read one catalog. |
 
 The service also registers the tools `dv_models_list` and `dv_models_get`, the skill `video-model-selection`, and the prompt skill of each entry for the agent. It adds nothing to the system prompt.
+
+When `dvProject` is present, `dv_models_select` saves the conversation's default model of one modality (`modality`, such as `video`, `image` or `audio`) as a `models.select` project operation (version 2). `models.select`, `models.load` and `models.unload` are outside the undo history (`OperationSpec.outsideHistory`): the History panel does not list them, undo and redo never change the choice, and a call after an undo keeps the steps that redo restores and their renders. Empty provider and model strings choose Auto for that modality, and a choice of a modality with no configured model is refused. Subsequent agent generations of that modality must use that provider/model until the user or agent changes it (`assertModelSelection`, which every `@dv/generation` operation calls), except a video `v2v` render, which regenerates an existing take with any model; generations of other modalities and user calls are not checked, and existing generations keep their recorded model and task. The composer exposes these defaults beside the operator LLM selector, so users do not need to choose again for each generation. The optional `models` slice rebuilds the choices, per conversation and modality, from every successful `models.select` record of the project in write order, whatever the current position, so a choice survives a restart; a version 1 record, which has no `modality`, is a video choice, and older projects start in Auto. The project summary gives each agent its own conversation's choices, one `<modality>_model` field per modality: `{provider, model}`; `video_model` is null for Auto, and another modality's field is absent for Auto; other conversations' choices are left out. A `models.select` record reads "<modality> model <model>, for the conversation that chose it only" in project updates, so another conversation's agent does not take the choice as its own.
+
+Entries may provide `runtime.status`, `runtime.load`, and `runtime.unload`. Their operation tools are `dv_models_status`, `dv_models_load`, and `dv_models_unload`, with the entry's four key fields. These manage installed weights in GPU memory and never download weights. A managed FastVideo backend loads the requested profile when rendering, serializes model changes with generation, and retains only shared components whose files and loader settings match. Providers without lifecycle support keep their existing rendering behavior and report that explicit lifecycle controls are unavailable.
 
 ### What a provider plugin owns
 
@@ -144,7 +152,41 @@ None of these changes edits `@dv/models`:
 
 **No compatibility code.** `@dv/models` has one key format and one entry type. It contains no aliases, adapters, or fallback code for other catalog formats.
 
-The repository skill [`dv-add-model-provider`](../../../.agents/skills/dv-add-model-provider/SKILL.md) gives the procedures and the checks.
+The [provider contribution guide](../../../docs/cookbook/adding-a-dreamverse-provider.md) is the procedure for contributors. The repository skill [`dv-add-model-provider`](../../../.agents/skills/dv-add-model-provider/SKILL.md) gives the agent procedure and the checks.
+
+<a id="share-model-registration-code"></a>
+### Share model registration code
+
+Provider plugins that map configured aliases to entries use these exports instead of their own registration loops. Call them from `apply`; the registrations are effects of the calling plugin, so unloading the plugin disposes every entry.
+
+| Export | Use |
+| --- | --- |
+| `assertModelAlias(alias, message)` | Throws `message` for an alias that is not 1 to 120 lowercase letters, digits and hyphens that start with a letter or digit (`MODEL_ALIAS_PATTERN`). Call it for each key of the `models` configuration so a bad alias fails the load. |
+| `ModelGroup` | The entries of one configured model: an `id` such as the alias, a `stamp` string that changes when the entries must be rebuilt, and `entries()`, which builds them. |
+| `syncModelEntries(ctx, { label, conflict, groups })` | For a provider that resolves its models from configuration alone. It registers `groups()` during the call and again after each `loader/volatile-update`. A group whose stamp is unchanged keeps its entries, and a changed or removed group is disposed. It returns a function that runs one sync. A throw from `groups()` or a key that another plugin registered leaves the registered entries unchanged: the first call fails the plugin load, and later calls reject in the event emitter. |
+| `syncModelEntriesAsync(ctx, { label, conflict, stamp, resolve, settled })` | For a provider that reads a remote catalog to resolve its models. `resolve(signal)` returns the groups and one sentence for each configured model that its catalog lacks. Those models are skipped, the others register, and the next sync retries. A sync that a newer one superseded drops its result. A failed current sync disposes every entry. A volatile update never rejects, and the failure reaches `settled`. Unloading aborts `signal` and waits for the running syncs. It returns `{ sync }` for the first sync during `apply` and for discovery routes. |
+| `createModelEntryRegistry(dvModels, conflict)` | The registry under both syncs, for a provider that needs its own wiring. `replace(groups)` and `clear()` do not register an effect, so the caller disposes it. |
+
+[`@dv/reactor`](../reactor/README.md) uses `syncModelEntries`, and [`@dv/openrouter`](../openrouter/README.md) uses `syncModelEntriesAsync`.
+
+<a id="share-the-account-status-route"></a>
+### Share the account-status route
+
+A provider that needs a credential reports it through `registerAccountRoute(ctx, options)` instead of its own route code. The call registers `GET` and `POST /api/dv/<provider>/account` on `connection.fetch` as an effect of the calling plugin. Both answer an `AccountStatus` (exported from `@dv/models/types`, so a client can read it) with `Cache-Control: no-store`.
+
+| `status` | Meaning |
+| --- | --- |
+| `missing` | The host has no saved key. The provider is not called. |
+| `rejected` | The provider refused the key (`options.isRejected(error)` is true). |
+| `unavailable` | The check reached no verdict: a network failure, a timeout, or an unreadable key reference. |
+| `needs-setup` | The host cannot run renders. `message` tells the user what to install. A check raises `AccountNeedsSetupError` to answer it. |
+| `connected` | The provider accepted the key. `balanceUsd`, `label` and `limitRemainingUsd` are numbers or strings, or null when the provider does not report them. The route drops a `label` that contains the key. |
+
+`GET` checks the saved key from `options.savedKey()`. `POST` takes the JSON body `{ "key": "<candidate>" }` and checks that key without saving it, so Settings verifies a key before it stores one. The body must be exactly that object with a printable-ASCII key of 1 to `MAX_ACCOUNT_KEY_LENGTH` (512) characters and at most 4096 characters in total. Any other body answers 400 with `{ "error": ... }` that does not repeat the body. Each check runs under `options.timeoutSeconds` and the request signal. Neither route logs or echoes a key, and the provider's `check` must not put the key in argv, environment variables or log lines.
+
+`catalogMissingKey(label)` and `catalogFailure(label, rejected)` build the answers of a provider's catalog route: 503 `{ "error": "Set the <label> API key on the host." }` without a key, 401 `{ "error": "<label> rejected the API key." }` when the provider refuses it, and 502 `{ "error": "Could not load <label> models. Check the API key and connection." }` for any other failure. A client reads the status to tell "key rejected" from "could not connect" for every provider.
+
+[`@dv/reactor`](../reactor/README.md) and [`@dv/openrouter`](../openrouter/README.md) use both.
 
 -----
 
@@ -158,14 +200,15 @@ The service keeps the entries in a `Map` by the formatted key. `register` refuse
 
 While the DSH tool registry (`tools`) is mounted, the service registers `dv_models_list` and `dv_models_get` as effects. `dv_models_list` filters the entries with its arguments and returns the key and the description of each entry, and `prompt_skill`, the name of its prompt skill, for an entry that has one. `dv_models_get` finds the entry with all four key fields and returns its key, its description and the JSON of its `schema()`. It does not read `facts()`. `@dv/shot-render` reads the facts to build the request.
 
-While the DSH skill registry (`skills`) is mounted, the service registers the runtime skill `video-model-selection` from `skills/video-model-selection.md`. The agent can load the skill. Users cannot call it from the composer. In the same registry, the service registers the `promptSkill` of each entry with the same invocation rule. It registers the skill when the entry or the registry arrives, and removes it when the entry or the registry leaves.
+While the DSH skill registry (`skills`) is mounted, the service registers the runtime skill `video-model-selection` from `skills/video-model-selection.md`. The agent can load the skill. Users cannot call it from the composer. In the same registry, the service registers the `promptSkill` of each entry with the same invocation rule. It registers the skill when the entry or the registry arrives, and removes it when the entry or the registry leaves. Entries that share a skill name share one registration, which stays until the last of those entries leaves.
 
-[`@dv/shot-render`](../shot-render/README.md) registers `shot.render` with `whileServing(['t2v', 'ref2v'], ...)` and gets the entry that a `dv_shot_render` call names with `resolve(['t2v', 'ref2v'], params)`. It builds a `RenderRequest` from the facts of the entry. It checks the request with `validateGenerationRequest`, and then renders the request. [`@dv/shot-plan`](../shot-plan/README.md) refuses a plan shot whose key names no entry.
+[`@dv/shot-render`](../shot-render/README.md) registers `shot.render` with `whileServing(['t2v', 'ref2v'], ...)` and gets the entry that a `dv_shot_render` call names with `resolve(['t2v', 'ref2v'], params)`. It builds a `RenderRequest` from the facts of the entry. It checks the request with `validateGenerationRequest`, and then renders the request.
 
 | File | Content |
 | --- | --- |
-| [`src/index.ts`](src/index.ts) | `Config`, `formatModelKey`, `modelKey`, `servesTask`, the `DvModels` service, and the two tools |
-| [`src/types.ts`](src/types.ts) | `PrimitiveTypes`, `PrimitiveId`, `TaskMap`, `ModalityId`, `TaskOfPrimitive`, `ModelKey`, `RenderModelFacts`, `RenderRequest`, `RenderStreamEvent`, `ModelEntry`, `ModelFilter` |
+| [`src/index.ts`](src/index.ts) | `Config`, `formatModelKey`, `modelKey`, `servesTask`, `renderTimings`, the `DvModels` service, and the two tools |
+| [`src/account.ts`](src/account.ts) | `registerAccountRoute`, `AccountNeedsSetupError`, `catalogMissingKey`, `catalogFailure` |
+| [`src/types.ts`](src/types.ts) | `PrimitiveTypes`, `PrimitiveId`, `TaskMap`, `ModalityId`, `TaskOfPrimitive`, `ModelKey`, `RenderModelFacts`, `RenderRequest`, `RenderStreamEvent`, `ModelEntry`, `ModelFilter`, `AccountStatus`, `AccountDetails` |
 | [`skills/video-model-selection.md`](skills/video-model-selection.md) | The model selection skill |
 | [`tests/models.spec.ts`](tests/models.spec.ts) | The catalog, the tools, the skill, and the system prompt in a Loader composition |
 
@@ -177,12 +220,14 @@ While the DSH skill registry (`skills`) is mounted, the service registers the ru
 ## Further Exploration
 
 - [`@dv/fastvideo`](../fastvideo/README.md): the provider plugin to use as the example.
+- [Provider contribution guide](../../../docs/cookbook/adding-a-dreamverse-provider.md): who can add a provider, which packages to reuse, and how to maintain it.
 - [`dv-add-model-provider`](../../../.agents/skills/dv-add-model-provider/SKILL.md): the procedures to add a provider, a model, or a server.
 - [`@dv/shot-render`](../shot-render/README.md): the consumer that renders a shot with an entry.
-- [`@dv/shot-plan`](../shot-plan/README.md): the consumer that checks the model key of each plan shot.
 - [`@dv/bundle`](../../bundle/dv/README.md): the rows `dv-models` and `dv-fastvideo`.
 
 -----
+
+Duration-based cloud providers may omit `frameSizes` and `numFramesByDurationSec` when their API does not publish them. They supply exact `durationsSec`; consumers pass `durationSec`, `resolution`, and `aspectRatio` instead of inventing a frame count. Native providers continue to supply pixel geometry and frame counts.
 
 <a id="model-experience"></a>
 ## Model Experience
@@ -191,12 +236,12 @@ While the DSH skill registry (`skills`) is mounted, the service registers the ru
 
 #### What the model sees
 
-While the DSH tool registry is mounted, the agent sees the tool `dv_models_list` with the description below. The tool has three optional string arguments: `modality`, `task` and `provider`. The generated tool catalog does not list DreamVerse tools, so this section quotes the description and the argument descriptions. A call returns one text block with indented JSON: an array of `modality`, `task`, `provider`, `model` and `description` for each matching entry, with `prompt_skill`, the name of the entry's prompt skill, when the entry has one. This package adds nothing to the system prompt. The agent reads the catalog only through the two tools and the `video-model-selection` skill.
+While the DSH tool registry is mounted, the agent sees the tool `dv_models_list` with the description below. The tool has three optional string arguments: `modality`, `task` and `provider`. The generated tool catalog does not list DreamVerse tools, so this section quotes the description and the argument descriptions. A call returns one text block with indented JSON: an array of `modality`, `task`, `provider`, `model`, `hosting` and `description` for each matching entry, with `display_name`, `worker_selection` and `prompt_skill` when the entry supplies them. This package adds nothing to the system prompt. The agent reads the catalog only through the two tools and the `video-model-selection` skill.
 
 ##### dv_models_list description
 
 ```markdown
-List the models you can generate with, each with its key (modality, task, provider, model), its description and the name of its prompt skill, if it has one.
+List the models you can generate with, each with its key (modality, task, provider, model), its description, its hosting, and its display name, worker selection and prompt skill when available.
 ```
 
 ##### dv_models_list argument descriptions

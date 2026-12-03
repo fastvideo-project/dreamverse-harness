@@ -16,9 +16,9 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import DvProject, {
   type AssetId, type AssetStore, type OperationToolValue, type ProjectId, type ProjectRecord, type RecordId, type RecordOrigin,
-  type SessionId,
 } from '@dv/project'
 import { describe, expect, it, onTestFinished } from 'vitest'
+import { chatProject, provideChatServices } from '../../project/tests/workspaces.ts'
 import DvCharacter, { type CharacterId } from '../src/index.ts'
 
 /** A human edit on the canvas, outside any chat session. */
@@ -34,7 +34,7 @@ class MemoryAssets implements AssetStore {
     return file
   }
   read(): Uint8Array { return new Uint8Array() }
-  importAsset(source: Uint8Array | { path: string }, meta: { mime: string; name: string }): AssetId {
+  importAsset(_project: ProjectId, source: Uint8Array | { path: string }, meta: { mime: string; name: string }): AssetId {
     const id = brandString<AssetId>(createHash('sha256').update(source instanceof Uint8Array ? source : Buffer.from(source.path)).digest('hex'))
     this.files.set(id, meta)
     return id
@@ -47,7 +47,7 @@ interface Fixture {
   project: ProjectId
   /** Store bytes as an image asset. */
   put(text: string): AssetId
-  /** Run one tool as the agent of chat session `s1`, which is bound to `project`. */
+  /** Run one tool as the agent of chat session `s1`, which runs in the folder of `project`. */
   call(name: string, args: Record<string, unknown>): Promise<ToolExecutionResult>
   /** Remove the `dvCharacter` plugin. */
   disposeCharacter(): Promise<void>
@@ -56,11 +56,12 @@ interface Fixture {
 /**
  * Mount the registries, `dvProject`, `dvCharacter` and a test `shot.render` whose `reference` input takes versions; the
  * context is disposed when the current test finishes.
- * @returns the fixture, with a project bound to chat session `s1`.
+ * @returns the fixture, with a project whose folder chat session `s1` runs in.
  */
 async function start(): Promise<Fixture> {
   const root = mkdtempSync(join(tmpdir(), 'dv-character-'))
   const ctx = new Context()
+  const services = provideChatServices(ctx)
   onTestFinished(async () => {
     await ctx.fiber.dispose()
     rmSync(root, { recursive: true, force: true })
@@ -69,7 +70,7 @@ async function start(): Promise<Fixture> {
   await ctx.plugin(ToolRuntime).await()
   await ctx.plugin(SkillRegistry, {}).await()
   await ctx.plugin(DvProject, {
-    root: join(root, 'projects'), sessionRoot: join(root, 'sessions'), cpuConcurrency: 1, gpuConcurrency: 1,
+    projectsFolder: join(root, 'projects'), cpuConcurrency: 1, gpuConcurrency: 1,
     promptSectionOrder: 4900,
   }).await()
   const assets = new MemoryAssets()
@@ -80,15 +81,14 @@ async function start(): Promise<Fixture> {
   ctx.dvProject.registerOperation({
     name: 'shot.render', component: 'shot', version: '1', description: 'Test render.', params: {},
     inputs: { reference: { type: 'image', many: true, versioned: true, description: 'References.' } },
-    outputs: [], deterministic: false, resource: 'none', confirm: 'never', summarize: () => 'rendered',
+    outputs: [], deterministic: false, resource: 'none', summarize: () => 'rendered',
     execute: () => Promise.resolve({ outputs: [] }),
   })
-  const project = (await ctx.dvProject.createProject('character', HUMAN)).id
-  ctx.dvProject.bindSession(brandString<SessionId>('s1'), project)
+  const project = await chatProject(ctx.dvProject, services, 'character', HUMAN)
   let calls = 0
   return {
     ctx, project,
-    put: text => assets.importAsset(Buffer.from(text), { mime: 'image/png', name: `${text}.png` }),
+    put: text => assets.importAsset(project, Buffer.from(text), { mime: 'image/png', name: `${text}.png` }),
     call(name, args) {
       calls += 1
       return ctx.tools.execute({ callId: ToolCallId(`call-${calls}`), name, arguments: args, signal: new AbortController().signal, agent: { id: 's1' } as never })
@@ -120,7 +120,7 @@ function registerTestProp(project: Context['dvProject']): void {
   project.registerOperation({
     name: 'test_prop.create', component: 'test_prop', version: '1', description: 'Test prop create.',
     params: { id: { type: 'string', required: true, description: 'The ID.' } }, inputs: {},
-    outputs: [], deterministic: false, resource: 'none', confirm: 'never', summarize: () => 'test prop created',
+    outputs: [], deterministic: false, resource: 'none', summarize: () => 'test prop created',
     execute(context) {
       const used = project.kindsWithId(context.state, String(context.params['id']))
       if (used.length > 0) throw new Error(`The ID already names a ${used.join(', ')}.`)

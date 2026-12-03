@@ -13,15 +13,15 @@ import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import { SidebarRightTabRegistry } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/tab-registry.ts'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import type { FeatureHandle } from '@deepseek-ai/dsh-client-test-runtime'
-import type { ChainAnchor, NodeAction, NodeType, RecordsInUse } from '../src/client/contract/index.ts'
-import type { CanvasLayout, CanvasViewport, NodePosition, WireOperation, WireProject } from '@dv/ui-kit/types.ts'
-import { asset, fixtureState, OPERATIONS, PROJECT, record, scriptedFetch, withTestRef } from '../../ui-kit/tests/fixture.client.tsx'
+import type { AddMenuSection, NodeAction, NodeType, RecordsInUse } from '../src/client/contract/index.ts'
+import type { OperationRequest, WireOperation, WireProject } from '@dv/ui-kit/types.ts'
+import type { CanvasLayout, CanvasViewport } from '../src/canvas-layout.ts'
+import { asset, canvasNode, fixtureState, OPERATIONS, PROJECT, record, scriptedFetch, withTestRef } from '../../ui-kit/tests/fixture.client.tsx'
 import type { FixtureState, Recorded } from '../../ui-kit/tests/fixture.client.tsx'
 import { apply as assetPoolApply, inject as assetPoolInject } from '../../ui-asset-pool/src/client/index.ts'
 import { composerStack } from '../../ui-composer/tests/composer-stack.client.ts'
 import { apply as mediaApply, inject as mediaInject } from '../../ui-media/src/client/index.ts'
 import { defineReferenceUi } from '../../ui-reference-kit/src/client/reference-kit.tsx'
-import { apply as shotPlanApply, inject as shotPlanInject } from '../../ui-shot-plan/src/client/index.ts'
 import { apply as shotRenderApply, inject as shotRenderInject } from '../../ui-shot-render/src/client/index.ts'
 import { CANVAS_ID } from '../src/client/definition.ts'
 import { apply, inject } from '../src/client/index.ts'
@@ -36,7 +36,6 @@ export const testRef = defineReferenceUi({
 /** The kind plugins a canvas test can mount, each the real plugin that the bundle loads. */
 export const KINDS = {
   reference: { inject: [...testRef.inject], apply: testRef.apply },
-  plan: { inject: [...shotPlanInject], apply: shotPlanApply },
   assets: { inject: [...assetPoolInject], apply: assetPoolApply },
   takes: { inject: [...shotRenderInject], apply: shotRenderApply },
   media: { inject: [...mediaInject], apply: mediaApply },
@@ -47,21 +46,15 @@ export const KINDS = {
 export type Kind = keyof typeof KINDS
 
 /** Every kind plugin, in the order the bundle lists them. */
-export const ALL_KINDS: readonly Kind[] = ['reference', 'plan', 'assets', 'takes', 'media', 'composer']
-
-/** The chain anchor of the fixture's approval `a1`: it hangs the records it started off `plan:p1`. */
-export const APPROVAL: ChainAnchor = { starter: 'plan.approve', anchor: approval => `plan:${String(approval.params['plan'])}` }
+export const ALL_KINDS: readonly Kind[] = ['reference', 'assets', 'takes', 'media', 'composer']
 
 /** What the scripted server serves. */
 export interface ServerOptions {
   /** Changes to the fixture state, applied to every state the server serves. */
   edit?: (state: FixtureState) => void
-  /**
-   * The stored layout of p1, by default g1 at (10, 20) and the viewport at 100%; any other project has none stored. Null
-   * makes the layout read fail.
-   */
+  /** The stored layout of p1, by default the viewport at 100%; any other project has none stored. Null makes the layout read fail. */
   layout?: CanvasLayout | null
-  /** Leave `GET /api/dv/layout` unanswered until {@link CanvasServer.releaseLayout} answers it. */
+  /** Leave `GET /api/dv/canvas/layout` unanswered until {@link CanvasServer.releaseLayout} answers it. */
   holdLayout?: boolean
   /** Leave `POST /api/dv/operation` unanswered until {@link CanvasServer.releaseOperations} answers it. */
   holdOperations?: boolean
@@ -73,11 +66,10 @@ export interface ServerOptions {
   refuse?: (path: string, body: unknown) => string | null
 }
 
-/** One `POST /api/dv/layout` body; a save after a gesture also carries the viewport. */
+/** One `POST /api/dv/canvas/layout` body. */
 export interface LayoutWrite {
   project: string
-  positions: Record<string, NodePosition>
-  viewport?: CanvasViewport
+  viewport: CanvasViewport
 }
 
 /** One file that `POST /api/dv/assets/import` received. */
@@ -95,12 +87,14 @@ export interface CanvasServer {
   writes: Recorded[]
   layoutWrites: LayoutWrite[]
   imports: ImportRequest[]
+  /** The params of every `canvas.node_position` request, in request order. */
+  positionWrites: Array<Record<string, unknown>>
   /** Announce a project change on every open `/dv/events` stream. */
   notify: () => void
   /** Answer the held layout reads of one project. */
   releaseLayout: (project: string) => void
-  /** Answer every held operation request. */
-  releaseOperations: () => void
+  /** Answer the held operation requests, oldest first: the first `count` of them, or every one. */
+  releaseOperations: (count?: number) => void
 }
 
 class ScriptedEventSource extends EventTarget {
@@ -118,13 +112,58 @@ class ScriptedEventSource extends EventTarget {
 }
 
 /**
+ * Apply an accepted canvas write to the canvas slice as the host's node list does: `canvas.node_position` sets the
+ * fields its params give, `canvas.node_rename` sets the name, `asset.place` adds an `asset` node per asset that no node
+ * shows, `canvas.node_remove` deletes the nodes its params name.
+ * @param state - the served state.
+ * @param request - the accepted request.
+ * @param index - the request's position among the accepted writes, for the IDs of placement nodes.
+ */
+function applyCanvasWrite(state: FixtureState, request: OperationRequest, index: number): void {
+  const canvas = state.components.canvas
+  const assets = (request.inputs ?? []).map(input => input.ref)
+  if (request.operation === 'canvas.node_position') {
+    const params = request.params ?? {}
+    const node = canvas.nodes[String(params['node'])]
+    if (node === undefined) return
+    for (const field of ['x', 'y', 'width', 'height'] as const) {
+      const value = params[field]
+      if (typeof value === 'number') node.position = { ...node.position, [field]: value }
+    }
+  } else if (request.operation === 'canvas.node_rename') {
+    const params = request.params ?? {}
+    const node = canvas.nodes[String(params['node'])]
+    if (node !== undefined) node.name = typeof params['name'] === 'string' ? params['name'] : null
+  } else if (request.operation === 'asset.place') {
+    const id = `place${String(index + 1)}`
+    state.components.proj.records.push(record({ id, operation: 'asset.place', inputs: assets.map(ref => ({ role: 'asset', ref: { asset: ref }, resolved_asset: ref })) }))
+    for (const [n, placed] of assets.filter(each => canvas.assets[each] === undefined).entries()) {
+      const node = n === 0 ? id : `${id}.${String(n + 1)}`
+      canvas.nodes[node] = canvasNode('asset', [id], 0, 0, { asset: placed })
+      canvas.order.push(node)
+      canvas.assets[placed] = node
+    }
+  } else if (request.operation === 'canvas.node_remove') {
+    const removed = new Set(request.params?.['nodes'] as string[])
+    canvas.nodes = Object.fromEntries(Object.entries(canvas.nodes).filter(([id]) => !removed.has(id)))
+    canvas.assets = Object.fromEntries(Object.entries(canvas.assets).filter(([, id]) => !removed.has(id)))
+    canvas.order = canvas.order.filter(each => !removed.has(each))
+  }
+}
+
+/** The operations whose accepted writes change the served canvas slice. */
+const CANVAS_WRITES = new Set(['canvas.node_position', 'canvas.node_rename', 'asset.place', 'canvas.node_remove'])
+
+/**
  * Replace the global `fetch` and `EventSource` with a server of the fixture project and its `test_ref` noun. An
- * imported file becomes an asset placed on the project's canvas and created by an `asset.import` record.
+ * imported file becomes an asset created by an `asset.import` record and shown by an `asset` node of that record. An
+ * accepted canvas write changes the canvas slice of every later state and announces a project change.
  * @param options - what the server serves.
  * @returns the server's records and its change announcement.
  */
 export function serveCanvas(options: ServerOptions = {}): CanvasServer {
   const imports: ImportRequest[] = []
+  const accepted: OperationRequest[] = []
   const state = (): FixtureState => {
     const served = withTestRef(fixtureState())
     imports.forEach((file, index) => {
@@ -132,14 +171,18 @@ export function serveCanvas(options: ServerOptions = {}): CanvasServer {
       served.assets.push(asset(file.name, file.mime, id, null, 'asset.import'))
       served.components.proj.records.push(record({ id, operation: 'asset.import', params: { name: file.name }, outputs: [file.name], surface: 'canvas' }))
       served.components.proj.created_by[file.name] = id
-      served.components.asset.placed = [...served.components.asset.placed, file.name]
+      served.components.canvas.nodes[id] = canvasNode('asset', [id], 0, 0)
+      served.components.canvas.order.push(id)
+      served.components.canvas.assets[file.name] = id
     })
     options.edit?.(served)
+    accepted.forEach((request, index) => { applyCanvasWrite(served, request, index) })
     return served
   }
   const scripted = scriptedFetch({ state, operations: options.operations ?? OPERATIONS, projects: options.projects ?? [PROJECT] })
   const layoutWrites: LayoutWrite[] = []
-  const layout: CanvasLayout = options.layout ?? { positions: { g1: { x: 10, y: 20 } }, viewport: { x: 0, y: 0, zoom: 1 } }
+  const layout: CanvasLayout = options.layout ?? { viewport: { x: 0, y: 0, zoom: 1 } }
+  const positionWrites: Array<Record<string, unknown>> = []
   const notify = (): void => {
     for (const source of ScriptedEventSource.open) source.dispatchEvent(new MessageEvent('record', { data: 'null' }))
   }
@@ -154,9 +197,9 @@ export function serveCanvas(options: ServerOptions = {}): CanvasServer {
   }
   const fetchImpl: typeof fetch = (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, 'http://host')
-    if (url.pathname === '/api/dv/layout') {
+    if (url.pathname === '/api/dv/canvas/layout') {
       const project = url.searchParams.get('project') ?? ''
-      const stored = project === 'p1' ? layout : { positions: {}, viewport: null }
+      const stored = project === 'p1' ? layout : { viewport: null }
       if (init?.method === 'POST' && typeof init.body === 'string') layoutWrites.push(JSON.parse(init.body) as LayoutWrite)
       const refused = refusal(url.pathname, init)
       if (refused !== null) return Promise.resolve(refused)
@@ -184,18 +227,28 @@ export function serveCanvas(options: ServerOptions = {}): CanvasServer {
     const answer = scripted.fetch(input, init)
     const refused = refusal(url.pathname, init)
     const response = refused === null ? answer : Promise.resolve(refused)
-    if (options.holdOperations === true && url.pathname === '/api/dv/operation' && init?.method === 'POST') {
-      return new Promise<Response>((resolve) => { heldOperations.push(() => { resolve(response) }) })
+    const request = url.pathname === '/api/dv/operation' && typeof init?.body === 'string' ? JSON.parse(init.body) as OperationRequest : null
+    if (request?.operation === 'canvas.node_position') positionWrites.push(request.params ?? {})
+    // The host announces a change once the record is written, so a canvas write reaches the state on the answer.
+    const answered = (): Promise<Response> => {
+      if (request !== null && refused === null && CANVAS_WRITES.has(request.operation)) {
+        accepted.push(request)
+        queueMicrotask(notify)
+      }
+      return response
     }
-    return response
+    if (options.holdOperations === true && request !== null) {
+      return new Promise<Response>((resolve) => { heldOperations.push(() => { resolve(answered()) }) })
+    }
+    return answered()
   }
   const releaseLayout = (project: string): void => {
     for (const held of heldLayouts.filter(each => each.project === project)) held.answer()
   }
-  const releaseOperations = (): void => { heldOperations.splice(0).forEach((answer) => { answer() }) }
+  const releaseOperations = (count = heldOperations.length): void => { heldOperations.splice(0, count).forEach((answer) => { answer() }) }
   vi.stubGlobal('fetch', fetchImpl)
   vi.stubGlobal('EventSource', ScriptedEventSource)
-  return { writes: scripted.writes, layoutWrites, imports, notify, releaseLayout, releaseOperations }
+  return { writes: scripted.writes, layoutWrites, imports, positionWrites, notify, releaseLayout, releaseOperations }
 }
 
 /** Where the root frame shows the canvas. */
@@ -217,7 +270,7 @@ export interface MountedCanvas {
    */
   node: (id: string, surface?: Surface) => HTMLElement
   /**
-   * Click a node and wait for its editor.
+   * Double click a node and wait for its editor.
    * @param id - the node ID.
    * @param surface - the surface whose canvas draws it; the center by default.
    * @returns the editor panel.
@@ -294,8 +347,11 @@ export async function mountCanvas(options: MountOptions = {}): Promise<MountedCa
   }
   const open = async (id: string, surface: Surface = 'center'): Promise<HTMLElement> => {
     const card = await waitFor(() => node(id, surface))
-    fireEvent.pointerDown(card, { button: 0, clientX: 5, clientY: 5, pointerId: 1 })
-    fireEvent.pointerUp(canvasOf(surface), { pointerId: 1 })
+    // Two quick clicks on the card: the canvas opens the editor on the second.
+    for (const pointerId of [1, 2]) {
+      fireEvent.pointerDown(card, { button: 0, clientX: 5, clientY: 5, pointerId })
+      fireEvent.pointerUp(canvasOf(surface), { pointerId })
+    }
     return waitFor(() => {
       const editors = within(view.getByTestId(surface)).getAllByTestId('dv-canvas-node-editor')
       const editor = editors.find(panel => panel.getAttribute('aria-label') === card.getAttribute('aria-label'))
@@ -309,20 +365,20 @@ export async function mountCanvas(options: MountOptions = {}): Promise<MountedCa
 /**
  * Mount a plugin that registers canvas descriptors from its own fiber, as a workflow plugin does.
  * @param runtime - the runtime.
- * @param descriptors - a chain anchor, records in use, a node type and node actions to register.
+ * @param descriptors - records in use, a node type, node actions and an add menu section to register.
  * @returns the plugin's fiber.
  */
 export function mountDescriptors(
   runtime: SlotTestRuntime,
-  descriptors: { anchor?: ChainAnchor; inUse?: RecordsInUse; nodeType?: NodeType; actions?: readonly NodeAction[] },
+  descriptors: { inUse?: RecordsInUse; nodeType?: NodeType; actions?: readonly NodeAction[]; addMenu?: AddMenuSection },
 ): Promise<FeatureHandle> {
   return runtime.mount({
     inject: ['dvCanvas'],
     apply: (ctx: Context) => {
-      const { anchor, inUse, nodeType, actions = [] } = descriptors
-      if (anchor !== undefined) ctx.effect(() => ctx.dvCanvas.chainAnchors.register(anchor), 'test: chain anchor')
+      const { inUse, nodeType, actions = [], addMenu } = descriptors
       if (inUse !== undefined) ctx.effect(() => ctx.dvCanvas.recordsInUse.register(inUse), 'test: records in use')
       if (nodeType !== undefined) ctx.effect(() => ctx.dvCanvas.nodeTypes.register(nodeType), 'test: node type')
+      if (addMenu !== undefined) ctx.effect(() => ctx.dvCanvas.addMenu.register(addMenu), 'test: add menu')
       for (const action of actions) ctx.effect(() => ctx.dvCanvas.actions.register(action), 'test: node action')
     },
   })

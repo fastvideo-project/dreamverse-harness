@@ -75,7 +75,7 @@ kind: "package-reference"
 
 #### 模型看到什么
 
-`@dv/models` 的 `dv_models_list` 结果列出该条目的键（模态 `image`、任务 `t2i`、提供方 `sglang-diffusion`、模型 `qwen-image-2.1-turbo`）和下面的描述，没有提示词技能。`dv_models_get` 加上下面的 schema。在 `dv_image_generate` 的拒绝中，`validateGenerationRequest` 的问题跟在 `Model image/t2i/sglang-diffusion/qwen-image-2.1-turbo cannot generate this: ` 之后；`<down>` 把两边都向下取整到 32 的倍数，`<up>` 把两边都向上取整，每边至少 32，两者相同时用第二种形式；`<preset>` 是按宽高比列出的尺寸中宽高比与 `<W>x<H>` 最接近的一个。在拒绝中，`facts()` 或 `schema()` 的拒绝跟在 `Model image/t2i/sglang-diffusion/qwen-image-2.1-turbo is unavailable: ` 之后，`dv_models_get` 单独把它作为错误显示。渲染失败时，记录和工具调用以它的消息失败。
+`@dv/models` 的 `dv_models_list` 结果列出该条目的键（模态 `image`、任务 `t2i`、提供方 `sglang-diffusion`、模型 `qwen-image-2.1-turbo`）和下面的描述，没有提示词技能。`dv_models_get` 加上下面的 schema。在 `dv_image_generate` 的拒绝中，`validateGenerationRequest` 的问题跟在 `Model image/t2i/sglang-diffusion/qwen-image-2.1-turbo cannot generate this: ` 之后；`<down>` 把两边都向下取整到 32 的倍数，`<up>` 把两边都向上取整，每边至少 32，两者相同时用第二种形式；`<preset>` 是按宽高比列出的尺寸中宽高比与 `<W>x<H>` 最接近的一个。在拒绝中，`facts()` 或 `schema()` 的拒绝跟在 `Model image/t2i/sglang-diffusion/qwen-image-2.1-turbo is unavailable: ` 之后，`dv_models_get` 单独把它作为错误显示。渲染失败时，记录和工具调用以它的消息失败。模型目录报告 `hosting: self-hosted`。
 
 ##### Entry description
 
@@ -122,7 +122,7 @@ The server at <baseUrl> answered POST /v1/images/generations without a PNG image
 
 - **所服务的模型固定在代码中**：`src/index.ts` 中的 `SERVED` 列出插件能服务的模型；另一个 diffusion 模型需要在那里加一项，不能只改配置。
 - **所服务模型检查读取启动时的名称**：`POST /update_weights_from_disk` 改变运行中服务器的权重，而 `GET /v1/models` 保留启动时的名称，所以 `facts()` 看不到这一变化。
-- **每次智能体调用读三次模型列表**：`facts()` 每次调用都读取 `GET /v1/models`，而 `dv_image_generate` 的一次智能体调用会调用它三次：同意之前的检查、写记录之前的检查，以及渲染之前。
+- **每次智能体调用读三次模型列表**：`facts()` 每次调用都读取 `GET /v1/models`，而 `dv_image_generate` 的一次智能体调用会调用它三次：`prepareToolCall` 中的检查、写记录之前的检查，以及渲染之前。
 - **某个尺寸的第一次调用更慢**：服务器按图片尺寸预热，所以每个尺寸的第一次调用，以及服务器空闲之后的第一次调用，耗时更长。
 
 <a id="dev-note"></a>

@@ -18,22 +18,19 @@
       "path": "../../skill/skill"
     },
     {
-      "path": "../../util/brand"
+      "path": "../../skill/skill-filesystem"
     },
     {
       "path": "../project"
     },
     {
-      "path": "../shot-plan"
-    },
-    {
       "path": "../shot-render"
     },
     {
-      "path": "../timeline"
+      "path": "../text-node"
     },
     {
-      "path": "../workflow-kit"
+      "path": "../timeline"
     }
   ]
 }

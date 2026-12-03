@@ -15,6 +15,7 @@
     "@deepseek-ai/dsh-llm": "workspace:*",
     "@deepseek-ai/dsh-session": "workspace:*",
     "@dv/asset-pool": "workspace:*",
+    "@dv/canvas": "workspace:*",
     "@dv/project": "workspace:*",
     "@dv/timeline": "workspace:*",
     "mime-types": "^3.0.2"
@@ -28,7 +29,6 @@
     "@deepseek-ai/dsh-tools": "workspace:*",
     "@dv/character": "workspace:*",
     "@dv/ffmpeg": "workspace:*",
-    "@dv/shot-plan": "workspace:*",
     "@dv/shot-render": "workspace:*",
     "@types/mime-types": "^3.0.1",
     "@types/node": "^22.20.0"

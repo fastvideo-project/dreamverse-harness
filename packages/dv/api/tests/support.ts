@@ -1,6 +1,6 @@
 /**
  * Mounting for the API, chat references, stream, bundle and e2e specs: the real Project service, asset pool, `dvFfmpeg`,
- * the Character, Location, Style, Shot plan, Shot render and Timeline components, and optionally the DSH tool
+ * the Character, Location, Style, Shot render and Timeline components, and optionally the DSH tool
  * registry, over a temporary root, with the model catalog and a fake `fastvideo` model `fasth3` for task `ref2v`.
  */
 import { execFile } from 'node:child_process'
@@ -13,15 +13,16 @@ import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import DvAssetPool from '@dv/asset-pool'
+import DvCanvasNodes from '@dv/canvas'
 import DvCharacter from '@dv/character'
 import DvFfmpeg from '@dv/ffmpeg'
 import DvLocation from '@dv/location'
 import DvProject from '@dv/project'
 import DvModels, { type ModelEntry, type RenderModelFacts, type RenderRequest, type RenderStreamEvent } from '@dv/models'
-import DvShotPlan from '@dv/shot-plan'
 import DvShotRender from '@dv/shot-render'
 import DvStyle from '@dv/style'
 import DvTimeline from '@dv/timeline'
+import { provideChatServices, type TestChatServices } from '../../project/tests/workspaces.ts'
 
 /** The ffmpeg and ffprobe the fixtures use; the native build on this host, overridable for other machines. */
 export const FFMPEG = process.env['DV_FFMPEG'] ?? '/mnt/lustre/vlm-d1su/opt/ffmpeg-native/bin/ffmpeg'
@@ -71,6 +72,7 @@ export class FakeModel implements ModelEntry<'ref2v'> {
   readonly modality = 'video'
   readonly task = 'ref2v'
   readonly provider = 'fastvideo'
+  readonly hosting = 'self-hosted'
   readonly model = 'fasth3'
   readonly description = 'Solid-color clips.'
   readonly requests: RenderRequest[] = []
@@ -104,6 +106,9 @@ export class FakeModel implements ModelEntry<'ref2v'> {
 
   /** Render the request's frames as a solid clip, then stream its last frame, its bytes in two chunks, and completion. */
   async *render(request: RenderRequest): AsyncIterable<RenderStreamEvent> {
+    if (request.frameWidth === undefined || request.frameHeight === undefined || request.numFrames === undefined) {
+      throw new Error('This fixture renders native frame geometry only.')
+    }
     this.requests.push(request)
     const dir = mkdtempSync(join(tmpdir(), 'dv-fake-render-'))
     try {
@@ -135,6 +140,8 @@ export interface BaseFixture {
   /** The fake model, or null when the fixture registers none. */
   renderer: FakeModel | null
   root: string
+  /** The stand-in Workspace registry and live chats that `dvProject` reads. */
+  services: TestChatServices
   /** Write a file with the given content and return its path, for imports. */
   writeFile(name: string, content?: string | Buffer): string
   /** Run one DSH tool through the real registry. */
@@ -161,6 +168,7 @@ export interface BaseFixtureOptions {
 export async function startBase(options: BaseFixtureOptions = {}): Promise<BaseFixture> {
   const root = options.root ?? mkdtempSync(join(tmpdir(), 'dv-base-'))
   const context = new Context()
+  const services = provideChatServices(context)
   let renderer: FakeModel | null = null
   await context.plugin(DvModels).await()
   if ((options.generation ?? 'fake') === 'fake') {
@@ -173,20 +181,20 @@ export async function startBase(options: BaseFixtureOptions = {}): Promise<BaseF
     await context.plugin(ToolRuntime).await()
   }
   await context.plugin(DvProject, {
-    root: join(root, 'projects'), gpuConcurrency: 1, cpuConcurrency: 4, sessionRoot: join(root, 'sessions'),
+    projectsFolder: join(root, 'projects'), gpuConcurrency: 1, cpuConcurrency: 4,
     promptSectionOrder: 4900,
   }).await()
   await context.plugin(DvFfmpeg, { ffmpegPath: FFMPEG, ffprobePath: FFPROBE, outputLimitBytes: 1_048_576 }).await()
-  await context.plugin(DvAssetPool, { root: join(root, 'assets'), publicBaseUrl: options.publicBaseUrl ?? '' }).await()
+  await context.plugin(DvCanvasNodes).await()
+  await context.plugin(DvAssetPool, { publicBaseUrl: options.publicBaseUrl ?? '' }).await()
   await context.plugin(DvTimeline).await()
-  await context.plugin(DvShotPlan).await()
   await context.plugin(DvCharacter).await()
   await context.plugin(DvLocation).await()
   await context.plugin(DvStyle).await()
   await context.plugin(DvShotRender).await()
   let calls = 0
   return {
-    context, project: context.dvProject, assets: context.dvAssetPool, renderer, root,
+    context, project: context.dvProject, assets: context.dvAssetPool, renderer, root, services,
     writeFile(name, content = `FILE:${name}`) {
       const path = join(root, name)
       writeFileSync(path, content)

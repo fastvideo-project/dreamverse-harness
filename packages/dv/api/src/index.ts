@@ -8,7 +8,7 @@
  * @module @dv/api
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { join } from 'node:path'
+import type {} from '@deepseek-ai/dsh-skill'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
@@ -19,17 +19,14 @@ import type {} from '@dv/models'
 import { answer, ApiHandlers, ApiRequestError, type ApiServices, requireProject } from './api.ts'
 import { assetImportRoutes } from './asset-import.ts'
 import { serveEventStream } from './events.ts'
-import { CanvasLayoutStore, layoutRoutes } from './layout.ts'
 import { projectAdminRoutes } from './projects-admin.ts'
-import { workspaceRoutes } from './workspaces.ts'
+import { UserSkillStore, userSkillRoutes } from './user-skills.ts'
 
 export { answer, ApiHandlers, ApiRequestError, messageOf, type ApiServices, type OperationRequest, type WireProject } from './api.ts'
 export { ASSET_IMPORT_ROUTE } from './asset-import.ts'
 export { frameOf, serveEventStream, type EventStreamSources } from './events.ts'
-export { LAYOUT_ROUTE, type CanvasLayout, type CanvasViewport, type NodePosition } from './layout.ts'
 export { PROJECT_ADMIN_ROUTES } from './projects-admin.ts'
 export type { WireProjectCover, WireProjectSummary } from './summaries.ts'
-export { WORKSPACE_ROUTES } from './workspaces.ts'
 export {
   mentionedAssets, projectIdOf, toWireOperation, toWireState, type ProjectAsset, type WireHistory, type WireOperation, type WireState,
 } from './wire.ts'
@@ -45,17 +42,23 @@ declare module '@deepseek-ai/cordis' {
 export interface Config {
   /** Milliseconds between keep-alive comments on the event stream. */
   keepaliveMs: number
-  /**
-   * The state directory: canvas layouts under `canvas-layout/`, the project → Workspace links in `workspaces.json`,
-   * the entry Workspace under `entry/`, and the session binding files of `@dv/project` under `sessions/`.
-   */
-  stateRoot: string
+  /** Directory of the user skill library; a filesystem skill provider must also scan it for the skills to load. */
+  skillLibraryDir: string
+  /** Maximum compressed user skill upload bytes. */
+  skillUploadBytes?: number
+  /** Maximum uncompressed user skill bundle bytes. */
+  skillExtractedBytes?: number
+  /** Maximum entries per uploaded skill archive. */
+  skillArchiveFiles?: number
 }
 
 /** Runtime schema of {@link Config}. */
-export const Config: z<Config> = z.object({
+export const Config: z<Config, Required<Config>> = z.object({
   keepaliveMs: z.number().default(15_000),
-  stateRoot: z.string().required(),
+  skillLibraryDir: z.string().required(),
+  skillUploadBytes: z.natural().min(1).default(8 * 1024 * 1024),
+  skillExtractedBytes: z.natural().min(1).default(32 * 1024 * 1024),
+  skillArchiveFiles: z.natural().min(1).default(256),
 })
 
 /** The path below the web root where the event stream is served. */
@@ -64,6 +67,7 @@ export const EVENTS_PATH = '/dv/events'
 /** The Fetch route paths, below the Connection's `/api` channel. */
 export const ROUTES = {
   projects: '/api/dv/projects',
+  untitled: '/api/dv/projects/untitled',
   projectSummaries: '/api/dv/projects/summary',
   state: '/api/dv/state',
   operations: '/api/dv/operations',
@@ -93,14 +97,17 @@ async function bodyOf(request: Request): Promise<unknown> {
 
 /** The API service. */
 export default class DvApi extends Service {
-  static inject = ['dvProject', 'dvAssetPool']
+  static inject = ['dvProject', 'dvAssetPool', 'dvCanvasNodes']
   static Config = Config
 
   /** The transport-independent route handlers. */
   readonly api: ApiHandlers
 
-  constructor(ctx: Context, private readonly config: Config) {
+  private readonly config: Required<Config>
+
+  constructor(ctx: Context, config: Config) {
     super(ctx, 'dvApi')
+    this.config = Config(config)
     const services: ApiServices = { project: ctx.dvProject, assets: ctx.dvAssetPool }
     this.api = new ApiHandlers(services)
     ctx.inject(['connection'], (connected) => {
@@ -126,15 +133,24 @@ export default class DvApi extends Service {
       const body = await bodyOf(request)
       return answer(() => run(body))
     }
-    // The layout route writes the layout files and project deletion deletes them.
-    const layouts = new CanvasLayoutStore(join(this.config.stateRoot, 'canvas-layout'))
     return [
+      ...userSkillRoutes(new UserSkillStore(this.config.skillLibraryDir, {
+        uploadBytes: this.config.skillUploadBytes,
+        extractedBytes: this.config.skillExtractedBytes,
+        files: this.config.skillArchiveFiles,
+      }, async (name) => {
+        const registered = await this.ctx.get('skills')?.list()
+        if (registered?.some(skill => skill.name === name) === true) {
+          throw new ApiRequestError(409, 'A skill already uses this name; choose a different name', 'skill_exists')
+        }
+      })),
       {
         path: ROUTES.projects, methods: ['GET', 'POST'], requestBody: 'buffered',
         fetch: request => request.method === 'GET'
-          ? answer(() => api.listProjects(query(request, 'session')))
+          ? answer(() => api.listProjects())
           : withBody(body => api.createProject(body))(request),
       },
+      { path: ROUTES.untitled, methods: ['POST'], requestBody: 'buffered', fetch: withBody(body => api.untitledFolder(body)) },
       {
         path: ROUTES.projectSummaries, methods: ['GET'], requestBody: 'buffered',
         fetch: request => answer(() => api.listProjectSummaries(query(request, 'project'), query(request, 'timeline'))),
@@ -153,9 +169,7 @@ export default class DvApi extends Service {
       { path: ROUTES.redo, methods: ['POST'], requestBody: 'buffered', fetch: withBody(body => api.redo(body)) },
       { path: ROUTES.acceptStale, methods: ['POST'], requestBody: 'buffered', fetch: withBody(body => api.acceptStale(body)) },
       { path: ROUTES.history, methods: ['POST'], requestBody: 'buffered', fetch: withBody(body => api.listHistory(body)) },
-      ...layoutRoutes(this.ctx.dvProject, layouts),
-      ...workspaceRoutes(this.ctx.dvProject, this.config.stateRoot),
-      ...projectAdminRoutes(this.ctx.dvProject, this.config.stateRoot, layouts),
+      ...projectAdminRoutes(this.ctx.dvProject),
       ...assetImportRoutes({ project: this.ctx.dvProject, assets: this.ctx.dvAssetPool }),
     ]
   }
@@ -187,6 +201,8 @@ export default class DvApi extends Service {
     }
     serveEventStream(projectId, request, response, {
       subscribe: (id, listener) => this.ctx.dvProject.subscribe(id, listener),
+      // The model catalog is optional; a stream opened without it carries no `models` event.
+      subscribeModels: listener => this.ctx.get('dvModels')?.onChanged(listener) ?? (() => {}),
       keepaliveMs: this.config.keepaliveMs,
     })
   }

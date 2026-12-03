@@ -30,19 +30,22 @@
       "path": "../../dv/asset-pool"
     },
     {
+      "path": "../../dv/canvas"
+    },
+    {
       "path": "../../dv/models"
     },
     {
       "path": "../../dv/project"
     },
     {
-      "path": "../../dv/shot-plan"
-    },
-    {
       "path": "../../dv/shot-render"
     },
     {
       "path": "../../dv/timeline"
+    },
+    {
+      "path": "../../skill/skill"
     }
   ]
 }

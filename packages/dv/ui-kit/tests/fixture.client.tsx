@@ -1,15 +1,16 @@
 /**
- * A project state the view tests share: the record that created character `hero` (the state holds no noun slice), one
- * approved plan whose shots were rendered and put on a timeline, a failed export, and a running retake as the last
- * record. Also a scripted `fetch` that answers the `/api/dv` routes from such a state and records every write.
+ * A project state the view tests share: the record that created character `hero` (the state holds no noun slice), two
+ * rendered shots put on a timeline, a failed export, and a running retake as the last record. The canvas's node list
+ * holds the character node and the two shot nodes; the retake is the second version of the first shot. Also a scripted `fetch`
+ * that answers the `/api/dv` routes from such a state and records every write.
  */
-import type { AssetId, RecordId } from '@dv/project/types'
-import type { PlanId } from '@dv/shot-plan/types'
+import type { AssetId } from '@dv/project/types'
 import type { ClipId, TimelineId } from '@dv/timeline/types'
 import type { WireReferenceVersion } from '../../ui-reference-kit/src/client/reference-kit.tsx'
 import type { WireTaskLabels } from '../src/client/tool-labels.ts'
 import type {
-  ComponentStates, OperationRequest, ProjectAsset, ProjectRecord, WireModelEntry, WireOperation, WireProject, WireState,
+  ComponentStates, OperationRequest, ProjectAsset, ProjectRecord, WireCanvas, WireCanvasNode, WireModelEntry, WireOperation, WireProject,
+  WireState,
 } from '../src/client/types.ts'
 
 // The slice of the test-only reference noun `test_ref`.
@@ -49,11 +50,42 @@ export function asset(
   }
 }
 
-/** The project of the fixture. */
-export const PROJECT: WireProject = { id: 'p1', title: 'Demo', created_at: '2026-10-05T00:00:00Z' }
+/**
+ * A node of the canvas's node list, at the default size of its type.
+ * @param kind - the node type key.
+ * @param versions - the records it shows, oldest first.
+ * @param x - the left edge.
+ * @param y - the top edge.
+ * @param extra - fields that matter to the test, such as `asset` or a stored size.
+ * @returns the node.
+ */
+export function canvasNode(
+  kind: string, versions: string[], x = 0, y = 0, extra: Partial<WireCanvasNode> = {},
+): WireCanvasNode {
+  return { kind, name: null, versions, position: { x, y, width: null, height: null }, ...extra }
+}
 
-/** The fixture state: a wire state that holds the `plan` and `timeline` slices and no noun slice. */
-export type FixtureState = WireState & { components: Pick<ComponentStates, 'plan' | 'timeline'> }
+/**
+ * A canvas slice from nodes keyed by ID, in key order; each node shows the outputs of its versions.
+ * @param nodes - the nodes.
+ * @param records - the records whose outputs the nodes show.
+ * @returns the slice.
+ */
+export function canvasOf(nodes: Record<string, WireCanvasNode>, records: readonly ProjectRecord[] = []): WireCanvas {
+  const assets: Record<string, string> = {}
+  for (const [id, node] of Object.entries(nodes)) {
+    if (node.asset !== undefined) assets[node.asset] = id
+    const outputs = node.versions.flatMap(version => records.find(entry => entry.id === version)?.outputs ?? [])
+    for (const output of outputs) assets[output] = id
+  }
+  return { nodes, order: Object.keys(nodes), assets }
+}
+
+/** The project of the fixture. */
+export const PROJECT: WireProject = { id: 'p1', title: 'Demo', created_at: '2026-10-05T00:00:00Z', path: '/dv/Demo' }
+
+/** The fixture state: a wire state that holds the `timeline` slice and no noun slice. */
+export type FixtureState = WireState & { components: Pick<ComponentStates, 'timeline'> }
 
 /**
  * The shared state.
@@ -64,11 +96,6 @@ export function fixtureState(): FixtureState {
   const records = [
     record({ id: 'u1', operation: 'asset.import', params: { name: 'ref.png' }, outputs: ['ref.png'] }),
     record({ id: 'e1', operation: 'character.create', params: { character: 'hero', name: 'Hero' } }),
-    record({
-      id: 'p1', turn: 't2', actor: 'agent', operation: 'plan.create', params: { shots: [{ prompt: 'hero walks', modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3' }, { prompt: 'hero turns', modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3' }] },
-      report: { plan: 'p1', version: 1 },
-    }),
-    record({ id: 'a1', turn: 't3', operation: 'plan.approve', params: { plan: 'p1' } }),
     record({
       id: 'g1', turn: 't3', actor: 'agent', operation: 'shot.render', deterministic: false, inputs: [hero],
       params: { modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', prompt: 'hero walks through the rain at night in the city' }, outputs: ['shot1.mp4', 'shot1-last.png'],
@@ -107,13 +134,16 @@ export function fixtureState(): FixtureState {
           'export-last.png': 'x1',
         },
       },
-      plan: { plans: { ['p1' as PlanId]: [{ version: 1, shots: [{ prompt: 'hero walks', modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3' }, { prompt: 'hero turns', modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', continue_previous: true }], created_by: 'p1' as RecordId }] } },
-      asset: { placed: [] },
+      canvas: canvasOf({
+        e1: canvasNode('character', ['e1'], 0, 0),
+        g1: canvasNode('shot', ['g1', 'g3'], 480, 0),
+        g2: canvasNode('shot', ['g2'], 480, 200),
+      }, records),
       timeline: {
         timelines: [{
-          id: 't1' as TimelineId, name: '', clips: [
-            { id: 'cl1' as ClipId, asset: 'shot1.mp4' as AssetId, source: null, in_sec: null, out_sec: null },
-            { id: 'cl2' as ClipId, asset: 'shot2.mp4' as AssetId, source: null, in_sec: 1, out_sec: 4 },
+          id: 't1' as TimelineId, name: '', sounds: [], sound_track_names: [], muted_sound_tracks: [], video_track_volumes: [], sound_track_volumes: [], muted_video_tracks: [], track_order: ['video', 'sound'], clips: [
+            { id: 'cl1' as ClipId, asset: 'shot1.mp4' as AssetId, source: null, in_sec: null, out_sec: null, start_sec: 0, track: 0 },
+            { id: 'cl2' as ClipId, asset: 'shot2.mp4' as AssetId, source: null, in_sec: 1, out_sec: 4, start_sec: 0, track: 0 },
           ],
         }],
       },
@@ -132,18 +162,19 @@ export function fixtureState(): FixtureState {
 
 /**
  * A copy of a state that holds the test-only reference noun `test_ref`: its slice holds the versions of `hero`, and the
- * record `e1` that wrote them is the one record `test_ref.create`.
+ * record `e1` that wrote them is the one record `test_ref.create`, shown by the `test_ref` node `e1`.
  * @param state - a state such as {@link fixtureState}.
  * @returns the copy.
  */
 export function withTestRef<S extends WireState>(state: S): S {
-  const proj = state.components.proj
+  const { proj, canvas } = state.components
   const create = record({ id: 'e1', operation: 'test_ref.create', params: { test_ref: 'hero', name: 'Hero' } })
   return {
     ...state,
     components: {
       ...state.components,
       proj: { ...proj, records: proj.records.map(entry => entry.id === create.id ? create : entry) },
+      canvas: { ...canvas, nodes: { ...canvas.nodes, e1: canvasNode('test_ref', ['e1'], 0, 0) } },
       test_ref: { hero: [{ id: 'hero', version: 1, name: 'Hero', description: 'A tired detective.', references: ['ref.png'], created_by: create.id }] },
     },
   }
@@ -157,15 +188,10 @@ export const OPERATIONS: WireOperation[] = [
       prompt: { type: 'string', required: true, description: 'What happens.' }, seed: { type: 'integer', description: 'Seed.' },
       aspect: { type: 'string', enum: ['16:9', '9:16'] }, loop: { type: 'boolean' }, extra: { type: 'object' },
     },
-    outputs: [{ role: 'video', type: 'video' }, { role: 'last_still', type: 'image' }], deterministic: false, resource: 'gpu', confirm: 'never',
-  },
-  {
-    name: 'plan.create', version: '1', description: 'A plan.', inputs: {}, params: { shots: { type: 'array', items: { type: 'object' } } }, outputs: [],
-    deterministic: true, resource: 'none', confirm: 'never',
+    outputs: [{ role: 'video', type: 'video' }, { role: 'last_still', type: 'image' }], deterministic: false, resource: 'gpu',
   },
   {
     name: 'timeline.create', version: '1', description: 'Create a timeline.', inputs: {}, params: {}, outputs: [], deterministic: true, resource: 'none',
-    confirm: 'never',
   },
 ]
 

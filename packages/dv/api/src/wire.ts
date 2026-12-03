@@ -9,7 +9,6 @@ import { importedAssets, type Asset } from '@dv/asset-pool'
 import type {
   AssetId, ComponentStates, HistoryEntry, OperationSpec, ProjectId, ProjectInfo, ProjectLine, ProjectRecord, ProjectState, RecordId,
 } from '@dv/project'
-import type {} from '@dv/shot-plan'
 import type {} from '@dv/shot-render'
 import type {} from '@dv/timeline'
 
@@ -63,15 +62,14 @@ export interface WireOperation {
   deterministic: boolean
   /** The scheduler class: `none` for operations that wait in neither the CPU nor the GPU queue. */
   resource: OperationSpec['resource']
-  confirm: OperationSpec['confirm']
 }
 
 /**
  * Collect the assets of a project as the views read them: every asset the current state mentions (the outputs and
  * resolved inputs of its records, which include the reference images of every reference kind's versions, its created
- * assets, and the timeline clips), and every asset that an `asset.import` record of the project output, discarded
- * steps included. A generated asset of a step after the current position, or of a discarded step, is left out; an
- * imported asset never is.
+ * assets, and the assets of the timeline clips and sounds), and every asset that an `asset.import` record of the
+ * project output, discarded steps included. A generated asset of a step after the current position, or of a discarded
+ * step, is left out; an imported asset never is.
  * @param state - the project's current state.
  * @param imported - the project's imported assets, as `importedAssets` of `@dv/asset-pool` returns them.
  * @returns the asset IDs, each once, in first-mention order.
@@ -86,6 +84,7 @@ export function mentionedAssets(state: ProjectState, imported: ReadonlyMap<Asset
   // A placeholder clip has no asset until its render is done.
   for (const timeline of state.components.timeline.timelines) {
     for (const clip of timeline.clips) if (clip.asset !== null) seen.add(clip.asset)
+    for (const sound of timeline.sounds) seen.add(sound.asset)
   }
   return [...seen]
 }
@@ -138,7 +137,6 @@ export function toWireOperation(spec: OperationSpec): WireOperation {
     outputs: spec.outputs,
     deterministic: spec.deterministic,
     resource: spec.resource,
-    confirm: spec.confirm,
   }
 }
 

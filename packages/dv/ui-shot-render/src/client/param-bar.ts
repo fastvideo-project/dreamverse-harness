@@ -33,7 +33,7 @@ function known(schema: unknown): boolean {
 export const shotRenderBar = {
   copy: {
     placeholder: ['描述画面，输入 @ 引用素材', 'Describe the shot; type @ to cite an item'],
-    send: ['渲染新版本', 'Render new take'],
+    send: ['渲染新版本', 'Render new version'],
   },
   chips({ schema, params }) {
     if (!known(schema)) return []
@@ -43,7 +43,8 @@ export const shotRenderBar = {
     const high = duration.get('max')
     const min = typeof low === 'number' ? Math.ceil(low) : 1
     const max = typeof high === 'number' ? Math.floor(high) : min
-    const seconds = Array.from({ length: Math.max(0, max - min + 1) }, (_, index) => min + index)
+    const supported = duration.get('values')
+    const seconds = Array.isArray(supported) ? supported.filter((value): value is number => typeof value === 'number' && Number.isFinite(value)) : Array.from({ length: Math.max(0, max - min + 1) }, (_, index) => min + index)
     return [
       menu('aspect_ratio', ['画幅', 'Aspect ratio'], params['aspect_ratio'], strings(fields.get('aspect_ratios'))),
       menu('resolution', ['清晰度', 'Resolution'], params['resolution'], strings(fields.get('resolutions'))),

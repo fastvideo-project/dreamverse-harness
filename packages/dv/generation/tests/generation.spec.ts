@@ -15,12 +15,14 @@ import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import DvAssetPool from '@dv/asset-pool'
+import DvCanvasNodes, { type NodeId } from '@dv/canvas'
 import DvFfmpeg from '@dv/ffmpeg'
 import DvModels, { type ModelEntry, type RenderModelFacts, type RenderRequest, type RenderStreamEvent, type TaskOfPrimitive } from '@dv/models'
 import DvProject, {
-  type AssetId, type OperationSpec, type ProjectId, type ProjectRecord, type RecordId, type RecordOrigin, type RunRequest, type SessionId,
+  type AssetId, type OperationSpec, type ProjectId, type ProjectRecord, type RecordId, type RecordOrigin, type RunRequest,
 } from '@dv/project'
 import { afterEach, describe, expect, it } from 'vitest'
+import { chatProject, provideChatServices } from '../../project/tests/workspaces.ts'
 import { defineGeneration, importOne, quotePrompt, type GenerationCall, type RequestInput } from '../src/index.ts'
 
 const seen: Array<readonly RequestInput[]> = []
@@ -30,6 +32,7 @@ const DvProbeGenerate = defineGeneration({
   service: 'dvProbeGenerate',
   component: 'probe',
   operation: 'probe.generate',
+  node: { kind: 'probe', column: 2 },
   primitive: 'video',
   tasks: { t2v: { zh: '探针文字', en: 'Probe from text' }, ref2v: { zh: '探针参考', en: 'Probe from references' } },
   label: { zh: '生成探针', en: 'Generate a probe' },
@@ -60,7 +63,7 @@ const DvProbeGenerate = defineGeneration({
     const assets = (role: string) =>
       inputs.flatMap(input => input.role === role && input.resolved_asset !== null ? [input.resolved_asset] : [])
     return {
-      prompt, references: assets('reference'), firstFrame: assets('first_frame')[0] ?? null,
+      prompt, references: assets('reference'), firstFrame: assets('first_frame')[0] ?? null, lastFrame: null,
       frameWidth: 16, frameHeight: 16, numFrames: durationSec * 24, seed, extra: {},
     }
   },
@@ -78,14 +81,14 @@ const DvProbeGenerate = defineGeneration({
  * `plain.generate`, the same video tasks as the probe, so a composition mounts one of the two.
  */
 const DvPlainGenerate = defineGeneration({
-  service: 'dvPlainGenerate', component: 'plain', operation: 'plain.generate', primitive: 'video',
+  service: 'dvPlainGenerate', component: 'plain', operation: 'plain.generate', node: { kind: 'plain', column: 1 }, primitive: 'video',
   tasks: { t2v: { zh: '普通文字', en: 'Plain from text' }, ref2v: { zh: '普通参考', en: 'Plain from references' } },
   label: { zh: '普通生成', en: 'Generate plainly' }, description: 'Generate a plain clip.', params: {}, inputs: {},
   outputs: [{ role: 'clip', type: 'video' }], seed: false,
   toRequest(_facts, params, inputs): RenderRequest {
     seen.push(inputs)
     if (params['prompt'] === 'boom') throw 'The prompt is a bomb.'
-    return { prompt: String(params['prompt']), references: [], firstFrame: null, frameWidth: 16, frameHeight: 16, numFrames: 24, seed: 0, extra: {} }
+    return { prompt: String(params['prompt']), references: [], firstFrame: null, lastFrame: null, frameWidth: 16, frameHeight: 16, numFrames: 24, seed: 0, extra: {} }
   },
   toOutputs: async (_ctx, run, _result, _facts, request) => ({
     outputs: [importOne(run, { bytes: Buffer.from(`plain ${request.prompt}`), mime: 'text/plain' })],
@@ -122,7 +125,7 @@ class FakeModel {
 
   entry(task: TaskOfPrimitive<'video'>): ModelEntry<TaskOfPrimitive<'video'>> {
     return {
-      modality: 'video', task, provider: 'test', model: 'fake', description: 'Probe clips',
+      modality: 'video', task, provider: 'test', hosting: 'self-hosted', model: 'fake', description: 'Probe clips',
       facts: () => this.facts(),
       schema: () => Promise.resolve({}),
       validateGenerationRequest: request => new Promise((resolve) => { resolve(this.problems(request)) }),
@@ -140,7 +143,7 @@ class FakeModel {
 }
 
 /** The plugin classes the fixture rows resolve through `globalThis`, because Node imports the rows outside Vite. */
-const PLUGINS = { SystemPrompt, ToolRuntime, DvProject, DvFfmpeg, DvAssetPool, DvModels, DvProbeGenerate, DvPlainGenerate }
+const PLUGINS = { SystemPrompt, ToolRuntime, DvProject, DvFfmpeg, DvAssetPool, DvCanvasNodes, DvModels, DvProbeGenerate, DvPlainGenerate }
 
 const ORIGIN: RecordOrigin = { actor: 'user', surface: 'api', session: null, turn: null, tool_call: null, intent: 'test' }
 
@@ -150,7 +153,7 @@ interface Fixture {
   project: ProjectId
   /** A call of `probe.generate` on the project. */
   call(params: Record<string, unknown>, inputs?: RunRequest['inputs'], extra?: Partial<GenerationCall>): GenerationCall
-  /** Run one tool as the agent of chat session `s1`, which is bound to the project. */
+  /** Run one tool as the agent of chat session `s1`, which runs in the project folder. */
   tool(name: string, args: Record<string, unknown>): Promise<ToolExecutionResult>
   spec(): OperationSpec | undefined
   record(id: string): ProjectRecord
@@ -165,7 +168,7 @@ afterEach(async () => {
 /**
  * Boot the composition from a test-only `cordis.yml` with one test declaration, because both label the video tasks,
  * and with the fake model registered in task `t2v` unless `serve` is false.
- * @returns the fixture, with a project bound to chat session `s1`.
+ * @returns the fixture, with a project whose folder chat session `s1` runs in.
  */
 async function start(serve = true, declaration: 'DvProbeGenerate' | 'DvPlainGenerate' = 'DvProbeGenerate'): Promise<Fixture> {
   const dir = mkdtempSync(join(tmpdir(), 'dv-generation-'))
@@ -178,13 +181,15 @@ async function start(serve = true, declaration: 'DvProbeGenerate' | 'DvPlainGene
   }
   row('system-prompt', 'SystemPrompt')
   row('tools', 'ToolRuntime')
-  row('dv-project', 'DvProject', [`root: ${join(dir, 'projects')}`, `sessionRoot: ${join(dir, 'sessions')}`])
+  row('dv-project', 'DvProject', [`projectsFolder: ${join(dir, 'projects')}`])
   row('dv-ffmpeg', 'DvFfmpeg', ['ffmpegPath: ffmpeg', 'ffprobePath: ffprobe'])
-  row('dv-asset-pool', 'DvAssetPool', [`root: ${join(dir, 'assets')}`])
+  row('dv-asset-pool', 'DvAssetPool', [])
+  row('dv-canvas', 'DvCanvasNodes')
   row('dv-models', 'DvModels')
   row('dv-generate', declaration)
   writeFileSync(join(dir, 'cordis.yml'), `${rows.join('\n')}\n`)
   const ctx = new Context()
+  const services = provideChatServices(ctx)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(join(dir, 'cordis.yml')).href } })
@@ -195,8 +200,7 @@ async function start(serve = true, declaration: 'DvProbeGenerate' | 'DvPlainGene
   })
   const model = new FakeModel()
   if (serve) ctx.effect(() => ctx.dvModels.register(model.entry('t2v')))
-  const project = (await ctx.dvProject.createProject('probes', ORIGIN)).id
-  ctx.dvProject.bindSession(brandString<SessionId>('s1'), project)
+  const project = await chatProject(ctx.dvProject, services, 'probes', ORIGIN)
   let calls = 0
   return {
     ctx, model, project,
@@ -220,7 +224,7 @@ describe('defineGeneration', () => {
     const remove = ctx.dvModels.register(fixture.model.entry('ref2v'))
     expect(fixture.spec()).toMatchObject({
       component: 'probe', version: '1', label: { zh: '生成探针', en: 'Generate a probe' }, outputs: [{ role: 'clip', type: 'video' }],
-      deterministic: false, resource: 'gpu', confirm: 'never', toolParams: { continue_from: { type: 'string' } },
+      deterministic: false, resource: 'gpu', toolParams: { continue_from: { type: 'string' } },
     })
     // The key and the prompt come first and the seed and extra last; the declaration restated the prompt.
     const params = fixture.spec()?.params ?? {}
@@ -239,6 +243,19 @@ describe('defineGeneration', () => {
     expect(() => ctx.effect(() => ctx.dvProject.registerComponent('probe'))).not.toThrow()
   })
 
+  it('makes one canvas node of the declared kind and column per render, and a render based on it a version of that node', async () => {
+    const fixture = await start()
+    const { ctx } = fixture
+    const first = await ctx.dvProbeGenerate.render(fixture.call({ prompt: 'dawn' }))
+    const rerun = await ctx.dvProbeGenerate.render(fixture.call({ prompt: 'dusk' }, [], { based_on: first }))
+    const canvas = ctx.dvProject.getState(fixture.project).components.canvas
+    expect(canvas.order).toEqual([first])
+    expect(canvas.nodes[brandString<NodeId>(first)]).toMatchObject({ kind: 'probe', versions: [first, rerun], position: { x: 480, y: 0 } })
+    const entry = [...ctx.loader.entries()].find(candidate => candidate.options.name.endsWith('/dv-generate.mjs'))
+    await entry?.fiber?.dispose()
+    expect(ctx.dvProject.getState(fixture.project).components.canvas.order).toEqual([])
+  })
+
   it('renders one record per call, with the seed drawn or given, and schedules a call with after', async () => {
     const fixture = await start()
     const { ctx } = fixture
@@ -248,7 +265,7 @@ describe('defineGeneration', () => {
     expect(Object.keys(first.report ?? {})).toEqual(['seed', 'model_id', 'references'])
     expect(fixture.model.requests[0]).toMatchObject({ prompt: 'dawn', seed: first.report?.['seed'], numFrames: 24 })
     // A scheduled call resolves its record and asset inputs when it runs, keeps the seed it names, and stores its starter.
-    const image = ctx.dvAssetPool.importAsset(Buffer.from('face'), { mime: 'text/plain', name: 'face.txt' }, null)
+    const image = ctx.dvAssetPool.importAsset(fixture.project, Buffer.from('face'), { mime: 'text/plain', name: 'face.txt' }, null)
     let release = (): void => {}
     fixture.model.hold = new Promise((resolve) => { release = resolve })
     const startedBy = { record: first.id, slot: 2, lane: '9:16' }
@@ -363,48 +380,11 @@ describe('defineGeneration', () => {
     expect(refused.isError ? refused.error.message : '').toContain('cannot generate this: It takes no first frame. Nothing was generated;')
   })
 
-  it('finds the newest equal take among the records the caller accepts', async () => {
-    const fixture = await start()
-    const { ctx, project } = fixture
-    const a = await ctx.dvProbeGenerate.render(fixture.call({ prompt: 'dawn', duration_sec: 1 }))
-    const b = await ctx.dvProbeGenerate.render(fixture.call({ duration_sec: 2, prompt: 'dawn' }))
-    const c = await ctx.dvProbeGenerate.render(fixture.call({ prompt: 'dawn' }, [
-      { role: 'reference', ref: { record: a, output: 0 } }, { role: 'first_frame', ref: { record: b, output: 0 } },
-    ]))
-    const d = await ctx.dvProbeGenerate.render(fixture.call({ duration_sec: 1, prompt: 'dawn' }))
-    const state = ctx.dvProject.getState(project)
-    const take = (params: Record<string, unknown>, inputs: RunRequest['inputs'], where: (record: ProjectRecord) => boolean = () => true) =>
-      ctx.dvProbeGenerate.findTake(state, { params: { ...TXT, ...params }, inputs }, where)
-    // The newest equal take wins unless the caller's test leaves it out; key order does not matter.
-    expect(take({ prompt: 'dawn', duration_sec: 1 }, [])).toBe(d)
-    expect(take({ prompt: 'dawn', duration_sec: 1 }, [], record => record.id !== d)).toBe(a)
-    expect(take({ prompt: 'dawn', duration_sec: 2 }, [])).toBe(b)
-    expect(take({ prompt: 'dawn', duration_sec: 3 }, [])).toBeNull()
-    expect(take({ prompt: 'dawn' }, [])).toBeNull()
-    // Inputs match role by role, so the order of the roles does not matter.
-    expect(take({ prompt: 'dawn' }, ctx.dvProbeGenerate.parseInputs({ first_frame: `${b}#0`, reference: [`${a}#0`] }, state))).toBe(c)
-    expect(take({ prompt: 'dawn' }, [{ role: 'reference', ref: { record: b, output: 0 } }])).toBeNull()
-  })
-
-  it('compares only the declared params, so a stray seed changes no take', async () => {
-    const fixture = await start(true, 'DvPlainGenerate')
-    const { ctx, project } = fixture
-    // The declaration has no seed param; the kernel still stores a seed that a call names.
-    const stray = await ctx.dvPlainGenerate.render(fixture.call({ prompt: 'rain', seed: 7 }))
-    expect(fixture.record(stray)).toMatchObject({ status: 'done', params: { prompt: 'rain', seed: 7 } })
-    const state = ctx.dvProject.getState(project)
-    const take = (params: Record<string, unknown>) =>
-      ctx.dvPlainGenerate.findTake(state, { params: { ...TXT, ...params }, inputs: [] }, () => true)
-    expect(take({ prompt: 'rain' })).toBe(stray)
-    expect(take({ prompt: 'rain', seed: 8 })).toBe(stray)
-    expect(take({ prompt: 'snow', seed: 7 })).toBeNull()
-  })
-
   it('runs a declaration without a seed, and names its output after the record', async () => {
     const fixture = await start(true, 'DvPlainGenerate')
     const { ctx, project } = fixture
     const spec = ctx.dvProject.listOperations().find(operation => operation.name === 'plain.generate')
-    expect(spec).toMatchObject({ confirm: 'never', inputs: {} })
+    expect(spec).toMatchObject({ inputs: {} })
     expect(spec).not.toHaveProperty('toolParams')
     // The shared params as the model reads them, without a seed.
     expect(Object.keys(spec?.params ?? {})).toEqual(['modality', 'task', 'provider', 'model', 'prompt', 'extra'])

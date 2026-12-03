@@ -53,28 +53,21 @@ export interface OperationSpec {
   pendingInputRoles?: string[]
   /** The outputs, in the order `execute` returns them. */
   outputs: OperationOutput[]
-  /**
-   * Whether an agent tool call needs the user's agreement, given in the conversation. `never`: no agreement.
-   * `always`: the tool takes `user_approved`, and a call without `user_approved: true` is refused. The refusal tells
-   * the agent to ask the user in the conversation, the question in bold. Project adds the argument to the tool; the
-   * operation declares nothing for it, and it never reaches the record's params. Calls by the human and by the system
-   * are never refused.
-   */
-  confirm: 'never' | 'always'
-  /**
-   * What an agent call will do, for the refusal text. `registerOperation` refuses a spec whose `confirm` is
-   * not `never` and that has no `confirmSummary` (`invalid_params`).
-   * @param call - the parsed call, after the operation's `prepareToolCall`.
-   * @param state - the project's current state.
-   * @returns `text`: what the agent shows the user before asking (such as one line per run that the call starts).
-   */
-  confirmSummary?(call: OperationToolCall, state: ProjectState): { text: string }
   /** Whether identical inputs and parameters always give identical outputs; the runner then reuses earlier outputs. */
   deterministic: boolean
   /** The scheduler's concurrency class: `gpu` and `cpu` calls share a configured limit each; `none` is unlimited. */
   resource: 'none' | 'cpu' | 'gpu'
   /** A read: the runner writes no record and takes no lock. */
   readOnly?: boolean
+  /** Whether this call may overlap other agent tool calls; the provider must own resource reservation. */
+  isConcurrencySafe?(params: Record<string, unknown>): boolean
+  /**
+   * A durable setting outside the undo history, such as a conversation's video model: the runner writes the record
+   * after the current position without making it a step, so the call discards no step and cancels no record, and
+   * undo, redo and moves never change its effect. The owning reducer receives every such record of the project, in
+   * write order, after the history list up to the current position.
+   */
+  outsideHistory?: boolean
   /**
    * The records a call of this operation replaces; the runner adds them to the record's `supersedes`.
    * @param params - the call's parameters.
@@ -83,16 +76,28 @@ export interface OperationSpec {
    */
   supersedes?(params: Record<string, unknown>, state: ProjectState): RecordId[]
   /**
+   * The record a call of this operation is a changed copy of, for a call whose caller names no `based_on`.
+   * @param params - the call's parameters.
+   * @param state - the project's current state, which the call writes after.
+   * @returns the record, or null for none; omit the function for operations whose calls copy no record by themselves.
+   */
+  basedOn?(params: Record<string, unknown>, state: ProjectState): RecordId | null
+  /**
    * One line for a chat card or a canvas node.
    * @param record - a finished record of this operation.
    * @returns the line.
    */
   summarize(record: ProjectRecord): string
+  /**
+   * Whether the agent tool's model-visible result leaves out its `params:` line. Set it for an operation whose params
+   * are the model's own long arguments, which the model's tool call already holds; the logged result value keeps
+   * `params`.
+   */
+  omitParamsFromResult?: boolean
   /** Tool-only arguments besides `params`; Project removes them from the run request's params before `prepareToolCall`. */
   toolParams?: ParameterSchemaSpec
   /**
    * Check or change an agent tool call before Project runs it, for example to turn a tool-only argument into an input.
-   * Project applies `confirm` after it.
    * @param call - the parsed call; throw to refuse it with the error's message.
    */
   prepareToolCall?(call: OperationToolCall): Promise<void>

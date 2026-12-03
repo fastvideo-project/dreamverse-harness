@@ -10,10 +10,11 @@ import type { FileAttachmentRef, ImageAttachmentRef, SaveImageAttachment } from 
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage, ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
-import type { AssetId, ProjectId, RecordOrigin, RunRequest, SessionId } from '@dv/project'
+import type { AssetId, ProjectId, ProjectState, RecordOrigin, RunRequest, SessionId } from '@dv/project'
 import type { CharacterId } from '@dv/character'
 import { afterEach, describe, expect, it } from 'vitest'
 import DvChatReferences from '../src/index.ts'
+import { ApiHandlers } from '../../api/src/api.ts'
 import { startBase, type BaseFixture } from '../../api/tests/support.ts'
 
 /** A DSH attachment store that writes every image to a host file and keeps other files at their host paths. */
@@ -51,12 +52,25 @@ class FakeAttachments {
   }
 }
 
+/**
+ * The assets that the asset nodes of a state show, in node order.
+ * @param state - a project state.
+ * @returns the asset IDs.
+ */
+function placedOf(state: ProjectState): AssetId[] {
+  const { nodes, order, assets } = state.components.canvas
+  const shown = Object.entries(assets)
+  return order.flatMap(node => nodes[node]?.kind === 'asset' ? shown.flatMap(([asset, by]) => by === node ? [brandString<AssetId>(asset)] : []) : [])
+}
+
 /** The mounted base fixture with the chat references plugin, a live session `s1`, and its fake agent. */
 interface ChatFixture {
   fixture: BaseFixture
   attachments: FakeAttachments
   plugin: { dispose(): Promise<void> }
   session: { id: string }
+  /** The folder the live session runs in; it is no project until the test or the agent makes it one. */
+  folder: string
   /** Emit one session event for the live session. */
   emit(type: string, data: Record<string, unknown>): void
   /** Call a DSH tool on behalf of the live session's agent. */
@@ -72,8 +86,8 @@ afterEach(async () => {
 })
 
 /**
- * Mount the components, a fake attachment service, a fake agent registry that reports session `s1` as live, and the
- * chat references plugin.
+ * Mount the components, a fake attachment service, a fake agent registry that reports session `s1` as live in a fresh
+ * folder, and the chat references plugin.
  * @returns the fixture.
  */
 async function start(): Promise<ChatFixture> {
@@ -81,6 +95,8 @@ async function start(): Promise<ChatFixture> {
   cleanups.push(() => fixture.dispose())
   const attachments = new FakeAttachments((name, content) => fixture.writeFile(name, content))
   fixture.context.provide('attachments', attachments)
+  const folder = await fixture.project.newProjectFolder('chat')
+  fixture.services.chats.open('s1', folder)
   const session = { id: 's1' }
   const agent = { id: 's1', session, options: {} }
   fixture.context.provide('agents', { get: (id: string) => (id === 's1' ? agent : undefined), roots: () => [agent] })
@@ -88,7 +104,7 @@ async function start(): Promise<ChatFixture> {
   await plugin.await()
   let calls = 0
   return {
-    fixture, attachments, plugin, session,
+    fixture, attachments, plugin, session, folder,
     emit(type, data) {
       fixture.context.emit('session/event', session as never, { type, data } as never)
     },
@@ -115,11 +131,11 @@ function textOf(message: UserMessage | undefined): string {
 
 describe('mention expansion', () => {
   it('appends a dv-mentions message that reads the character from the project\'s current state, after an undo too', async () => {
-    const { fixture, preStep } = await start()
+    const chat = await start()
+    const { fixture, folder } = chat
     const session = brandString<SessionId>('s1')
     const user: RecordOrigin = { actor: 'user', surface: 'canvas', session: null, turn: null, tool_call: null, intent: 'set up' }
-    const info = await fixture.project.createProject('mentions', user)
-    fixture.project.bindSession(session, info.id)
+    const info = await fixture.project.createProject(folder, 'mentions', user)
     const picture = await fixture.project.run({
       ...user, project: info.id, operation: 'asset.import', inputs: [],
       params: { path: fixture.writeFile('face.png'), mime: 'image/png' },
@@ -133,7 +149,7 @@ describe('mention expansion', () => {
       project: info.id, operation: 'character.update', inputs: reference, params: { character: 'c1', name: 'Lead renamed' },
     })
 
-    const messages = await preStep('make @[Lead](dv:character/c1) wave')
+    const messages = await chat.preStep('make @[Lead](dv:character/c1) wave')
     const assets = picture.outputs.join(', ')
     expect(messages).toHaveLength(2)
     expect(messages[1]?.source).toMatchObject({ kind: 'dv-mentions' })
@@ -141,15 +157,28 @@ describe('mention expansion', () => {
     // After an undo of the update, the mention reads version 1 again.
     await fixture.project.undo(info.id)
     expect(fixture.project.getState(info.id).components.character[brandString<CharacterId>('c1')]).toHaveLength(1)
-    expect(textOf((await preStep('make @[Lead](dv:character/c1) wave'))[1])).toContain(`character c1@1, reference assets [${assets}]`)
+    expect(textOf((await chat.preStep('make @[Lead](dv:character/c1) wave'))[1])).toContain(`character c1@1, reference assets [${assets}]`)
     expect(update.record?.status).toBe('done')
     // A message without mentions enters unchanged.
-    expect(await preStep('hello')).toHaveLength(1)
+    expect(await chat.preStep('hello')).toHaveLength(1)
+  })
+
+  it('expands a mention in a chat whose folder is no project to the no-project line, even when a project made the asset', async () => {
+    const chat = await start()
+    const { fixture } = chat
+    const user: RecordOrigin = { actor: 'user', surface: 'canvas', session: null, turn: null, tool_call: null, intent: 'set up' }
+    const info = await fixture.project.createProject(await fixture.project.newProjectFolder('elsewhere'), 'elsewhere', user)
+    const picture = await fixture.project.run({
+      ...user, project: info.id, operation: 'asset.import', inputs: [], params: { path: fixture.writeFile('face.png'), mime: 'image/png' },
+    })
+    const messages = await chat.preStep(`look at @[face](dv:asset/${String(picture.outputs[0])})`)
+    expect(textOf(messages[1])).toBe(
+      `The user referenced these project items:\n- face (dv:asset/${String(picture.outputs[0])}): this conversation has no project yet; call dv_proj_create first`,
+    )
   })
 
   it('removes the expansion and the image import on disposal', async () => {
     const { fixture, plugin, preStep } = await start()
-    await fixture.project.createProject('p', { actor: 'user', surface: 'canvas', session: null, turn: null, tool_call: null, intent: 'set up' })
     expect(await preStep('@[a](dv:asset/none)')).toHaveLength(2)
     await plugin.dispose()
     expect(fixture.context.get('dvChatReferences')).toBeUndefined()
@@ -158,11 +187,11 @@ describe('mention expansion', () => {
 })
 
 describe('chat attachments', () => {
-  it('imports the images a user attached in a bound chat as project assets and puts them on the canvas', async () => {
+  it('imports the images a user attached in a project chat as project assets and puts them on the canvas', async () => {
     const { fixture, attachments, emit, callAs } = await start()
     const image = await attachments.saveImage({ data: Buffer.from('chat-image'), mediaType: 'image/png', name: 'cat.png' })
     const message = { source: { kind: 'user' }, content: [{ type: 'image', attachment: image }] }
-    // Without a bound project the image stays in the chat only.
+    // While the chat folder is no project the image stays in the chat only.
     emit('user/message', message)
     const created = await callAs('dv_proj_create', { title: 'dance' })
     if (created.isError) throw new Error(created.error.message)
@@ -179,7 +208,27 @@ describe('chat attachments', () => {
     })])
     const asset = imported[0]?.outputs[0] as AssetId
     expect(fixture.assets.read(asset).toString()).toBe('chat-image')
-    expect(fixture.project.getState(projectId).components.asset.placed).toEqual([asset])
+    expect(placedOf(fixture.project.getState(projectId))).toEqual([asset])
+  })
+
+  it('imports a first message\'s image into the project that the chat\'s send made of its folder before the message', async () => {
+    const chat = await start()
+    const { fixture, attachments, folder } = chat
+    const handlers = new ApiHandlers({ project: fixture.project, assets: fixture.assets })
+    const made = await handlers.createProject({ folder, session: 's1' })
+    expect(await handlers.createProject({ folder, session: 's1' })).toEqual(made)
+    expect(fixture.project.sessionProject(brandString<SessionId>('s1'))).toBe(made.id)
+    const image = await attachments.saveImage({ data: Buffer.from('first-image'), mediaType: 'image/png', name: 'cat.png' })
+    chat.emit('user/message', { source: { kind: 'user' }, content: [{ type: 'image', attachment: image }] })
+    const timeline = await chat.callAs('dv_timeline_create', { reason: 'order', assets: [] })
+    if (timeline.isError) throw new Error(timeline.error.message)
+    const projectId = brandString<ProjectId>(made.id)
+    expect(fixture.project.listProjects().map(info => info.id)).toEqual([projectId])
+    const history = fixture.project.listHistory({ project: projectId })
+    expect(history.map(entry => [entry.record.operation, entry.record.surface, entry.record.session]))
+      .toEqual([['timeline.create', 'chat', 's1'], ['asset.import', 'chat', 's1'], ['proj.create', 'chat', 's1']])
+    const [asset] = placedOf(fixture.project.getState(projectId))
+    expect(fixture.assets.read(asset as AssetId).toString()).toBe('first-image')
   })
 
   it('imports the other files a user attached from their host paths, with the media type their extension names', async () => {
@@ -202,7 +251,7 @@ describe('chat attachments', () => {
     ])
     const assets = imported.flatMap(record => record.outputs as AssetId[])
     expect(assets.map(asset => fixture.assets.read(asset).toString())).toEqual(Object.values(contents))
-    expect(fixture.project.getState(projectId).components.asset.placed).toEqual(assets)
+    expect(placedOf(fixture.project.getState(projectId))).toEqual(assets)
   })
 
   it('imports nothing for a file the DSH attachment store keeps off this machine, and the next tool call still runs', async () => {
@@ -230,7 +279,7 @@ describe('chat attachments', () => {
     const places = () => fixture.project.listHistory({ project: projectId, operation: 'asset.place' }).map(entry => entry.record)
     await expect.poll(() => places().length).toBe(1)
     expect(places()[0]).toMatchObject({ actor: 'user', surface: 'chat', session: 's1', inputs: [expect.objectContaining({ role: 'asset', resolved_asset: asset })] })
-    expect(fixture.project.getState(projectId).components.asset.placed).toEqual([asset])
+    expect(placedOf(fixture.project.getState(projectId))).toEqual([asset])
     // A second mention of an asset already on the canvas writes nothing.
     emit('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text }] })
     await new Promise(resolve => setTimeout(resolve, 50))
@@ -249,6 +298,6 @@ describe('chat attachments', () => {
     await fixture.project.undo(projectId)
     await fixture.project.run({ ...user, project: projectId, operation: 'asset.import', inputs: [], params: { path: fixture.writeFile('new.png'), mime: 'image/png' } })
     emit('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: `use @[old.png](dv:asset/${asset})` }] })
-    await expect.poll(() => fixture.project.getState(projectId).components.asset.placed).toEqual([asset])
+    await expect.poll(() => placedOf(fixture.project.getState(projectId))).toEqual([asset])
   })
 })

@@ -18,21 +18,12 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type { TimelineId } from '@dv/timeline/types'
 import type { CenterTarget } from '@dv/ui-shell/contract'
-import type { WireProject, WireWorkspaces } from '@dv/ui-kit/types.ts'
+import type { WireProject } from '@dv/ui-kit/types.ts'
 import { fixtureState, scriptedFetch } from '../../ui-kit/tests/fixture.client.tsx'
 
-const LINKS: WireWorkspaces = {
-  entry_path: '/dv/entry',
-  projects: [
-    { id: 'p1', title: 'Launch film', created_at: '2026-01-05T12:00:00Z', path: '/dv/p1', workspace_id: 'ws-p1' },
-    { id: 'p2', title: 'Music video', created_at: '2026-02-05T12:00:00Z', path: '/dv/p2', workspace_id: 'ws-p2' },
-  ],
-  bindings: {},
-}
-
 const PROJECTS: WireProject[] = [
-  { id: 'p2', title: 'Music video', created_at: '2026-02-05T12:00:00Z' },
-  { id: 'p1', title: 'Launch film', created_at: '2026-01-05T12:00:00Z' },
+  { id: 'p2', title: 'Music video', created_at: '2026-02-05T12:00:00Z', path: '/dv/p2' },
+  { id: 'p1', title: 'Launch film', created_at: '2026-01-05T12:00:00Z', path: '/dv/p1' },
 ]
 
 /** A mounted workspace and what the tests drive and read. */
@@ -74,19 +65,20 @@ export async function mountWorkspace(hash: string): Promise<Workspace> {
   document.documentElement.lang = 'zh-CN'
   vi.resetModules()
   const state = fixtureState()
-  state.components.timeline.timelines.push({ id: 't2' as TimelineId, name: '片尾', clips: [] })
+  state.components.timeline.timelines.push({ id: 't2' as TimelineId, name: '片尾', clips: [], sounds: [], sound_track_names: [], muted_sound_tracks: [], video_track_volumes: [], sound_track_volumes: [], muted_video_tracks: [], track_order: ['video', 'sound'] })
   const { fetch } = scriptedFetch({ state, projects: PROJECTS })
   const summaries: Array<Record<string, string>> = []
   const json = (body: unknown): Promise<Response> => Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
   vi.stubGlobal('fetch', ((input, init) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, 'http://host')
-    if (url.pathname === '/api/dv/workspaces') return json(LINKS)
     if (url.pathname === '/api/dv/projects/summary') {
       summaries.push(Object.fromEntries(url.searchParams))
       return json([])
     }
     return fetch(input, init)
   }) satisfies typeof globalThis.fetch)
+  // The canvas holds its agent stream open; jsdom has no EventSource, and no test here sends on that stream.
+  vi.stubGlobal('EventSource', class extends EventTarget { close(): void {} })
   const shell = await import('../src/client/index.ts')
   const timeline = await import('../../ui-timeline/src/client/index.ts')
   const canvas = await import('../../ui-canvas/src/client/index.ts')
@@ -118,8 +110,8 @@ export async function mountWorkspace(hash: string): Promise<Workspace> {
     draft.phase = 'ready'
     draft.items = [
       { workspaceId: 'ws-entry' as WorkspaceId, path: '/dv/entry', title: 'DreamVerse', sessionIds: [], createdAt: '', updatedAt: '' },
-      { workspaceId: 'ws-p1' as WorkspaceId, path: '/dv/p1', title: 'Launch film', sessionIds: ['s1' as SessionId], createdAt: '', updatedAt: '' },
-      { workspaceId: 'ws-p2' as WorkspaceId, path: '/dv/p2', title: 'Music video', sessionIds: ['s2' as SessionId], createdAt: '', updatedAt: '' },
+      { workspaceId: 'p1' as WorkspaceId, path: '/dv/p1', title: 'Launch film', sessionIds: ['s1' as SessionId], createdAt: '', updatedAt: '' },
+      { workspaceId: 'p2' as WorkspaceId, path: '/dv/p2', title: 'Music video', sessionIds: ['s2' as SessionId], createdAt: '', updatedAt: '' },
     ]
   })
   await runtime.declare({

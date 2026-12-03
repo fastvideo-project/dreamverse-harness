@@ -5,10 +5,10 @@
  * @module @dv/ui-kit/api
  */
 import type {
-  CanvasLayout, HistoryQuery, OperationCheck, OperationRequest, ProjectEvent,
+  HistoryQuery, OperationCheck, OperationRequest, ProjectEvent,
   ProjectInfo, ProjectRecord, SummaryQuery, WireHistory, WireLine, WireModelEntry,
   WireOperation, WireProject, WireProjectCover, WireProjectSummary,
-  WireSession, WireState, WireWorkspaces,
+  WireState,
 } from './types.ts'
 import type { WireTaskLabels } from './tool-labels.ts'
 
@@ -147,17 +147,38 @@ function isProjectSummary(value: unknown): value is WireProjectSummary {
     && isStringOrNull(fields['edited_at'])
 }
 
-/** Every `/api/dv` call of the browser: project state, operations, task labels, history, undo and redo, layout, workspaces. */
+/** Metadata of a skill saved in the user's persistent library. */
+export interface UserSkillEntry {
+  name: string
+  description: string
+  modelInvocable: boolean
+}
+
+/** Every `/api/dv` call of the browser: projects, project state, operations, task labels, history, undo and redo, and asset imports. */
 export class DvClient {
   constructor(private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init)) {}
 
+  /** @returns the saved user skill library, including before the first chat exists. */
+  listUserSkills(): Promise<UserSkillEntry[]> {
+    return this.get('/api/dv/skills', {})
+  }
+
+  /** @param file - Markdown instructions or a ZIP bundle with one SKILL.md.
+   * @returns installed metadata after the server commits the bundle.
+   */
+  async uploadUserSkill(file: File): Promise<UserSkillEntry> {
+    const response = await this.fetchImpl(`/api/dv/skills/upload?${new URLSearchParams({ filename: file.name })}`, {
+      method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file,
+    })
+    return decode<UserSkillEntry>(response)
+  }
+
   /**
    * @param signal - cancels the request.
-   * @param session - the chat session the view sits beside; its bound project comes first, flagged `current`.
    * @returns every project, newest first.
    */
-  listProjects(signal?: AbortSignal, session: string | null = null): Promise<WireProject[]> {
-    return this.get('/api/dv/projects', session === null ? {} : { session }, signal)
+  listProjects(signal?: AbortSignal): Promise<WireProject[]> {
+    return this.get('/api/dv/projects', {}, signal)
   }
 
   /**
@@ -180,7 +201,7 @@ export class DvClient {
 
   /**
    * Create a project.
-   * @param title - the project title.
+   * @param title - the project title; the host adds the smallest free number from 2 when another project has it.
    * @param surface - where the gesture came from.
    * @returns the project's identity.
    */
@@ -201,9 +222,9 @@ export class DvClient {
   /**
    * Delete a project.
    * @param project - the project.
-   * @returns the Workspace the project was linked to, for the caller to remove; null when none.
+   * @returns the acknowledgement; the project's Workspace is unregistered and its folder stays.
    */
-  deleteProject(project: string): Promise<{ ok: boolean; workspace_id: string | null }> {
+  deleteProject(project: string): Promise<{ ok: boolean }> {
     return this.post('/api/dv/projects/delete', { project })
   }
 
@@ -321,71 +342,36 @@ export class DvClient {
   }
 
   /**
-   * @param project - the project.
-   * @returns the project's stored canvas layout.
-   */
-  async getLayout(project: string): Promise<CanvasLayout> {
-    const layout = await this.get<Partial<CanvasLayout>>('/api/dv/layout', { project })
-    return { positions: layout.positions ?? {}, viewport: layout.viewport ?? null }
-  }
-
-  /**
-   * Merge node positions into the project's canvas layout and store the viewport.
-   * @param project - the project.
-   * @param patch - the positions moved since the last save, and the viewport.
-   * @returns the stored layout.
-   */
-  updateLayout(project: string, patch: Partial<CanvasLayout>): Promise<CanvasLayout> {
-    return this.post('/api/dv/layout', { project, ...patch })
-  }
-
-  /**
-   * Put assets on the project's canvas (`asset.place`), or take them off it (`asset.unplace`);
-   * the assets stay in the asset pool either way.
+   * Put assets on the project's canvas (`asset.place`).
    * @param project - the project.
    * @param assetIds - the assets.
-   * @param on - true to put them on the canvas, false to take them off.
    * @param session - the chat session the view sits beside, recorded as the record's `session`.
    * @returns the record.
    */
-  placeOnCanvas(project: string, assetIds: string[], on: boolean, session: string | null = null): Promise<ProjectRecord> {
+  placeOnCanvas(project: string, assetIds: string[], session: string | null = null): Promise<ProjectRecord> {
     return this.runOperation({
-      project, operation: on ? 'asset.place' : 'asset.unplace', surface: 'canvas', inputs: assetIds.map(ref => ({ role: 'asset', ref })),
+      project, operation: 'asset.place', surface: 'canvas', inputs: assetIds.map(ref => ({ role: 'asset', ref })),
       ...session === null ? {} : { session },
     })
   }
 
-  /** @returns every project with its directory and Workspace, and the saved chat session bindings. */
-  listWorkspaces(): Promise<WireWorkspaces> {
-    return this.get('/api/dv/workspaces', {})
-  }
-
   /**
-   * Record the Workspace created for a project.
-   * @param project - the project.
-   * @param workspaceId - the Workspace.
-   * @returns the acknowledgement.
+   * Make an empty folder in the DreamVerse folder for a chat that has no project yet.
+   * @param name - the folder name, such as the localized "Untitled project".
+   * @returns the folder.
    */
-  linkWorkspace(project: string, workspaceId: string): Promise<{ ok: boolean }> {
-    return this.post('/api/dv/workspaces', { project, workspace_id: workspaceId })
+  untitledFolder(name: string): Promise<{ path: string }> {
+    return this.post('/api/dv/projects/untitled', { name })
   }
 
   /**
-   * Bind a chat session to a project.
+   * Make a chat session's folder a project, titled after the folder's name; a folder that is a project already stays as it is.
+   * @param folder - the session's working directory.
    * @param session - the chat session.
-   * @param project - the project.
-   * @returns the acknowledgement.
+   * @returns the project's identity.
    */
-  bindSession(session: string, project: string): Promise<{ ok: boolean }> {
-    return this.post('/api/dv/workspaces/bind', { session, project })
-  }
-
-  /**
-   * @param project - the project.
-   * @returns the project's saved chat sessions.
-   */
-  listSessions(project: string): Promise<WireSession[]> {
-    return this.get('/api/dv/workspaces/sessions', { project })
+  createChatProject(folder: string, session: string): Promise<ProjectInfo> {
+    return this.post('/api/dv/projects', { folder, session })
   }
 
   /**
@@ -422,6 +408,27 @@ export class DvClient {
     }
     const timer = setInterval(() => { onChange(null) }, pollMs)
     return () => { clearInterval(timer) }
+  }
+
+  /**
+   * Follow changes of the model catalog through the page's shared `EventSource` of a project; without `EventSource`,
+   * or behind a proxy that buffers the stream, `onChange` is never called.
+   * @param project - the project whose stream carries the `models` events.
+   * @param onChange - called after each change of the catalog.
+   * @returns a function that stops following.
+   */
+  subscribeModels(project: string, onChange: () => void): () => void {
+    if (typeof EventSource !== 'function') return () => {}
+    const handler = (): void => { onChange() }
+    const shared = acquireEventSource(project)
+    shared.source.addEventListener('models', handler)
+    let stopped = false
+    return () => {
+      if (stopped) return
+      stopped = true
+      shared.source.removeEventListener('models', handler)
+      releaseEventSource(project, shared)
+    }
   }
 
   private async get<T>(path: string, query: Record<string, string>, signal?: AbortSignal): Promise<T> {

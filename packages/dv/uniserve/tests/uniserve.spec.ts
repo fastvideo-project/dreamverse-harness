@@ -24,6 +24,7 @@ import DvFfmpeg from '@dv/ffmpeg'
 import DvModels, { type ModelEntry, type RenderRequest, type RenderStreamEvent, type TaskOfPrimitive } from '@dv/models'
 import DvProject from '@dv/project'
 import { afterEach, describe, expect, it } from 'vitest'
+import { provideChatServices } from '../../project/tests/workspaces.ts'
 import * as Uniserve from '../src/index.ts'
 
 /** The reference image of the opt-in run against a running server. */
@@ -170,9 +171,9 @@ async function start(baseUrl: string): Promise<Context> {
   const rows: string[] = []
   const plugins = [
     ['skills', 'SkillRegistry', []],
-    ['dv-project', 'DvProject', [`root: ${join(dir, 'projects')}`, `sessionRoot: ${join(dir, 'sessions')}`]],
+    ['dv-project', 'DvProject', [`projectsFolder: ${join(dir, 'projects')}`]],
     ['dv-ffmpeg', 'DvFfmpeg', [`ffmpegPath: ${FFMPEG}`, `ffprobePath: ${FFPROBE}`]],
-    ['dv-asset-pool', 'DvAssetPool', [`root: ${join(dir, 'assets')}`]],
+    ['dv-asset-pool', 'DvAssetPool', []],
     ['dv-models', 'DvModels', []],
     ['dv-uniserve', 'Uniserve', [`baseUrl: ${baseUrl}`]],
   ] as const
@@ -182,10 +183,13 @@ async function start(baseUrl: string): Promise<Context> {
   }
   writeFileSync(join(dir, 'cordis.yml'), `${rows.join('\n')}\n`)
   const ctx = new Context()
+  provideChatServices(ctx)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(join(dir, 'cordis.yml')).href } })
   await ctx.loader.await()
+  const origin = { actor: 'user', surface: 'api', session: null, turn: null, tool_call: null, intent: 'create' } as const
+  await ctx.dvProject.createProject(await ctx.dvProject.newProjectFolder('render'), 'render', origin)
   cleanups.push(async () => {
     await ctx.fiber.dispose()
     rmSync(dir, { recursive: true, force: true })
@@ -212,14 +216,16 @@ async function collect(stream: AsyncIterable<RenderStreamEvent>): Promise<Render
   return events
 }
 
-/** Import bytes into the asset pool under a MIME type. */
+/** Import bytes into the asset pool, in the folder of the fixture's project, under a MIME type. */
 function importAsset(ctx: Context, bytes: Buffer, mime: string): AssetId {
-  return ctx.dvAssetPool.importAsset(bytes, { mime, name: 'asset' }, null)
+  const [project] = ctx.dvProject.listProjects()
+  if (project === undefined) throw new Error('The fixture has no project.')
+  return ctx.dvAssetPool.importAsset(project.id, bytes, { mime, name: 'asset' }, null)
 }
 
 /** A five-second 16:9 768p render request with the given input assets and `extra` values. */
 function request(references: AssetId[], firstFrame: AssetId | null, extra: Record<string, unknown> = {}): RenderRequest {
-  return { prompt: '<Picture 1> smiles', references, firstFrame, frameWidth: 1344, frameHeight: 768, numFrames: 124, seed: 7, extra }
+  return { prompt: '<Picture 1> smiles', references, firstFrame, lastFrame: null, frameWidth: 1344, frameHeight: 768, numFrames: 124, seed: 7, extra }
 }
 
 /** The `data:` URI of bytes under a MIME type. */
@@ -276,6 +282,8 @@ describe.skipIf(!HAS_FFMPEG)('dv-uniserve', () => {
     ])
     expect(await entry.validateGenerationRequest({ ...request([image], audios[0] ?? image), prompt: '@[first frame](dv:input/first_frame) smiles' }))
       .toEqual([`Its first_frame input takes assets of type image; asset ${String(audios[0])} is of type audio.`])
+    expect(await entry.validateGenerationRequest({ ...request([image], null), lastFrame: image }))
+      .toEqual(['It takes no last_frame input; this shot has 1.'])
   })
 
   it('renders through POST /v1/videos/sync with labeled citations and data URIs, and yields the last frame and timings', async () => {
@@ -326,6 +334,18 @@ describe.skipIf(!HAS_FFMPEG)('dv-uniserve', () => {
     const plain = await collect(fasth3(ctx).render(request([image], null)))
     expect(plain.slice(1).map(event => event.kind === 'chunk' ? 'chunk' : event)).toEqual([
       { kind: 'video_start', mime: 'video/mp4' }, 'chunk', { kind: 'done', timings: {} },
+    ])
+  })
+
+  it('keeps the video and its valid timings when x-stage-durations is not JSON', async () => {
+    const rendered = await sampleVideo(false)
+    const fake = await startFakeServer(rendered)
+    const ctx = await start(fake.url)
+    const image = importAsset(ctx, Buffer.from('IMG1'), 'image/png')
+    fake.video = { status: 200, headers: { 'content-type': 'video/mp4', 'x-inference-time-s': '6.282', 'x-stage-durations': '{denoising: 4' }, body: rendered }
+    const events = await collect(fasth3(ctx).render(request([image], null)))
+    expect(events.slice(1)).toEqual([
+      { kind: 'video_start', mime: 'video/mp4' }, { kind: 'chunk', bytes: rendered }, { kind: 'done', timings: { inference_s: 6.282 } },
     ])
   })
 
@@ -383,11 +403,11 @@ describe.skipIf(!HAS_FFMPEG)('dv-uniserve', () => {
   it.skipIf(REAL_SERVER === undefined || !existsSync(REAL_REFERENCE))('renders a real five-second shot against the running server', async () => {
     const ctx = await start(REAL_SERVER as string)
     const facts = await fasth3(ctx).facts()
-    const [width, height] = facts.frameSizes['16:9']?.['768p'] ?? [0, 0]
+    const [width, height] = facts.frameSizes?.['16:9']?.['768p'] ?? [0, 0]
     const events = await collect(fasth3(ctx).render({
       prompt: 'The scene in <Picture 1> comes to life: the camera slowly pushes in while soft ambient sound plays.',
-      references: [importAsset(ctx, readFileSync(REAL_REFERENCE), 'image/png')], firstFrame: null, frameWidth: width, frameHeight: height,
-      numFrames: facts.numFramesByDurationSec['5'] ?? 0, seed: 1, extra: {},
+      references: [importAsset(ctx, readFileSync(REAL_REFERENCE), 'image/png')], firstFrame: null, lastFrame: null, frameWidth: width, frameHeight: height,
+      numFrames: facts.numFramesByDurationSec?.['5'] ?? 0, seed: 1, extra: {},
     }))
     expect(events.map(event => event.kind)).toEqual(['last_frame', 'video_start', 'chunk', 'done'])
   }, 600_000)

@@ -15,7 +15,7 @@ import SkillRegistry from '@deepseek-ai/dsh-skill'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import DvModels, { formatModelKey, modelKey, servesTask, type ModelEntry, type RenderModelFacts, type TaskId } from '../src/index.ts'
+import DvModels, { formatModelKey, modelKey, renderTimings, servesTask, type ModelEntry, type RenderModelFacts, type TaskId } from '../src/index.ts'
 
 /** The facts every fake entry reports. */
 const FACTS: RenderModelFacts = {
@@ -26,7 +26,7 @@ const FACTS: RenderModelFacts = {
 /** A fake entry of one model of one provider serving one video task; its schema names the task. */
 function entry(task: TaskId, provider: string, model: string): ModelEntry {
   return {
-    modality: 'video', task, provider, model, description: `${model} for ${task}`,
+    modality: 'video', task, provider, hosting: provider === 'other' ? 'managed' : 'self-hosted', model, description: `${model} for ${task}`,
     facts: () => Promise.resolve(FACTS),
     schema: () => Promise.resolve({ inputs: task === 'ref2v' ? { reference: { media_types: ['image'] } } : {}, extra: {} }),
     validateGenerationRequest: () => Promise.resolve([]),
@@ -136,26 +136,26 @@ describe('dvModels', () => {
     const all = await call(ctx, 'dv_models_list', {})
     if (all.isError) throw new Error(all.error.message)
     expect(all.value).toEqual([
-      { modality: 'video', task: 't2v', provider: 'test', model: 'alpha', description: 'alpha for t2v' },
-      { modality: 'video', task: 'ref2v', provider: 'test', model: 'alpha', description: 'alpha for ref2v' },
-      { modality: 'video', task: 't2v', provider: 'other', model: 'beta', description: 'beta for t2v' },
+      { modality: 'video', task: 't2v', provider: 'test', hosting: 'self-hosted', model: 'alpha', description: 'alpha for t2v' },
+      { modality: 'video', task: 'ref2v', provider: 'test', hosting: 'self-hosted', model: 'alpha', description: 'alpha for ref2v' },
+      { modality: 'video', task: 't2v', provider: 'other', hosting: 'managed', model: 'beta', description: 'beta for t2v' },
     ])
     const refs = await call(ctx, 'dv_models_list', { task: 'ref2v' })
     if (refs.isError) throw new Error(refs.error.message)
-    expect(refs.value).toEqual([{ modality: 'video', task: 'ref2v', provider: 'test', model: 'alpha', description: 'alpha for ref2v' }])
+    expect(refs.value).toEqual([{ modality: 'video', task: 'ref2v', provider: 'test', hosting: 'self-hosted', model: 'alpha', description: 'alpha for ref2v' }])
   })
 
   it('lists the catalog as dv_models_get answers each entry, with schema null for a backend it cannot reach', async () => {
     const ctx = await start()
     ctx.dvModels.register({ ...entry('t2v', 'down', 'gamma'), schema: () => Promise.reject(new Error('connection refused')) })
     expect(await ctx.dvModels.catalog()).toEqual([
-      { modality: 'video', task: 't2v', provider: 'test', model: 'alpha', description: 'alpha for t2v', schema: { inputs: {}, extra: {} } },
+      { modality: 'video', task: 't2v', provider: 'test', hosting: 'self-hosted', model: 'alpha', description: 'alpha for t2v', schema: { inputs: {}, extra: {} } },
       {
-        modality: 'video', task: 'ref2v', provider: 'test', model: 'alpha', description: 'alpha for ref2v',
+        modality: 'video', task: 'ref2v', provider: 'test', hosting: 'self-hosted', model: 'alpha', description: 'alpha for ref2v',
         schema: { inputs: { reference: { media_types: ['image'] } }, extra: {} },
       },
-      { modality: 'video', task: 't2v', provider: 'other', model: 'beta', description: 'beta for t2v', schema: { inputs: {}, extra: {} } },
-      { modality: 'video', task: 't2v', provider: 'down', model: 'gamma', description: 'gamma for t2v', schema: null },
+      { modality: 'video', task: 't2v', provider: 'other', hosting: 'managed', model: 'beta', description: 'beta for t2v', schema: { inputs: {}, extra: {} } },
+      { modality: 'video', task: 't2v', provider: 'down', hosting: 'self-hosted', model: 'gamma', description: 'gamma for t2v', schema: null },
     ])
   })
 
@@ -165,7 +165,7 @@ describe('dvModels', () => {
     ctx.dvModels.register({ ...entry('t2v', 'slow', 'delta'), schema: () => new Promise(() => {}) })
     const listed = ctx.dvModels.catalog()
     await vi.advanceTimersByTimeAsync(5000)
-    expect((await listed).at(-1)).toEqual({ modality: 'video', task: 't2v', provider: 'slow', model: 'delta', description: 'delta for t2v', schema: null })
+    expect((await listed).at(-1)).toEqual({ modality: 'video', task: 't2v', provider: 'slow', hosting: 'self-hosted', model: 'delta', description: 'delta for t2v', schema: null })
     vi.useRealTimers()
   })
 
@@ -174,7 +174,7 @@ describe('dvModels', () => {
     const result = await call(ctx, 'dv_models_get', { modality: 'video', task: 'ref2v', provider: 'test', model: 'alpha' })
     if (result.isError) throw new Error(result.error.message)
     expect(result.value).toEqual({
-      modality: 'video', task: 'ref2v', provider: 'test', model: 'alpha', description: 'alpha for ref2v',
+      modality: 'video', task: 'ref2v', provider: 'test', hosting: 'self-hosted', model: 'alpha', description: 'alpha for ref2v',
       schema: { inputs: { reference: { media_types: ['image'] } }, extra: {} },
     })
     const unknown = await call(ctx, 'dv_models_get', { modality: 'video', task: 'ref2v', provider: 'other', model: 'beta' })
@@ -203,6 +203,13 @@ describe('dvModels', () => {
     expect(() => ctx.dvModels.resolve(['t2v'], alpha)).toThrow('Unknown model "video/ref2v/test/alpha"; call dv_models_list for the models.')
     expect(() => ctx.dvModels.resolve(['t2v', 'ref2v'], { ...alpha, provider: 'other' }))
       .toThrow('Unknown model "video/ref2v/other/alpha"; call dv_models_list for the models.')
+  })
+
+  it('reads the timings of a rendered video from its timing headers, leaving out absent, malformed and non-finite values', () => {
+    expect(renderTimings(new Headers({ 'x-inference-time-s': '41.5', 'x-stage-durations': '{"denoise": 38.25, "decode": 3, "note": "text"}' })))
+      .toEqual({ inference_s: 41.5, denoise_s: 38.25, decode_s: 3 })
+    expect(renderTimings(new Headers({ 'x-inference-time-s': '41.5', 'x-stage-durations': '{denoise: 38' }))).toEqual({ inference_s: 41.5 })
+    expect(renderTimings(new Headers({ 'x-inference-time-s': 'soon' }))).toEqual({})
   })
 
   it('keeps a registration while the catalog holds an entry of one of the tasks, and disposes it with the last one', async () => {
@@ -265,10 +272,23 @@ describe('dvModels', () => {
     const listed = await call(ctx, 'dv_models_list', { provider: 'extra' })
     if (listed.isError) throw new Error(listed.error.message)
     expect(listed.value).toEqual([
-      { modality: 'video', task: 't2v', provider: 'extra', model: 'gamma', description: 'gamma for t2v', prompt_skill: 'gamma-prompting' },
+      { modality: 'video', task: 't2v', provider: 'extra', hosting: 'self-hosted', model: 'gamma', description: 'gamma for t2v', prompt_skill: 'gamma-prompting' },
     ])
     remove()
     expect(await ctx.skills.get('gamma-prompting')).toBeUndefined()
+  })
+
+  it('keeps a prompt skill that entries share registered once until the last of them is removed', async () => {
+    const ctx = await start()
+    const warnings: unknown[] = []
+    ctx.logger.exporter({ export: (message) => { if (message.type === 'warn') warnings.push(message.args[0]) } })
+    const removeT2v = ctx.dvModels.register({ ...entry('t2v', 'extra', 'gamma'), promptSkill: GAMMA_SKILL })
+    const removeRef2v = ctx.dvModels.register({ ...entry('ref2v', 'extra', 'gamma'), promptSkill: GAMMA_SKILL })
+    removeT2v()
+    expect((await ctx.skills.get('gamma-prompting'))?.content).toBe('# Gamma')
+    removeRef2v()
+    expect(await ctx.skills.get('gamma-prompting')).toBeUndefined()
+    expect(warnings).toEqual([])
   })
 
   it('registers the prompt skills of the entries when the skill registry mounts after them', async () => {

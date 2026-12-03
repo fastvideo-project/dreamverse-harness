@@ -39,11 +39,12 @@ DSH_PLAYWRIGHT_EXECUTABLE_PATH=/path/to/chrome-linux/chrome \
 
 | 故事文件 | 故事覆盖的内容 |
 | --- | --- |
-| [`tests/stories/canvas-timeline.e2e.ts`](tests/stories/canvas-timeline.e2e.ts) | 画布的适配、平移、缩放和节点编辑面板；编辑面板关闭后保留的选中、渲染新版本的反馈和新版本的未查看标记；节点编辑面板、对话媒体查看器和素材库预览的缩放过渡；版本和分镜计划的版本；时间线标签、播放、拆分、裁剪、重排、撤销和重做以及导出；没有分支控件、回到这一步 回到更早的状态并再往前移到之后的那一步，以及过期标记 |
-| [`tests/stories/assets.e2e.ts`](tests/stories/assets.e2e.ts) | 素材库面板：经文件选择器、拖放区和对话导入；项目的每个素材：导入的素材在其步骤被丢弃之后仍列出，渲染只在其步骤位于当前位置或之前时列出；预览；插入时间线和画布 |
-| [`tests/stories/history.e2e.ts`](tests/stories/history.e2e.ts) | 历史面板：行的顺序、名称、批准折叠、在画布或时间线上定位、实时更新、撤销、重做和 回到这一步 移动 当前 而不加行、当前 之后变灰的步骤被新编辑丢弃，以及 Ctrl+Z 和 Shift+Ctrl+Z |
-| [`tests/stories/chat.e2e.ts`](tests/stories/chat.e2e.ts) | 对话及其输入框：跨轮次立即成为历史步骤的智能体修改、撤销之后智能体的修改丢弃被撤销的步骤、在对话中确认、附上的图片、`@` 提及，以及模型请求收到的内容 |
+| [`tests/stories/canvas-timeline.e2e.ts`](tests/stories/canvas-timeline.e2e.ts) | 画布的适配、平移、缩放和节点编辑面板；每种节点的角把手调整大小、其宽高比、最小尺寸、存储和 `dv_canvas_read` 报告；编辑面板关闭后保留的选中、渲染新版本的反馈、加入同一节点的新版本及其版本画框和版本条，以及新版本的未查看标记；拖动和调整大小各为一步 移动节点 或 调整大小，撤销会还原它；智能体在有无打开画布时调用 `dv_canvas_node_position`；确认后从右键菜单 从画布移除，重新加载后保持、撤销能还原，以及两个打开的页面都看到智能体的 `dv_canvas_node_remove`；用 F2 重命名镜头、智能体用 `dv_canvas_node_rename` 重命名文本节点，名称经过重跑和重新加载仍保留，带 重命名为「…」 历史行和撤销，以及从右键菜单重命名；节点编辑面板、对话媒体查看器和素材库预览的缩放过渡；镜头节点；时间线标签、播放、拆分、裁剪、重排、撤销和重做以及导出；没有分支控件、回到这一步 回到更早的状态并再往前移到之后的那一步，以及过期标记 |
+| [`tests/stories/assets.e2e.ts`](tests/stories/assets.e2e.ts) | 素材库面板：经文件选择器、拖放区和对话导入；项目的每个素材：导入的素材在其步骤被丢弃之后仍列出，渲染只在其步骤位于当前位置或之前时列出；预览；插入时间线和画布；导入的 WAV 文件列在 音频 一组并显示时长，拖到声音轨道上被添加，拖到视频轨道上被拒绝 |
+| [`tests/stories/history.e2e.ts`](tests/stories/history.e2e.ts) | 历史面板：行的顺序、名称、在画布或时间线上定位、实时更新、撤销、重做和 回到这一步 移动 当前 而不加行、当前 之后变灰的步骤被新编辑丢弃，以及 Ctrl+Z 和 Shift+Ctrl+Z |
+| [`tests/stories/chat.e2e.ts`](tests/stories/chat.e2e.ts) | 对话及其输入框：跨轮次立即成为历史步骤的智能体修改、撤销之后智能体的修改丢弃被撤销的步骤、附上的图片、`@` 提及，以及模型请求收到的内容 |
 | [`tests/stories/navigation.e2e.ts`](tests/stories/navigation.e2e.ts) | 项目、对话、面板、重新加载、项目链接、浏览器历史和语言切换 |
+| [`tests/stories/project-updates.e2e.ts`](tests/stories/project-updates.e2e.ts) | 跨工具步骤、两步之间的画布导入和渲染结束、两轮之间的撤销时的项目状态消息和项目更新消息；每个智能体请求都以相同的请求字段延伸上一个请求 |
 
 -----
 
@@ -53,12 +54,12 @@ DSH_PLAYWRIGHT_EXECUTABLE_PATH=/path/to/chrome-linux/chrome \
 <details>
 <summary>实现内部——点击展开</summary>
 
-`tests/harness.ts` 中的 `bootHarness` 在测试进程里启动一个假 streaming_v2 后端和 DSH mock LLM 服务器，写出一个隔离的 DSH home，其 `video-harness` profile 列出 `@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app` 和 `@dv/bundle`（链接到本检出），并在一个空闲端口上启动 `apps/cli/src/bin.ts --profile video-harness`。它等待打印出的 token URL，用它换取会话 cookie，并返回一个 `/api/dv` 路由的 JSON 客户端，不经智能体即可准备项目。`close` 停止子进程和两个服务器，并删除临时目录。假后端用极小的画面回应，所以一次渲染不到一秒就完成；`playableVideos` 让它编码颜色随 prompt 变化的 VP9 视频，因为开源 Chromium 构建没有 H.264 解码器。`tests/scripted-model.ts` 中的 `startScriptedModel` 是一个兼容 OpenAI 的 chat-completions 服务器：第一条 `match` 符合最新用户消息的规则提供回复，所以一条消息可以连续驱动多次工具调用，`requests` 保留每个请求供断言使用。
+`tests/harness.ts` 中的 `bootHarness` 在测试进程里启动一个假 FastVideo 后端（`GET /v1/model_info` 和 `POST /v1/videos/sync`）和 DSH mock LLM 服务器，写出一个隔离的 DSH home，其 `video-harness` profile 列出 `@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app` 和 `@dv/bundle`（链接到本检出），并在一个空闲端口上启动 `apps/cli/src/bin.ts --profile video-harness`。它等待打印出的 token URL，用它换取会话 cookie，并返回一个 `/api/dv` 路由的 JSON 客户端，不经智能体即可准备项目。`close` 停止子进程和两个服务器，并删除临时目录。假后端用极小的画面回应，所以一次渲染不到一秒就完成；`playableVideos` 让它编码颜色随 prompt 变化的 VP9 视频，因为开源 Chromium 构建没有 H.264 解码器。`tests/scripted-model.ts` 中的 `startScriptedModel` 是一个兼容 OpenAI 的 chat-completions 服务器：第一条 `match` 符合最新用户消息的规则提供回复，所以一条消息可以连续驱动多次工具调用，步骤函数可以是异步的，以便在两步之间修改项目，`requests` 保留每个请求供断言使用。`CONTEXT_MESSAGE` 匹配 DSH 和 DreamVerse 作为上下文加入的用户消息，最新消息匹配会跳过它们。
 
 | 文件 | 内容 |
 | --- | --- |
 | [`tests/harness.ts`](tests/harness.ts) | `bootHarness`、`startFakeBackend`、`waitFor`、`escapeRegExp` 和 Playwright 导出 |
-| [`tests/scripted-model.ts`](tests/scripted-model.ts) | `startScriptedModel`、`textOf`、`assetIdOf` |
+| [`tests/scripted-model.ts`](tests/scripted-model.ts) | `startScriptedModel`、`textOf`、`assetIdOf`、`scheduledOf`、`CONTEXT_MESSAGE` |
 | [`tests/fake-backend-main.ts`](tests/fake-backend-main.ts) | 把假后端作为长期运行的进程启动，供手动浏览器测试使用 |
 | [`vitest.e2e.config.ts`](vitest.e2e.config.ts) | 故事测试配置：一次一个文件，测试超时 180 秒 |
 

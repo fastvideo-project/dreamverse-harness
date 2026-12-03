@@ -3,8 +3,9 @@
  * operation calls from the canvas and the timeline, the one history line that every edit joins, undo, the history,
  * the Fetch routes, and the event stream.
  */
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -17,7 +18,7 @@ import DvModels from '@dv/models'
 import type { AssetId, OperationSpec, ProjectEvent, ProjectId, ProjectRecord, RecordId, RecordOrigin, SessionId, TurnId } from '@dv/project'
 import { FakeModel, FFMPEG, startBase, type BaseFixture } from './support.ts'
 import { answer } from '../src/api.ts'
-import DvApi, { ApiRequestError, EVENTS_PATH, ROUTES, WORKSPACE_ROUTES, frameOf, mentionedAssets, messageOf, type ApiHandlers } from '../src/index.ts'
+import DvApi, { ApiRequestError, EVENTS_PATH, ROUTES, frameOf, mentionedAssets, messageOf, type ApiHandlers } from '../src/index.ts'
 
 /** Keeps the registered Fetch routes and admits every request. */
 class FakeConnection {
@@ -95,11 +96,11 @@ async function start(): Promise<Fixture> {
   const web = new FakeWebServer()
   base.context.provide('connection', connection)
   base.context.provide('webServer', web)
-  await base.context.plugin(DvApi, { keepaliveMs: 50, stateRoot: base.root }).await()
+  await base.context.plugin(DvApi, { keepaliveMs: 50, skillLibraryDir: join(tmpdir(), 'dv-api-unused-skills') }).await()
   let calls = 0
   const fixture: Fixture = {
     ...base, dvApi: base.context.dvApi, handlers: base.context.dvApi.api, connection, web,
-    newProject: async title => (await base.project.createProject(title, HUMAN)).id,
+    newProject: async title => (await base.project.createProject(await base.project.newProjectFolder(title), title, HUMAN)).id,
     agentImport: async (projectId, session, name) => {
       calls += 1
       const { record } = await base.project.run({
@@ -159,14 +160,11 @@ describe('dvApi', () => {
 
     const projects = fixture.handlers.listProjects()
     expect(projects.map(entry => entry.id)).toContain(projectId)
-    expect(projects.find(entry => entry.id === projectId)).toEqual({ id: projectId, title: 'demo', created_at: expect.any(String), current: false })
-    expect(projects.every(entry => !entry.current)).toBe(true)
-    // The project a chat session is bound to comes first and is marked, whatever its age.
-    const bound = (await fixture.call('dv_proj_create', { title: 'from chat' })).value as { project_id: string }
+    expect(projects.find(entry => entry.id === projectId)).toMatchObject({ id: projectId, title: 'demo', path: join(fixture.root, 'projects', 'demo') })
+    fixture.services.chats.open('anonymous', await fixture.project.newProjectFolder('from chat'))
+    await fixture.call('dv_proj_create', { title: 'from chat' })
     await fixture.newProject('newest')
-    expect(fixture.handlers.listProjects('anonymous').map(entry => [entry.title, entry.current])).toEqual([['from chat', true], ['newest', false], ['demo', false]])
-    expect(fixture.handlers.listProjects('').map(entry => entry.title)).toEqual(['newest', 'from chat', 'demo'])
-    expect(bound.project_id).toBe(fixture.project.sessionProject(brandString<SessionId>('anonymous')))
+    expect(fixture.handlers.listProjects().map(entry => entry.title)).toEqual(['newest', 'from chat', 'demo'])
     const made = await fixture.handlers.createProject({ title: 'from the timeline', surface: 'timeline' })
     expect(made).toMatchObject({ title: 'from the timeline', created_at: expect.any(String) })
     expect(fixture.handlers.getState(made.id).components.proj.records[0]).toMatchObject({ surface: 'timeline', actor: 'user', operation: 'proj.create' })
@@ -200,7 +198,7 @@ describe('dvApi', () => {
     fixture.project.registerComponent('inspect')
     fixture.project.registerOperation({
       name: SLOW, component: 'inspect', version: '1', description: 'Slow.', label: { zh: '慢操作', en: 'Slow step' }, params: {}, inputs: {},
-      outputs: [], confirm: 'never', deterministic: false, resource: 'none', summarize: () => 'slow', execute: () => Promise.resolve({ outputs: [] }),
+      outputs: [], deterministic: false, resource: 'none', summarize: () => 'slow', execute: () => Promise.resolve({ outputs: [] }),
     })
     const operations = fixture.handlers.listOperations()
     expect(operations.find(operation => operation.name === SLOW)?.label).toEqual({ zh: '慢操作', en: 'Slow step' })
@@ -230,12 +228,12 @@ describe('dvApi', () => {
     const b = await fixture.handlers.runOperation({ project: projectId, operation: 'asset.import', surface: 'timeline', params: { path: fixture.writeFile('b.mp4', 'B'), mime: 'video/mp4' } })
     const created = await fixture.handlers.runOperation({ project: projectId, operation: 'timeline.create', surface: 'timeline', params: { assets: [a.outputs[0], b.outputs[0]] } })
     expect(created.status).toBe('done')
-    const moved = await fixture.handlers.runOperation({ project: projectId, operation: 'timeline.clip_move', surface: 'timeline', intent: 'drag clip 2 before clip 1', params: { clip: 'cl2', to: 1 } })
-    expect(moved.intent).toBe('drag clip 2 before clip 1')
+    const moved = await fixture.handlers.runOperation({ project: projectId, operation: 'timeline.clip_move', surface: 'timeline', intent: 'drag clip 2 to 20 s', params: { clip: 'cl2', start_sec: 20 } })
+    expect(moved.intent).toBe('drag clip 2 to 20 s')
     const state = fixture.handlers.getState(projectId)
     expect(state.components.timeline.timelines[0]?.clips).toEqual([
-      { id: 'cl2', asset: b.outputs[0], source: null, in_sec: null, out_sec: null },
-      { id: 'cl1', asset: a.outputs[0], source: null, in_sec: null, out_sec: null },
+      { id: 'cl1', asset: a.outputs[0], source: null, in_sec: null, out_sec: null, start_sec: 0, track: 0 },
+      { id: 'cl2', asset: b.outputs[0], source: null, in_sec: null, out_sec: null, start_sec: 20, track: 0 },
     ])
     expect(state.components.proj.records.every(record => record.actor === 'user' && record.turn === null)).toBe(true)
 
@@ -244,7 +242,7 @@ describe('dvApi', () => {
     const held = new Promise<void>((resolve) => { release = resolve })
     const slow: OperationSpec = {
       name: SLOW, component: 'inspect', version: '1', description: 'Slow.', params: {}, inputs: {}, outputs: [{ role: 'note', type: 'text' }],
-      confirm: 'never', deterministic: false, resource: 'none', summarize: () => 'slow',
+      deterministic: false, resource: 'none', summarize: () => 'slow',
       execute: async (context) => { await held; return { outputs: [context.importAsset(Buffer.from('T'), { mime: 'text/plain', name: 't.txt' })] } },
     }
     fixture.project.registerComponent('inspect')
@@ -311,13 +309,24 @@ describe('dvApi', () => {
     const projectId = await fixture.newProject('demo')
     for (const path of Object.values(ROUTES)) expect(fixture.connection.routes.has(path)).toBe(true)
 
-    const projects = await call(fixture, ROUTES.projects, { query: { session: 'anonymous' } })
+    const projects = await call(fixture, ROUTES.projects)
     expect(projects.status).toBe(200)
     expect(JSON.stringify(projects.json)).toContain(projectId)
     const created = await call(fixture, ROUTES.projects, { method: 'POST', body: { title: 'posted', surface: 'canvas' } })
     expect(created.status).toBe(200)
-    expect(created.json).toMatchObject({ title: 'posted', id: expect.any(String), created_at: expect.any(String) })
+    expect(created.json).toMatchObject({ title: 'posted', path: join(fixture.root, 'projects', 'posted') })
     expect((await call(fixture, ROUTES.projects, { method: 'POST', body: {} })).status).toBe(400)
+    // A chat with no project gets a fresh empty folder whose name no other folder has.
+    expect(await call(fixture, ROUTES.untitled, { method: 'POST', body: { name: 'posted' } }))
+      .toEqual({ status: 200, json: { path: join(fixture.root, 'projects', 'posted 2') } })
+    expect(readdirSync(join(fixture.root, 'projects', 'posted 2'))).toEqual([])
+    expect((await call(fixture, ROUTES.untitled, { method: 'POST', body: {} })).status).toBe(400)
+    // The chat's folder becomes the project, titled after the folder; a second create keeps that one project.
+    const chatFolder = join(fixture.root, 'projects', 'posted 2')
+    const chatProject = await call(fixture, ROUTES.projects, { method: 'POST', body: { folder: chatFolder, session: 'anonymous' } })
+    expect(chatProject).toMatchObject({ status: 200, json: { title: 'posted 2', path: chatFolder } })
+    expect((await call(fixture, ROUTES.projects, { method: 'POST', body: { folder: chatFolder } })).json).toEqual(chatProject.json)
+    expect((await call(fixture, ROUTES.projects, { method: 'POST', body: { folder: '' } })).status).toBe(400)
 
     const missing = await call(fixture, ROUTES.state, { query: { project: 'nope' } })
     expect(missing.status).toBe(404)
@@ -334,7 +343,7 @@ describe('dvApi', () => {
     expect(Array.isArray(operations.json)).toBe(true)
     expect(await call(fixture, ROUTES.operation, { method: 'POST', body: { project: projectId, operation: 'no.such', surface: 'canvas' } }))
       .toMatchObject({ status: 404, json: { code: 'unknown_operation' } })
-    expect(Object.keys(ROUTES)).toEqual(['projects', 'projectSummaries', 'state', 'operations', 'tasks', 'operation', 'operationCheck', 'models', 'undo', 'redo', 'acceptStale', 'history'])
+    expect(Object.keys(ROUTES)).toEqual(['projects', 'untitled', 'projectSummaries', 'state', 'operations', 'tasks', 'operation', 'operationCheck', 'models', 'undo', 'redo', 'acceptStale', 'history'])
     for (const gone of ['/api/dv/branches/create', '/api/dv/branches/switch', '/api/dv/branches/rename']) {
       expect(fixture.connection.routes.has(gone)).toBe(false)
     }
@@ -497,7 +506,7 @@ describe('dvApi', () => {
     }
   })
 
-  it('streams project changes as server-sent events and refuses rejected or unknown requests', async () => {
+  it('streams project changes and model catalog changes as server-sent events, and refuses rejected or unknown requests', async () => {
     const fixture = await start()
     const projectId = await fixture.newProject('demo')
     const base = await fixture.web.listen()
@@ -533,6 +542,8 @@ describe('dvApi', () => {
     await readUntil('event: update')
     expect(text).toContain('event: record\ndata: {"kind":"record"')
     expect(text).not.toContain('event: branch')
+    fixture.context.effect(() => fixture.context.dvModels.register(new FakeModel()))
+    await readUntil('event: models\ndata: {}\n\n')
     await readUntil(': keepalive')
     controller.abort()
     await new Promise(resolve => setTimeout(resolve, 20))
@@ -556,6 +567,25 @@ describe('dvApi', () => {
     expect(mentionedAssets(fixture.project.getState(projectId), imports())).toEqual([...imported.outputs, ...later.outputs])
   })
 
+  it('lists every asset that the clips of a timeline\'s video tracks and its sounds play', async () => {
+    const fixture = await start()
+    const projectId = await fixture.newProject('demo')
+    // Assets stored outside any record, so only the timeline mentions them.
+    const shot = fixture.assets.importAsset(projectId, Buffer.from('shot'), { mime: 'video/mp4', name: 'shot.mp4' }, null)
+    const song = fixture.assets.importAsset(projectId, Buffer.from('song'), { mime: 'audio/mpeg', name: 'song.mp3' }, null)
+    const cut = fixture.assets.importAsset(projectId, Buffer.from('cut'), { mime: 'video/mp4', name: 'cut.mp4', durationSec: 2 }, null)
+    await fixture.handlers.runOperation({ project: projectId, operation: 'timeline.create', surface: 'timeline', params: { assets: [shot] } })
+    const tracked = await fixture.handlers.runOperation({
+      project: projectId, operation: 'timeline.clip_add', surface: 'timeline', params: { timeline: 't1', asset: cut, track: 1, start_sec: 0 },
+    })
+    expect(tracked.status).toBe('done')
+    const added = await fixture.handlers.runOperation({
+      project: projectId, operation: 'timeline.sound_add', surface: 'timeline', params: { timeline: 't1', asset: song, start_sec: 0 },
+    })
+    expect(added.status).toBe('done')
+    expect(mentionedAssets(fixture.project.getState(projectId), new Map())).toEqual([shot, cut, song])
+  })
+
   it('parses the input c1@3 to { character: c1, version: 3 }, and resolves a version input to its references', async () => {
     const fixture = await start()
     const projectId = await fixture.newProject('demo')
@@ -572,7 +602,7 @@ describe('dvApi', () => {
     await write('character.update', { character: 'c1' }, third)
     fixture.project.registerComponent('inspect')
     fixture.project.registerOperation({
-      name: LOOK, component: 'inspect', version: '1', description: 'Look.', params: {}, outputs: [], confirm: 'never', deterministic: false,
+      name: LOOK, component: 'inspect', version: '1', description: 'Look.', params: {}, outputs: [], deterministic: false,
       inputs: { reference: { type: 'image', many: true, versioned: true, description: 'References.' } }, resource: 'none',
       summarize: () => 'looked', execute: () => Promise.resolve({ outputs: [] }),
     })
@@ -588,7 +618,7 @@ describe('dvApi', () => {
     fixture.project.registerComponent('inspect')
     fixture.project.registerOperation({
       name: MAKE, component: 'inspect', version: '1', description: 'Make.', params: {}, inputs: {}, outputs: [{ role: 'image', type: 'image' }],
-      confirm: 'never', deterministic: false, resource: 'none', summarize: () => 'made',
+      deterministic: false, resource: 'none', summarize: () => 'made',
       execute: context => Promise.resolve({ outputs: [context.importAsset(Buffer.from('G'), { mime: 'image/png', name: 'g.png' })] }),
     })
     const made = await fixture.handlers.runOperation({ project: projectId, operation: MAKE, surface: 'canvas' })
@@ -658,30 +688,11 @@ describe('dvApi', () => {
     expect(mentionedAssets(fixture.project.getState(projectId), imports)).toEqual([...first.outputs, ...second.outputs])
   })
 
-  it('links a project to its Workspace and binds a chat session to the project', async () => {
+  it('lists each project with its folder through the projects route, and serves no Workspace route', async () => {
     const fixture = await start()
-    const root = fixture.root
     const projectId = await fixture.newProject('linked')
-    const listed = await call(fixture, WORKSPACE_ROUTES.workspaces)
-    const rows = (listed.json as { entry_path: string; projects: Array<{ id: string; path: string; workspace_id: string | null }> })
-    expect(rows.entry_path).toBe(join(root, 'entry'))
-    expect(rows.projects.find(row => row.id === projectId)).toMatchObject({ path: join(root, 'projects', projectId), workspace_id: null })
-    expect((await call(fixture, WORKSPACE_ROUTES.workspaces, { method: 'POST', body: { project: projectId, workspace_id: 'ws-1' } })).status).toBe(200)
-    expect(await call(fixture, WORKSPACE_ROUTES.workspaces, { method: 'POST', body: { project: projectId, workspaceId: 'ws-1' } }))
-      .toMatchObject({ status: 400, json: { error: expect.any(String), code: 'invalid_params' } })
-    const relisted = (await call(fixture, WORKSPACE_ROUTES.workspaces)).json as {
-      projects: Array<{ id: string; workspace_id: string | null }>
-      bindings: Record<string, string>
-    }
-    expect(relisted.projects.find(row => row.id === projectId)?.workspace_id).toBe('ws-1')
-    expect(relisted.bindings).toEqual({})
-    expect((await call(fixture, WORKSPACE_ROUTES.bind, { method: 'POST', body: { session: 'chat-1', project: projectId } })).json).toEqual({ ok: true })
-    expect(fixture.handlers.listProjects('chat-1')[0]).toMatchObject({ id: projectId, current: true })
-    // The binding file of `@dv/project` under `<state root>/sessions` reaches the listing.
-    expect(((await call(fixture, WORKSPACE_ROUTES.workspaces)).json as { bindings: Record<string, string> }).bindings).toEqual({ 'chat-1': projectId })
-    expect(await call(fixture, WORKSPACE_ROUTES.bind, { method: 'POST', body: { session: 'chat-1', project: 'missing' } }))
-      .toMatchObject({ status: 404, json: { error: expect.any(String), code: 'unknown_project' } })
-    expect(await call(fixture, WORKSPACE_ROUTES.bind, { method: 'POST', body: { project: projectId } }))
-      .toMatchObject({ status: 400, json: { code: 'invalid_params' } })
+    const listed = await call(fixture, ROUTES.projects)
+    expect(listed.json).toMatchObject([{ id: projectId, title: 'linked', path: join(fixture.root, 'projects', 'linked') }])
+    for (const gone of ['/api/dv/workspaces', '/api/dv/workspaces/bind', '/api/dv/workspaces/sessions']) expect(fixture.connection.routes.has(gone)).toBe(false)
   })
 })

@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-10-17-dv-architecture-data-flow.md
-2026-10-17-dv-architecture-data-flow.md: b7597f6e9d88848e12804d656ffdba947f5c8911
-2026-10-17-dv-architecture-data-flow.zh.md: d074ebe974e8a36b15840045d8a9fafd37e55286
+2026-10-17-dv-architecture-data-flow.md: a360f601afc960f042c62a57d22166482226a6cc
+2026-10-17-dv-architecture-data-flow.zh.md: e75ed4b7a2b1890abb1cfa9e5b47325a8cd55de7

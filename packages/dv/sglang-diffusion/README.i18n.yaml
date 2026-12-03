@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/dv/sglang-diffusion/README.md
-README.md: dac40e7e9dcd4873ce193fbfaed7a70835f8f428
-README.zh.md: 6d469c419095a413edd59cf58a57edf2ea1f1282
+README.md: 439d008e69b244f95d9770e7199d2bc25528456e
+README.zh.md: 8e96d41f8dc627e91ca3e6f41ad642cd4da9f131

@@ -8,9 +8,10 @@
  */
 import { randomInt } from 'node:crypto'
 import { Service, type Context } from '@deepseek-ai/cordis'
-import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
+import type {} from '@dv/canvas'
 import {
-  formatModelKey, type ModelEntry, type PrimitiveId, type PrimitiveTypes, type TaskOfPrimitive,
+  assertModelSelection, formatModelKey, type ModelEntry, type ModelExecutionTarget,
+  type PrimitiveId, type PrimitiveTypes, type TaskOfPrimitive,
 } from '@dv/models'
 import type {
   AssetId, OperationContext, OperationInput, OperationOutput, OperationResult, OperationSpec, OperationToolCall, ProjectId,
@@ -50,14 +51,6 @@ export interface GenerationApi {
    */
   check(call: Pick<GenerationCall, 'project' | 'params' | 'inputs'>, state: ProjectState,
     chained?: readonly string[]): Promise<string[]>
-  /**
-   * The newest done record of the operation in `state` that `where` accepts and whose declared params (the keys of the
-   * operation's `params`) and inputs equal the call's (inputs sorted by role, order kept inside a role); null when none.
-   * An undeclared param, such as a stray `seed`, is stored and changes nothing here. The caller decides which records
-   * are candidates.
-   */
-  findTake(state: ProjectState, call: Pick<GenerationCall, 'params' | 'inputs'>,
-    where: (record: ProjectRecord) => boolean): RecordId | null
   /** Parse reference text by role against the operation's input roles, as `dvProject.parseInputs` does. */
   parseInputs(raw: Record<string, string | string[]>, state: ProjectState): RunRequest['inputs']
 }
@@ -69,12 +62,17 @@ interface GenerationSpecFields<P extends PrimitiveId> {
   component: string
   /** The operation name, `<component>.<verb>`. */
   operation: string
+  /**
+   * The canvas nodes of the operation's records: the node type key that the browser draws them with, and their layout
+   * column. The service registers them with `dvCanvasNodes` while the canvas is loaded.
+   */
+  node: { kind: string; column: number }
   primitive: P
   /**
-   * The catalog tasks of the operation, each with its label in Chinese and English. The operation is registered while
+   * The supported subset of catalog tasks, each with its label in Chinese and English. The operation is registered while
    * the catalog serves one of these tasks, and `dvModels.labelTasks` holds the labels while the service lives.
    */
-  tasks: Readonly<Record<TaskOfPrimitive<P>, { zh: string; en: string }>>
+  tasks: Readonly<Partial<Record<TaskOfPrimitive<P>, { zh: string; en: string }>>>
   label: { zh: string; en: string }
   description: string
   /** The params besides the model key, `prompt`, `seed` and `extra`; a declaration may restate `prompt` to describe it. */
@@ -150,16 +148,6 @@ function requestOf<P extends PrimitiveId>(spec: GenerationSpec<P>, facts: Primit
   return { request: spec.toRequest(facts, params, inputs, seed), seed }
 }
 
-/** The params of a call that the operation declares, for comparing two calls; an undeclared param is left out. */
-function declaredParams(params: Record<string, unknown>, declared: readonly string[]): Record<string, unknown> {
-  return Object.fromEntries(declared.filter(key => Object.hasOwn(params, key)).map(key => [key, params[key]]))
-}
-
-/** The roles and references of inputs, sorted by role with the order inside a role kept, for comparing two calls. */
-function inputRefs(inputs: ReadonlyArray<{ role: string; ref: RecordInputRef }>): Array<{ role: string; ref: RecordInputRef }> {
-  return [...inputs].sort((a, b) => a.role.localeCompare(b.role)).map(({ role, ref }) => ({ role, ref }))
-}
-
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -168,6 +156,14 @@ class Unavailable extends Error {
   constructor(entry: ModelEntry, cause: unknown) {
     super(`Model ${formatModelKey(entry)} is unavailable: ${messageOf(cause)}`, { cause })
   }
+}
+
+/** Resolve explicit placement before reading capabilities or admitting a generation. */
+function executionTarget(entry: ModelEntry, params: Record<string, unknown>): ModelExecutionTarget | undefined {
+  if (params['worker'] === undefined) return undefined
+  if (typeof params['worker'] !== 'string' || params['worker'].trim() === '') throw new Error('Choose an enabled worker ID or omit worker for automatic placement.')
+  if (entry.workerRouting !== true) throw new Error('This provider does not support explicit worker placement.')
+  return { worker: params['worker'] }
 }
 
 /** The reason for the problems that a model finds in a request. */
@@ -208,7 +204,7 @@ export function importOne(run: OperationContext,
  * @param spec - the declaration.
  * @returns a Cordis service class named `spec.service`. It registers the component and, with `dvModels.labelTasks`,
  *   the task labels; registers the operation while the catalog serves one of `spec.tasks`, with `deterministic: false`,
- *   `resource: 'gpu'`, `confirm: 'never'` and the spec's label; draws and reports the seed unless `spec.seed`
+ *   `resource: 'gpu'` and the spec's label; draws and reports the seed unless `spec.seed`
  *   is false; refuses a call before its record with every reason of `check` and a closing sentence, which for an
  *   unavailable model says that no change to the call helps; imports the outputs through `spec.toOutputs`; and
  *   implements `GenerationApi`.
@@ -216,20 +212,23 @@ export function importOne(run: OperationContext,
 export function defineGeneration<P extends PrimitiveId>(spec: GenerationSpec<P>): new (ctx: Context) => Service & GenerationApi {
   // The task names are the keys of the label record; Object.keys loses their type.
   const tasks = Object.keys(spec.tasks) as Array<TaskOfPrimitive<P>>
+  // Under exactOptionalPropertyTypes each key present in the partial record holds a label.
+  const taskLabels = spec.tasks as Readonly<Record<string, { zh: string; en: string }>>
   const operationParams: OperationSpec['params'] = {
     ...KEY_PARAMS, ...spec.params, ...spec.seed === false ? {} : SEED_PARAM, ...EXTRA_PARAM,
   }
-  // findTake compares only these keys, because the kernel also stores undeclared params.
-  const declared = Object.keys(operationParams)
   return class GenerationService extends Service implements GenerationApi {
     static inject = ['dvProject', 'dvModels']
 
     constructor(ctx: Context) {
       super(ctx, spec.service)
       ctx.effect(() => ctx.dvProject.registerComponent(spec.component), `${spec.service} component`)
-      ctx.effect(() => ctx.dvModels.labelTasks(spec.tasks), `${spec.service} task labels`)
+      ctx.effect(() => ctx.dvModels.labelTasks(taskLabels), `${spec.service} task labels`)
       ctx.effect(() => ctx.dvModels.whileServing(tasks, () => ctx.dvProject.registerOperation(this.operation())),
         `${spec.service} ${spec.operation}`)
+      ctx.inject(['dvCanvasNodes'], (canvas) => {
+        canvas.effect(() => canvas.dvCanvasNodes.registerMaker({ operations: [spec.operation], ...spec.node }), `${spec.service} canvas nodes`)
+      })
     }
 
     async render(call: GenerationCall): Promise<RecordId> {
@@ -250,7 +249,8 @@ export function defineGeneration<P extends PrimitiveId>(spec: GenerationSpec<P>)
       try {
         const entry = this.ctx.dvModels.resolve(tasks, call.params)
         const unavailable = (error: unknown): never => { throw new Unavailable(entry, error) }
-        const facts = await entry.facts().catch(unavailable)
+        const target = executionTarget(entry, call.params)
+        const facts = await entry.facts(target).catch(unavailable)
         const inputs: RequestInput[] = [
           ...call.inputs.flatMap(({ role, ref }) =>
             this.assetsOf(call.project, state, ref).map(asset => ({ role, ref, resolved_asset: asset }))),
@@ -260,19 +260,11 @@ export function defineGeneration<P extends PrimitiveId>(spec: GenerationSpec<P>)
         // An input without an asset yet (its producer has not finished, or the role is chained): execute checks the
         // full request before the model runs.
         if (inputs.some(input => input.resolved_asset === null)) return { reasons: [], end: REFUSAL_END }
-        const problems = await entry.validateGenerationRequest(request).catch(unavailable)
+        const problems = await entry.validateGenerationRequest(request, target).catch(unavailable)
         return { reasons: problems.length === 0 ? [] : [modelReason(entry, problems)], end: REFUSAL_END }
       } catch (error) {
         return { reasons: [messageOf(error)], end: error instanceof Unavailable ? UNAVAILABLE_END : REFUSAL_END }
       }
-    }
-
-    findTake(state: ProjectState, call: Pick<GenerationCall, 'params' | 'inputs'>,
-      where: (record: ProjectRecord) => boolean): RecordId | null {
-      const wanted = { params: declaredParams(call.params, declared), inputs: inputRefs(call.inputs) }
-      return state.components.proj.records.findLast(record => record.operation === spec.operation
-        && record.status === 'done' && where(record)
-        && deepEqualJson({ params: declaredParams(record.params, declared), inputs: inputRefs(record.inputs) }, wanted))?.id ?? null
     }
 
     parseInputs(raw: Record<string, string | string[]>, state: ProjectState): RunRequest['inputs'] {
@@ -298,11 +290,12 @@ export function defineGeneration<P extends PrimitiveId>(spec: GenerationSpec<P>)
      */
     private async execute(run: OperationContext): Promise<OperationResult> {
       const entry = this.ctx.dvModels.resolve(tasks, run.params)
-      const facts = await entry.facts()
+      const target = executionTarget(entry, run.params)
+      const facts = await entry.facts(target)
       const { request, seed } = requestOf(spec, facts, run.params, run.inputs)
-      const problems = await entry.validateGenerationRequest(request)
+      const problems = await entry.validateGenerationRequest(request, target)
       if (problems.length > 0) throw new Error(`${modelReason(entry, problems)} ${REFUSAL_END}`)
-      const result = await spec.toOutputs(this.ctx, run, entry.render(request, run.signal), facts, request)
+      const result = await spec.toOutputs(this.ctx, run, entry.render(request, run.signal, target), facts, request)
       return seed === null ? result : { ...result, report: { seed, ...result.report } }
     }
 
@@ -313,13 +306,20 @@ export function defineGeneration<P extends PrimitiveId>(spec: GenerationSpec<P>)
         name: spec.operation, component: spec.component, version: '1', label, description: spec.description,
         params: operationParams,
         inputs: spec.inputs, outputs: spec.outputs, ...toolParams === undefined ? {} : { toolParams },
-        deterministic: false, resource: 'gpu', confirm: 'never',
+        deterministic: false, resource: 'gpu',
+        isConcurrencySafe: params => this.ctx.dvModels.list().some(entry => entry.concurrentRenders === true
+          && entry.modality === params['modality'] && entry.task === params['task']
+          && entry.provider === params['provider'] && entry.model === params['model']),
         summarize: record => spec.summarize(record),
         prepareToolCall: async (call) => {
           spec.prepareToolCall?.(call)
+          assertModelSelection(call.request, call.state)
           await this.refuse(call.request, call.state)
         },
-        precondition: (request, state) => this.refuse(request, state),
+        precondition: (request, state) => {
+          assertModelSelection(request, state)
+          return this.refuse(request, state)
+        },
         execute: run => this.execute(run),
       }
     }

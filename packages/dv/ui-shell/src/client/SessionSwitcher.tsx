@@ -9,9 +9,10 @@ import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import type { PropsRenderFactories } from '@deepseek-ai/dsh-client-ui-slots'
 import { useText } from '@dv/ui-kit/locale.ts'
-import type { WireProjectCover, WireProjectLink } from '@dv/ui-kit/types.ts'
+import type { WireProject, WireProjectCover } from '@dv/ui-kit/types.ts'
 import type { ShellActions } from './actions.ts'
 import { CoverFrame } from './cover.tsx'
+import { runAction } from './notice.tsx'
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, HomeIcon, PlusIcon } from './icons.tsx'
 import { type SessionListHooks, useProjectSessions } from './sessions.ts'
 import { NO_PROJECTS, useShell } from './store.ts'
@@ -20,19 +21,11 @@ import css from './shell.module.css'
 /** Props of the switcher. */
 export interface SessionSwitcherProps extends SessionListHooks, PropsRenderFactories {
   shell: ShellActions
-  project: WireProjectLink
+  project: WireProject
   /** The cover of the open project, or null while it loads or when the project has none. */
   cover: WireProjectCover | null
   /** The main session's title, or null for a blank or foreign session. */
   sessionTitle: string | null
-}
-
-/**
- * Run an action and log its failure; navigation failures leave the page as it was.
- * @param work - the action.
- */
-function run(work: () => Promise<void>): void {
-  work().catch((error: unknown) => { console.warn('ui-shell: navigation failed', error) })
 }
 
 /**
@@ -47,7 +40,7 @@ export function SessionSwitcher(props: SessionSwitcherProps): ReactNode {
   const root = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const current = useShell(s => s.sessionId)
-  const projects = useShell(s => s.links?.projects ?? NO_PROJECTS)
+  const projects = useShell(s => s.projects ?? NO_PROJECTS)
   const sessions = useProjectSessions(props, project)
   const others = [...projects].filter(p => p.id !== project.id).sort((a, b) => b.created_at.localeCompare(a.created_at))
   useEffect(() => {
@@ -87,10 +80,10 @@ export function SessionSwitcher(props: SessionSwitcherProps): ReactNode {
       </button>
       {open && (
         <div className={css.menu} role="menu" aria-label={t('切换会话', 'Switch chat')}>
-          <button type="button" role="menuitem" className={css.menuItem} onClick={choose(() => { run(() => shell.goHome()) })}>
+          <button type="button" role="menuitem" className={css.menuItem} onClick={choose(() => { runAction(() => shell.goHome()) })}>
             <HomeIcon />{t('首页', 'Home')}
           </button>
-          <button type="button" role="menuitem" className={css.menuItem} onClick={choose(() => { run(() => shell.newProject()) })}>
+          <button type="button" role="menuitem" className={css.menuItem} onClick={choose(() => { runAction(() => shell.newProject()) })}>
             <PlusIcon />{t('新建项目', 'Create project')}
           </button>
           <div className={css.menuDivider} role="separator" />
@@ -107,7 +100,7 @@ export function SessionSwitcher(props: SessionSwitcherProps): ReactNode {
           ))}
           <button
             type="button" role="menuitem" className={`${css.menuItem} ${css.menuItemQuiet}`}
-            onClick={choose(() => { run(() => shell.newSession(project.id)) })}
+            onClick={choose(() => { runAction(() => shell.newSession(project.id)) })}
           >
             <PlusIcon />{t('新建会话', 'New chat')}
           </button>
@@ -119,7 +112,7 @@ export function SessionSwitcher(props: SessionSwitcherProps): ReactNode {
                 {others.map(other => (
                   <button
                     key={other.id} type="button" role="menuitem" className={css.menuItem}
-                    onClick={choose(() => { run(() => shell.openProject(other.id)) })}
+                    onClick={choose(() => { runAction(() => shell.openProject(other.id)) })}
                   >
                     <span className={css.menuLabel}>{other.title}</span>
                     <span className={css.menuTrail}><ChevronRightIcon /></span>

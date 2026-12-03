@@ -8,7 +8,7 @@
  *
  * The center also keeps the shell's open project and the DSH main session together: once the client lists are ready
  * it restores the location the URL names, and afterwards it adopts the project of a main session that moves to
- * another project by itself (for example when the agent binds the entry chat to a project it created).
+ * another project by itself (for example when the entry chat's first message makes its folder a project).
  *
  * @module @dv/ui-shell/Center
  */
@@ -21,15 +21,16 @@ import type { PropsRenderFactories, PropsRenderSlots, PropsRuntime } from '@deep
 import { useText } from '@dv/ui-kit/locale.ts'
 import type {} from './contract/index.ts'
 import { useProjectState } from '@dv/ui-kit/useProject.ts'
-import type { WireProjectSummary, WireWorkspaces } from '@dv/ui-kit/types.ts'
+import type { WireProject, WireProjectSummary } from '@dv/ui-kit/types.ts'
 import type { ShellActions } from './actions.ts'
 import { CoverFrame, editedText, useProjectSummaries } from './cover.tsx'
 import { SidebarRightIcon } from './icons.tsx'
+import { runAction } from './notice.tsx'
 import { SessionSwitcher } from './SessionSwitcher.tsx'
 import { useSlotTabs } from './slot-tabs.ts'
 import type { ShellLocation } from './store.ts'
 import {
-  applyingLocation, formatLocation, getShell, locationOf, NO_PROJECTS, noteInCenter, parseLocation, projectOfSession, refreshLinks,
+  applyingLocation, formatLocation, getShell, initialLocation, locationOf, NO_PROJECTS, noteInCenter, parseLocation, projectOfWorkspace,
   setShell, shellClient, showLocation, startUrlMirror, useShell,
 } from './store.ts'
 import css from './shell.module.css'
@@ -40,7 +41,7 @@ export interface ShellInjected {
 }
 
 /** Props of the center entry. */
-export type CenterProps = PropsRuntime<'main.conversation'> & PropsRenderFactories & PropsRenderSlots<'dv.explore' | 'dv.center.view'>
+export type CenterProps = PropsRuntime<'main.conversation'> & PropsRenderFactories & PropsRenderSlots<'dv.templates' | 'dv.center.view'>
   & ShellInjected
 
 /** The one client the shell's own reads share. */
@@ -56,7 +57,7 @@ const RECENT_COUNT = 2
 let restored = false
 
 /**
- * Run an action and log its failure; navigation failures leave the page as it was.
+ * Run a location-restore action and log its failure; a failed restore leaves the page as it was.
  * @param work - the action.
  */
 function run(work: () => Promise<void>): void {
@@ -77,16 +78,16 @@ function NoWidthControls(): ReactNode {
  * Move the page to a location the URL names, without adding browser history entries: open its project (and its
  * session), or the entry page, then its center view and center fields.
  * @param shell - the shell actions.
- * @param links - the project links.
+ * @param projects - the projects.
  * @param target - the location.
  * @param restore - whether this is the page-load restore, which opens the project's session even though the shell
  *   state already names the URL's project.
  */
-function applyLocation(shell: ShellActions, links: WireWorkspaces, target: ShellLocation, restore: boolean): void {
+function applyLocation(shell: ShellActions, projects: readonly WireProject[], target: ShellLocation, restore: boolean): void {
   applyingLocation(() => {
-    const projectId = target.projectId !== null && links.projects.some(p => p.id === target.projectId) ? target.projectId : null
+    const projectId = target.projectId !== null && projects.some(p => p.id === target.projectId) ? target.projectId : null
     if (projectId === null) {
-      run(() => shell.goHome(target.sessionId))
+      run(() => shell.goHome())
       return
     }
     const current = getShell()
@@ -105,38 +106,30 @@ function applyLocation(shell: ShellActions, links: WireWorkspaces, target: Shell
  */
 export function CenterPanel(props: CenterProps): ReactNode {
   const { sessionId, useWorkspaces, useSessions, shell } = props
-  const links = useShell(s => s.links)
+  const projects = useShell(s => s.projects)
   const projectId = useShell(s => s.projectId)
   const workspace = useWorkspaces(s => sessionId === undefined ? undefined : s.items.find(item => item.sessionIds.includes(sessionId)))
   const workspacesReady = useWorkspaces(s => s.phase === 'ready')
   const sessionsReady = useSessions(s => s.phase === 'ready')
-  const { projectId: sessionProject, needsBind } = projectOfSession(links, sessionId, workspace)
-  const binding = useRef<string | null>(null)
+  const sessionProject = projectOfWorkspace(projects, workspace)
   const previousProject = useRef<string | null>(null)
   const [restoreTimedOut, setRestoreTimedOut] = useState(false)
   useEffect(() => {
     setShell({ sessionId })
   }, [sessionId])
   useEffect(() => {
-    if (!needsBind || sessionId === undefined || sessionProject === null) return
-    const key = `${sessionId}:${sessionProject}`
-    if (binding.current === key) return
-    binding.current = key
-    client.bindSession(sessionId, sessionProject)
-      .then(() => refreshLinks())
-      .catch((error: unknown) => { console.warn('ui-shell: bind failed', error) })
-  }, [needsBind, sessionId, sessionProject])
-  useEffect(() => {
     // Restore the URL location once: the URL's project wins over the session DSH restored, and the main session
-    // follows it. The entry page keeps a restored entry chat and otherwise opens the blank entry session.
+    // follows it.
     // DSH restores its own main session on startup without yielding to later navigation, so the shell waits for that
     // session (or a timeout) before it opens the URL's location; otherwise DSH's late restore replaces it.
-    if (restored || links === null || !workspacesReady || !sessionsReady || (sessionId === undefined && !restoreTimedOut)) return
+    if (restored || projects === null || !workspacesReady || !sessionsReady || (sessionId === undefined && !restoreTimedOut)) return
     restored = true
     previousProject.current = sessionProject
     startUrlMirror()
-    applyLocation(shell, links, parseLocation(window.location.hash), true)
-  }, [links, workspacesReady, sessionsReady, sessionId, sessionProject, shell, restoreTimedOut])
+    const current = getShell()
+    const target = current.projectId !== initialLocation.projectId ? locationOf(current) : parseLocation(window.location.hash)
+    applyLocation(shell, projects, target, true)
+  }, [projects, workspacesReady, sessionsReady, sessionId, sessionProject, shell, restoreTimedOut])
   useEffect(() => {
     const timer = setTimeout(() => { setRestoreTimedOut(true) }, DSH_RESTORE_WAIT_MS)
     return () => { clearTimeout(timer) }
@@ -145,8 +138,8 @@ export function CenterPanel(props: CenterProps): ReactNode {
     // Back, Forward, and an edited hash move the page to the location the URL names.
     const follow = (): void => {
       const current = getShell()
-      if (!restored || current.links === null || window.location.hash === formatLocation(locationOf(current))) return
-      applyLocation(shell, current.links, parseLocation(window.location.hash), false)
+      if (!restored || current.projects === null || window.location.hash === formatLocation(locationOf(current))) return
+      applyLocation(shell, current.projects, parseLocation(window.location.hash), false)
     }
     window.addEventListener('popstate', follow)
     window.addEventListener('hashchange', follow)
@@ -157,9 +150,9 @@ export function CenterPanel(props: CenterProps): ReactNode {
   }, [shell])
   useEffect(() => {
     // After the restore, a main session that moves into another project by itself takes the center with it: the
-    // entry chat bound to a project the agent created, or a chat of the open project rebound to another project. A
-    // session whose project only resolves late (DSH restored a session elsewhere while the shell opened the URL's
-    // project) never takes the center, and the entry page is reached only through 首页.
+    // entry chat whose first message made its folder a project. A session whose project only resolves late (DSH restored a
+    // session elsewhere while the shell opened the URL's project) never takes the center, and the entry page is
+    // reached only through 首页.
     if (!restored) return
     const previous = previousProject.current
     previousProject.current = sessionProject
@@ -219,25 +212,8 @@ function EntryPage(props: CenterProps): ReactNode {
           slots: { views: ChatOnlyView, widthControls: NoWidthControls },
         })}
       </div>
-      {blank && <TemplateChips />}
+      {blank && <div className={css.templates}>{props.renderSlot('dv.templates', {})}</div>}
       {blank && <RecentProjects shell={shell} renderFactorySlot={renderFactorySlot} />}
-      {blank && <Explore renderSlot={props.renderSlot} />}
-    </div>
-  )
-}
-
-/** The 从模板开始 row: four template chips, disabled until templates exist. */
-function TemplateChips(): ReactNode {
-  const t = useText()
-  const templates = [t('直播高光', 'Stream highlight'), t('产品发布会', 'Product launch'), t('角色短剧', 'Character drama'), t('音乐 MV', 'Music video')]
-  const soon = t('即将推出', 'Coming soon')
-  return (
-    <div className={css.templates}>
-      <span className={css.templatesLabel}>{t('从模板开始', 'Start from a template')}</span>
-      <span className={css.soonTag}>{soon}</span>
-      {templates.map(name => (
-        <button key={name} type="button" className={css.templateChip} disabled title={soon}>{name}</button>
-      ))}
     </div>
   )
 }
@@ -249,7 +225,7 @@ function TemplateChips(): ReactNode {
  */
 function RecentProjects({ shell, renderFactorySlot }: Pick<ShellInjected, 'shell'> & PropsRenderFactories): ReactNode {
   const t = useText()
-  const projects = useShell(s => s.links?.projects ?? NO_PROJECTS)
+  const projects = useShell(s => s.projects ?? NO_PROJECTS)
   const [showAll, setShowAll] = useState(false)
   const sorted = useMemo(() => [...projects].sort((a, b) => b.created_at.localeCompare(a.created_at)), [projects])
   // One summaries read for every card; a project added to the list reads them again.
@@ -262,7 +238,7 @@ function RecentProjects({ shell, renderFactorySlot }: Pick<ShellInjected, 'shell
         <h2 id="dv-recent-projects" className={css.recentTitle}>{t('最近项目', 'Recent projects')}</h2>
         {sorted.length > RECENT_COUNT && (
           <button type="button" className={css.textButton} onClick={() => { setShowAll(value => !value) }}>
-            {showAll ? t('收起', 'Show fewer') : t('全部项目', 'All projects')}
+            {showAll ? t('收起', 'Show less') : t('全部项目', 'All projects')}
           </button>
         )}
       </div>
@@ -279,46 +255,6 @@ function RecentProjects({ shell, renderFactorySlot }: Pick<ShellInjected, 'shell
 }
 
 /**
- * The 探索 section, expanded until 收起 folds it: a tab per `dv.explore` entry that other plugins register, such as MCP
- * tools, and the selected tab's body. The section is absent while no plugin registers an entry.
- * @param props - the center's slot props.
- * @returns the section, or nothing without entries.
- */
-function Explore({ renderSlot }: Pick<CenterProps, 'renderSlot'>): ReactNode {
-  const t = useText()
-  const tabs = useSlotTabs('dv.explore')
-  const [open, setOpen] = useState(true)
-  const [chosen, setChosen] = useState<string | null>(null)
-  if (tabs.length === 0) return null
-  const selected = tabs.find(tab => tab.id === chosen)?.id ?? tabs[0]?.id
-  return (
-    <section className={css.recent} aria-labelledby="dv-explore">
-      <div className={css.recentHeader}>
-        <h2 id="dv-explore" className={css.recentTitle}>{t('探索', 'Explore')}</h2>
-        <button type="button" className={css.textButton} aria-expanded={open} onClick={() => { setOpen(value => !value) }}>
-          {open ? t('收起', 'Show less') : t('展开', 'Show more')}
-        </button>
-      </div>
-      {open && (
-        <>
-          <div className={css.exploreTabs} role="tablist" aria-label={t('探索分类', 'Explore categories')}>
-            {tabs.map(tab => (
-              <button
-                key={tab.id} type="button" role="tab" className={css.exploreTab} aria-selected={tab.id === selected}
-                data-active={tab.id === selected ? '' : undefined} onClick={() => { setChosen(tab.id) }}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-          <div role="tabpanel">{selected !== undefined && renderSlot('dv.explore', {}, { only: selected })}</div>
-        </>
-      )}
-    </section>
-  )
-}
-
-/**
  * One recent project: its 16:9 cover, its title, and its last edit time.
  * @param props - the shell actions, the Factory renderer, the project, and its summary (null while the summaries load).
  * @returns the card.
@@ -330,10 +266,10 @@ function ProjectCard(
   const t = useText()
   const meta = editedText(summary?.edited_at ?? createdAt, t)
   return (
-    <button type="button" className={css.card} onClick={() => { run(() => shell.openProject(projectId)) }}>
+    <button type="button" className={css.card} onClick={() => { runAction(() => shell.openProject(projectId)) }}>
       <CoverFrame cover={summary?.cover ?? null} purpose="card" className={css.cardCover} renderFactorySlot={renderFactorySlot} />
       <span className={css.cardText}>
-        <span className={css.cardTitle}>{title}</span>
+        <span className={css.cardTitle} title={title}>{title}</span>
         <span className={css.cardMeta}>{meta}</span>
       </span>
     </button>
@@ -354,8 +290,8 @@ function WorkspacePage(props: CenterProps & { projectId: string; projectSession:
   // The registered center views; an unknown view in the URL shows the first one.
   const views = useSlotTabs('dv.center.view')
   const shown = views.find(tab => tab.id === view)?.id ?? views[0]?.id
-  const listed = useShell(s => s.links?.projects.find(p => p.id === projectId))
-  const project = useMemo(() => listed ?? { id: projectId, title: projectId, created_at: '', path: '', workspace_id: null }, [listed, projectId])
+  const listed = useShell(s => s.projects?.find(p => p.id === projectId))
+  const project = useMemo(() => listed ?? { id: projectId, title: projectId, created_at: '', path: '' }, [listed, projectId])
   const sessionTitle = useSessions((s) => {
     const row = sessionId === undefined ? undefined : s.byId[sessionId]
     return row?.blank === false ? row.displayTitle : undefined

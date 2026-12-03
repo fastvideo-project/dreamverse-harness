@@ -1,10 +1,10 @@
 // User stories of the canvas (画布) and the timeline editor (时间线), walked in Chromium against the shipped profile with a
 // fake video backend that renders playable VP9 videos and a scripted agent model. Projects are seeded through the
-// `/api/dv` routes, so each story starts from plans, takes, and several timelines without waiting for an agent. Every story
+// `/api/dv` routes, so each story starts from takes and several timelines without waiting for an agent. Every story
 // asserts what the creator must see after the action; a story whose expected behavior is not built yet fails.
 import type { Browser, BrowserContext, Locator, Page } from 'playwright'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import type { ProjectRecord, WireState } from '../wire-state.ts'
+import { placedAssets, type ProjectRecord, type WireState } from '../wire-state.ts'
 import { bootHarness, escapeRegExp, playwright, waitFor, type BootedHarness } from '../harness.ts'
 import { startScriptedModel, type ScriptedModel } from '../scripted-model.ts'
 
@@ -14,8 +14,17 @@ const OTHER_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQV
 /** A 1×1 opaque PNG. */
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 
+/** The prompt field of the `dv.prompt` composer in the open node editor. */
+const EDITOR_PROMPT = '[data-testid="dv-canvas-node-editor"] [data-dv-prompt] [contenteditable="true"]'
+
 /** The Shot render operation of every seeded shot; the e2e profile serves fasth3 for task ref2v only. */
 const RENDER_OPERATION = 'shot.render'
+
+/**
+ * The minimum frame height of each window node type that the resize story puts on the canvas: a text card's one line,
+ * and a reference card of one reference at 4:3 of its 104-unit minimum width.
+ */
+const WINDOW_MIN_HEIGHTS: Readonly<Record<string, number>> = { character: 78, location: 78, style: 78, text: 36 }
 
 /** A seeded project: its ID, the rendered take assets in shot order (the clips of timeline t1), and the shot records. */
 interface Seeded { id: string; clipAssets: string[]; shots: string[] }
@@ -60,10 +69,10 @@ async function clipAt(project: string, position: number): Promise<string> {
 }
 
 /**
- * Seed a project: an imported reference, a character, an approved plan whose shots last 1 s, 2 s, 1 s, … and render
- * into timeline t1, and extra timelines made of the first clips.
+ * Seed a project: an imported reference, a character, takes of shots that last 1 s, 2 s, 1 s, … rendered from the
+ * character, timeline t1 holding the takes in shot order, and extra timelines made of the first clips.
  * @param title - the project title.
- * @param shots - how many shots the plan has.
+ * @param shots - how many shots to render.
  * @param timelines - for each extra timeline (t2, t3, …, created without a name), how many clips it starts with.
  * @returns the project, its clip assets, and its shot records.
  */
@@ -72,25 +81,18 @@ async function seedProject(title: string, shots = 3, timelines: number[] = []): 
   const id = created.id
   const imported = await runOperation(id, 'asset.import', { base64: PNG_BASE64, mime: 'image/png', name: 'ref.png' })
   await runOperation(id, 'character.create', { character: 'c1', name: 'Dancer' }, [{ role: 'reference', ref: imported.outputs[0] ?? '' }])
-  const plan = await runOperation(id, 'plan.create', {
-    title, references: ['c1@1'],
-    shots: Array.from({ length: shots }, (_, index) => ({
-      prompt: `${title} shot ${String(index + 1)}`, duration_sec: 1 + (index % 2), modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3',
-    })),
-  })
-  await runOperation(id, 'story.approve', { plan: plan.report?.['plan'] })
-  const state = await waitFor(async () => {
-    const current = await stateOf(id)
-    const done = current.components.proj.records.filter(record => record.operation === RENDER_OPERATION && record.status === 'done')
-    const clips = current.components.timeline.timelines[0]?.clips ?? []
-    return done.length === shots && clips.length === shots && clips.every(clip => clip.asset !== null) ? current : null
-  }, `${String(shots)} rendered shots of ${title}`, 120_000)
-  const clipAssets = (state.components.timeline.timelines[0]?.clips ?? []).flatMap(clip => clip.asset === null ? [] : [clip.asset])
+  const renders: ProjectRecord[] = []
+  for (let index = 0; index < shots; index += 1) {
+    renders.push(await runOperation(id, RENDER_OPERATION, {
+      modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', prompt: `${title} shot ${String(index + 1)}`, duration_sec: 1 + (index % 2),
+    }, [{ role: 'reference', ref: 'c1@1' }]))
+  }
+  const clipAssets = renders.map(render => render.outputs[0] ?? '')
+  await runOperation(id, 'timeline.create', { timeline: 't1', assets: clipAssets })
   for (const [index, count] of timelines.entries()) {
     await runOperation(id, 'timeline.create', { timeline: `t${String(index + 2)}`, assets: clipAssets.slice(0, count) })
   }
-  const shotRecords = state.components.proj.records.filter(record => record.operation === RENDER_OPERATION).map(record => record.id)
-  return { id, clipAssets, shots: shotRecords }
+  return { id, clipAssets, shots: renders.map(render => render.id) }
 }
 
 /**
@@ -122,8 +124,8 @@ async function openPage(options: { lang?: string; scheme?: 'light' | 'dark' } = 
  * @param view - the center view.
  */
 async function gotoProject(page: Page, project: string, view: 'canvas' | 'timeline' = 'canvas'): Promise<void> {
-  const links = await harness.api.get('/api/dv/workspaces') as { projects: Array<{ id: string; title: string }> }
-  const title = links.projects.find(entry => entry.id === project)?.title ?? project
+  const projects = await harness.api.get('/api/dv/projects') as Array<{ id: string; title: string }>
+  const title = projects.find(entry => entry.id === project)?.title ?? project
   await page.goto(`${harness.origin}/#project=${project}${view === 'timeline' ? '&view=timeline' : ''}`)
   await page.reload({ waitUntil: 'load' })
   const crumb = page.locator('[data-dv-workspace] header').first()
@@ -297,7 +299,7 @@ describe('canvas stories', () => {
       }).map(node => node.getAttribute('aria-label'))
     })
     expect(outside).toEqual([])
-    const take = page.locator('[data-node-type="take"]').first()
+    const take = page.locator('[data-node-type="shot"]').first()
     const id = await take.getAttribute('data-node-id') ?? ''
     const before = await take.boundingBox()
     if (before === null) throw new Error('take node has no box')
@@ -333,23 +335,23 @@ describe('canvas stories', () => {
     expect(page.errors).toEqual([])
   })
 
-  it('clicking a node opens the floating editor; ✕ and Escape close it', async () => {
+  it('double-clicking a node opens the floating editor; ✕ and Escape close it', async () => {
     const project = await seedProject('canvas-editor')
     const page = await openPage()
     await gotoProject(page, project.id)
     const editor = page.locator('[data-testid="dv-canvas-node-editor"]')
-    await page.locator('[data-node-type="take"]').first().click()
+    await page.locator('[data-node-type="shot"]').first().dblclick()
     await expect.poll(() => editor.count()).toBe(1)
     // The take editor names the model and task of the take's record.
     expect(await editor.locator('[data-testid="dv-canvas-render-mode"]').textContent()).toBe('fasth3 · 参考图生成')
     await editor.getByRole('button', { name: '关闭' }).click()
     await expect.poll(() => editor.count()).toBe(0)
-    await page.locator('[data-node-type="take"]').first().click()
-    await page.locator('#dv-canvas-editor-prompt').click()
+    await page.locator('[data-node-type="shot"]').first().dblclick()
+    await page.locator(EDITOR_PROMPT).click()
     await page.keyboard.press('Escape')
     await expect.poll(() => editor.count()).toBe(0)
     // Escape also closes the editor when focus left it, for example after clicking the editor's video.
-    await page.locator('[data-node-type="plan"]').first().click()
+    await page.locator('[data-node-type="shot"]').first().dblclick()
     await expect.poll(() => editor.count()).toBe(1)
     await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur() })
     await page.keyboard.press('Escape')
@@ -361,7 +363,7 @@ describe('canvas stories', () => {
     const page = await openPage()
     await gotoProject(page, project.id)
     await fitCanvas(page)
-    await page.locator('[data-node-type="character"]').first().click()
+    await page.locator('[data-node-type="character"]').first().dblclick()
     const editor = page.locator('[data-testid="dv-canvas-node-editor"]')
     await expect.poll(() => editor.count()).toBe(1)
     const frame = await page.locator('[data-testid="dv-canvas-view"]').boundingBox()
@@ -371,56 +373,13 @@ describe('canvas stories', () => {
     await expect.poll(() => editor.count(), { timeout: 2000 }).toBe(0)
   })
 
-  it('a wheel over an open plan editor scrolls the editor and leaves the canvas alone; a wheel over empty canvas zooms', async () => {
-    const project = await seedProject('canvas-editor-wheel')
-    const v1 = (await stateOf(project.id)).components.plan.plans['p1']?.[0]
-    if (v1 === undefined) throw new Error('the seeded plan is not p1')
-    // An unapproved v2 with 40 shots makes the plan editor taller than the canvas.
-    await runOperation(project.id, 'plan.update', {
-      plan: 'p1', title: v1.title, references: v1.references,
-      shots: Array.from({ length: 40 }, (_, index) => ({
-        prompt: `canvas-editor-wheel shot ${String(index + 1)}`, duration_sec: 1, modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3',
-      })),
-    })
-    const page = await openPage()
-    await gotoProject(page, project.id)
-    await fitCanvas(page)
-    const plan = page.locator('[data-node-type="plan"]')
-    await expect.poll(() => plan.textContent()).toContain('第 2 版')
-    await plan.click()
-    const editor = page.locator('[data-testid="dv-canvas-node-editor"]')
-    await expect.poll(() => editor.count()).toBe(1)
-    // The editor panel keeps its header fixed and scrolls the shot cards in the body under it.
-    const body = editor.locator(':scope > div').first()
-    const scroll = await body.evaluate(el => ({ top: el.scrollTop, scrollable: el.scrollHeight - el.clientHeight > 200 }))
-    expect(scroll).toEqual({ top: 0, scrollable: true })
-    // The pan-and-zoom surface is the first transformed direct child of the canvas.
-    const surface = page.locator('[data-testid="dv-canvas-view"] > div[style*="transform"]').first()
-    const transform = async (): Promise<string> => await surface.evaluate(el => (el as HTMLElement).style.transform)
-    const before = await transform()
-    const box = await editor.boundingBox()
-    if (box === null) throw new Error('editor has no box')
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-    await page.mouse.wheel(0, 300)
-    await expect.poll(() => body.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
-    expect(await transform()).toBe(before)
-    const frame = await page.locator('[data-testid="dv-canvas-view"]').boundingBox()
-    if (frame === null) throw new Error('canvas has no box')
-    // The centered editor leaves a margin around it; the bottom-right corner of the dimmed canvas holds no node, no editor,
-    // and no toolbar.
-    await page.mouse.move(frame.x + frame.width - 8, frame.y + frame.height - 8)
-    await page.mouse.wheel(0, -200)
-    await expect.poll(transform).not.toBe(before)
-    expect(page.errors).toEqual([])
-  })
-
   it('switching to the timeline and back, or to another project, leaves no editor behind', async () => {
     const first = await seedProject('canvas-leave-a')
     const second = await seedProject('canvas-leave-b', 2)
     const page = await openPage()
     await gotoProject(page, first.id)
     const editor = page.locator('[data-testid="dv-canvas-node-editor"]')
-    await page.locator('[data-node-type="take"]').first().click()
+    await page.locator('[data-node-type="shot"]').first().dblclick()
     await expect.poll(() => editor.count()).toBe(1)
     await viewToggle(page, '时间线').click()
     await page.locator('[data-testid="dv-timeline-editor"]').waitFor()
@@ -428,7 +387,7 @@ describe('canvas stories', () => {
     await viewToggle(page, '画布').click()
     await page.locator('[data-node-id]').first().waitFor()
     expect(await editor.count()).toBe(0)
-    await page.locator('[data-node-type="take"]').first().click()
+    await page.locator('[data-node-type="shot"]').first().dblclick()
     await expect.poll(() => editor.count()).toBe(1)
     await openProjectByTitle(page, 'canvas-leave-b')
     await expect.poll(() => page.locator('[data-dv-workspace] header').first().textContent()).toContain('canvas-leave-b')
@@ -440,7 +399,7 @@ describe('canvas stories', () => {
     const project = await seedProject('canvas-play', 2)
     const page = await openPage()
     await gotoProject(page, project.id)
-    await page.locator('[data-node-type="take"]').first().click()
+    await page.locator('[data-node-type="shot"]').first().dblclick()
     const video = page.locator('[data-testid="dv-canvas-node-editor"] video')
     await video.waitFor()
     await expect.poll(
@@ -450,138 +409,39 @@ describe('canvas stories', () => {
       .toEqual({ error: 0, moving: true })
   })
 
-  it('渲染新版本 adds a take linked to the original by a take edge', async () => {
+  it('渲染新版本 adds a version to the same node: the card shows v2 with version frames behind it, and the editor lists both versions', async () => {
     const project = await seedProject('canvas-take', 2)
     const page = await openPage()
     await gotoProject(page, project.id)
-    const takes = page.locator('[data-node-type="take"]')
+    const takes = page.locator('[data-node-type="shot"]')
     await expect.poll(() => takes.count()).toBe(2)
     const original = await takes.first().getAttribute('data-node-id') ?? ''
-    await takes.first().click()
-    await page.locator('#dv-canvas-editor-prompt').fill('canvas-take shot 1, take two')
+    const node = page.locator(`[data-testid="dv-canvas-view"] [data-node-id="${original}"]`)
+    expect(await node.locator('[data-node-version-frame]').count(), 'a node of one version has no version frames').toBe(0)
+    await node.dblclick()
+    const editor = page.locator('[data-testid="dv-canvas-node-editor"]')
+    expect(await editor.locator('[data-testid="dv-canvas-version-strip"]').count(), 'a node of one version has no version strip').toBe(0)
+    await page.locator(EDITOR_PROMPT).fill('canvas-take shot 1, take two')
     const requests = harness.backend.requests.length
     await page.getByRole('button', { name: '渲染新版本' }).click()
-    await expect.poll(() => page.locator('[data-testid="dv-canvas-node-editor"]').count()).toBe(0)
-    await expect.poll(() => takes.count(), { timeout: 30_000 }).toBe(3)
+    await expect.poll(() => editor.count()).toBe(0)
     await expect.poll(() => harness.backend.requests.length, { timeout: 30_000 }).toBe(requests + 1)
     const retake = await waitFor(async () => {
       const latest = (await stateOf(project.id)).components.proj.records.filter(record => record.operation === RENDER_OPERATION).at(-1)
-      return latest?.status === 'done' ? latest : null
-    }, 'the new take renders')
-    expect(await page.locator(`path[data-edge="${original}>${retake?.id ?? ''}"]`).count()).toBe(1)
-  })
-
-  it('the original take and its new take are told apart on the canvas', async () => {
-    const project = await seedProject('canvas-take-names', 2)
-    const page = await openPage()
-    await gotoProject(page, project.id)
-    const takes = page.locator('[data-node-type="take"]')
-    await takes.first().click()
-    await page.locator('#dv-canvas-editor-prompt').fill('canvas-take-names shot 1, take two')
-    await page.getByRole('button', { name: '渲染新版本' }).click()
-    await expect.poll(() => takes.count(), { timeout: 30_000 }).toBe(3)
-    // Two cards that both read 镜头 1 leave the creator guessing which is the new version.
-    const titles = await takes.evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')))
-    expect(new Set(titles).size).toBe(titles.length)
-  })
-
-  it('a plan updated from 2 to 3 shots stays one plan node with v1 and v2, renders only 镜头 3, and the timeline reuses the first two takes', async () => {
-    const project = await seedProject('canvas-plan-versions', 2)
-    const v1 = (await stateOf(project.id)).components.plan.plans['p1']?.[0]
-    if (v1 === undefined) throw new Error('the seeded plan is not p1')
-    // Shot 3 continues shot 2, so its render starts from the last still of shot 2's take.
-    await runOperation(project.id, 'plan.update', {
-      plan: 'p1', title: v1.title, references: v1.references,
-      shots: [...v1.shots, {
-        prompt: 'canvas-plan-versions shot 3 from @[首帧](dv:input/first_frame)',
-        duration_sec: 1, modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', continue_previous: true,
-      }],
-    })
-    await runOperation(project.id, 'story.approve', { plan: 'p1' })
-    const state = await waitFor(async () => {
-      const current = await stateOf(project.id)
-      const done = current.components.proj.records.filter(record => record.operation === RENDER_OPERATION && record.status === 'done')
-      return done.length === 3 && (current.components.timeline.timelines[0]?.clips.length ?? 0) === 3 ? current : null
-    }, 'shot 3 of plan p1 v2 renders onto timeline t1', 120_000)
-    // The approval of v2 renders only the added shot and puts all three takes on the plan's one timeline.
-    expect(state.components.timeline.timelines.map(timeline => timeline.id)).toEqual(['t1'])
-    expect(state.components.timeline.timelines[0]?.clips.map(clip => clip.asset).slice(0, 2)).toEqual(project.clipAssets)
-    const renders = state.components.proj.records.filter(record => record.operation === RENDER_OPERATION)
-    expect(renders.map(render => [...['plan', 'version'].map(key => state.components.proj.records.find(record => record.id === render.started_by?.record)?.report?.[key]), render.started_by?.slot])).toEqual([
-      ['p1', 1, 1], ['p1', 1, 2], ['p1', 2, 3],
-    ])
-    const firstFrames = (render: ProjectRecord | undefined): unknown[] =>
-      (render?.inputs ?? []).filter(input => input.role === 'first_frame').map(input => input.ref)
-    expect(firstFrames(renders[2])).toEqual([{ record: renders[1]?.id, output: 1 }])
-    expect(firstFrames(renders[1])).toEqual([])
-    const page = await openPage()
-    await gotoProject(page, project.id)
-    const plans = page.locator('[data-node-type="plan"]')
-    await expect.poll(() => plans.count()).toBe(1)
-    expect(await plans.getAttribute('data-node-id')).toBe('plan:p1')
-    expect(await plans.textContent()).toContain('第 2 版')
-    const takes = page.locator('[data-node-type="take"]')
-    await expect.poll(() => takes.count()).toBe(3)
-    expect(await takes.evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')))).toEqual(['镜头 1', '镜头 2', '镜头 3'])
-    // Each take hangs off the one plan node.
-    for (const render of renders) expect(await page.locator(`path[data-edge="plan:p1>${render.id}"]`).count()).toBe(1)
-    await plans.click()
-    const editor = page.locator('[data-testid="dv-canvas-node-editor"]')
-    const versions = editor.getByRole('group', { name: '分镜计划版次' }).getByRole('button')
-    expect(await versions.allTextContents()).toEqual(['第 1 版', '第 2 版'])
-    expect(await editor.getByRole('button', { name: '第 2 版' }).getAttribute('aria-pressed')).toBe('true')
-    await expect.poll(() => editor.locator('ol > li').count()).toBe(3)
-    // Each shot card names its model and task, and its 首帧 row says whether it continues the previous shot.
-    expect(await editor.locator('[data-testid="dv-canvas-shot-mode"]').allTextContents()).toEqual(['fasth3 · 参考图生成', 'fasth3 · 参考图生成', 'fasth3 · 参考图生成'])
-    expect(await editor.locator('ol > li dd').filter({ hasText: /^(接上一镜头|无 · 不接上一镜头)$/ }).allTextContents()).toEqual(['无 · 不接上一镜头', '无 · 不接上一镜头', '接上一镜头'])
-    await editor.getByRole('button', { name: '第 1 版' }).click()
-    await expect.poll(() => editor.locator('ol > li').count()).toBe(2)
-    expect(page.errors).toEqual([])
-  })
-
-  it('the canvas shows only the current plan version and its takes; a jump back shows that step\'s version again', async () => {
-    const project = await seedProject('canvas-current', 3)
-    const v1 = (await stateOf(project.id)).components.plan.plans['p1']?.[0]
-    if (v1 === undefined) throw new Error('the seeded plan is not p1')
-    const base = { plan: 'p1', title: v1.title, references: v1.references }
-    const added = [...v1.shots, { prompt: 'canvas-current shot 4', duration_sec: 1, modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3' }]
-    // v2 adds shot 4 and is approved; v3 changes shot 2 and is never approved; v4 returns to the three v1 shots.
-    await runOperation(project.id, 'plan.update', { ...base, shots: added })
-    await runOperation(project.id, 'story.approve', { plan: 'p1' })
-    const v2State = await waitFor(async () => {
-      const current = await stateOf(project.id)
-      const clips = current.components.timeline.timelines[0]?.clips ?? []
-      return clips.length === 4 && clips.every(clip => clip.asset !== null) ? current : null
-    }, 'shot 4 of plan p1 v2 renders onto timeline t1', 120_000)
-    const v2Layout = v2State.components.proj.records.findLast(record => record.operation === 'timeline.update')
-    const shot4 = v2State.components.proj.records.find(record => record.operation === RENDER_OPERATION && record.started_by?.slot === 4)
-    if (v2Layout === undefined || shot4 === undefined) throw new Error('the v2 approval wrote no timeline update or shot 4 render')
-    await runOperation(project.id, 'plan.update', { ...base, shots: added.map((shot, index) => index === 1 ? { ...shot, prompt: 'canvas-current shot 2, closer' } : shot) })
-    await runOperation(project.id, 'plan.update', { ...base, shots: v1.shots })
-    await runOperation(project.id, 'story.approve', { plan: 'p1' })
-    await waitFor(async () => {
-      const clips = (await stateOf(project.id)).components.timeline.timelines[0]?.clips ?? []
-      return clips.length === 3 ? clips : null
-    }, 'the v4 approval lays the three v1 takes on timeline t1')
-    const page = await openPage()
-    await gotoProject(page, project.id)
-    const plans = page.locator('[data-node-type="plan"]')
-    const takes = page.locator('[data-node-type="take"]')
-    await expect.poll(() => plans.textContent()).toContain('第 4 版')
-    // v4 reuses the v1 takes: three takes, no take of the removed shot 4.
-    await expect.poll(() => takes.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-node-id')))).toEqual(project.shots)
-    expect(await takes.evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')))).toEqual(['镜头 1', '镜头 2', '镜头 3'])
-    await plans.click()
-    const editor = page.locator('[data-testid="dv-canvas-node-editor"]')
-    await editor.getByRole('button', { name: '第 3 版' }).click()
-    await expect.poll(() => editor.getByText('已被第 4 版取代').count()).toBe(1)
-    expect(await editor.getByText('待批准').count()).toBe(0)
-    await page.keyboard.press('Escape')
-    // A jump back to the v2 approval's timeline update shows plan v2 and its four takes again.
-    await harness.api.post('/api/dv/undo', { project: project.id, to: v2Layout.id })
-    await expect.poll(() => plans.textContent(), { timeout: 15_000 }).toContain('第 2 版')
-    await expect.poll(() => takes.count()).toBe(4)
-    expect(await page.locator(`[data-node-id="${shot4.id}"]`).count()).toBe(1)
+      return latest?.status === 'done' && latest.based_on === original ? latest : null
+    }, 'the new version renders')
+    // The new version joins the original node: no new node, and the card shows the newest version.
+    expect((await stateOf(project.id)).components.canvas.nodes[original]?.versions).toEqual([original, retake.id])
+    expect(await takes.count()).toBe(2)
+    await expect.poll(() => node.locator('span', { hasText: /^v2( · |$)/ }).count(), { timeout: 15_000 }).toBe(1)
+    expect(await node.locator('[data-node-version-frame]').count()).toBe(2)
+    await node.dblclick()
+    const strip = editor.locator('[data-testid="dv-canvas-version-strip"]')
+    await strip.waitFor()
+    expect(await strip.locator('[data-version]').evaluateAll(buttons => buttons.map(button => button.getAttribute('data-version')))).toEqual([original, retake.id])
+    expect(await strip.textContent()).toContain('第 2 / 2 版')
+    await strip.locator(`[data-version="${original}"]`).click()
+    await expect.poll(() => strip.textContent()).toContain('第 1 / 2 版')
     expect(page.errors).toEqual([])
   })
 
@@ -589,10 +449,14 @@ describe('canvas stories', () => {
     const project = await seedProject('canvas-ask', 2)
     const page = await openPage()
     await gotoProject(page, project.id)
-    await page.locator('[data-node-type="take"]').first().click()
+    const node = page.locator('[data-node-type="shot"]').first()
+    const title = await node.getAttribute('aria-label') ?? ''
+    expect(title).not.toBe('')
+    await node.dblclick()
     await page.getByRole('button', { name: '问 agent' }).click()
     await expect.poll(() => page.locator('[data-testid="dv-canvas-node-editor"]').count()).toBe(0)
-    await expect.poll(() => page.locator('[data-dv-chat] [contenteditable="true"]').first().innerText(), { timeout: 10_000 }).toContain('镜头 1')
+    // The reference names the node by the title its card shows.
+    await expect.poll(() => page.locator('[data-dv-chat] [contenteditable="true"]').first().innerText(), { timeout: 10_000 }).toContain(title)
   })
 
   it('the canvas follows the light and the dark theme', async () => {
@@ -600,11 +464,11 @@ describe('canvas stories', () => {
     const light = await openPage({ scheme: 'light' })
     await gotoProject(light, project.id)
     expect(luminance(await backgroundOf(light.locator('[data-testid="dv-canvas-view"]')))).toBeGreaterThan(0.8)
-    expect(luminance(await backgroundOf(light.locator('[data-node-type="take"]').first()))).toBeGreaterThan(0.8)
+    expect(luminance(await backgroundOf(light.locator('[data-node-type="shot"]').first()))).toBeGreaterThan(0.8)
     const dark = await openPage({ scheme: 'dark' })
     await gotoProject(dark, project.id)
     expect(luminance(await backgroundOf(dark.locator('[data-testid="dv-canvas-view"]')))).toBeLessThan(0.25)
-    expect(luminance(await backgroundOf(dark.locator('[data-node-type="take"]').first()))).toBeLessThan(0.3)
+    expect(luminance(await backgroundOf(dark.locator('[data-node-type="shot"]').first()))).toBeLessThan(0.3)
   })
 
   it('at fit zoom node text is readable and cards do not overlap, also after a trim badge', async () => {
@@ -642,7 +506,7 @@ describe('canvas stories', () => {
     const project = await seedProject('canvas-many', 22)
     const page = await openPage()
     await gotoProject(page, project.id)
-    await expect.poll(() => page.locator('[data-node-type="take"]').count(), { timeout: 30_000 }).toBe(22)
+    await expect.poll(() => page.locator('[data-node-type="shot"]').count(), { timeout: 30_000 }).toBe(22)
     await fitCanvas(page)
     expect(await overlappingNodes(page)).toEqual([])
     const outside = await page.locator('[data-testid="dv-canvas-view"]').evaluate((canvas) => {
@@ -670,10 +534,10 @@ describe('canvas stories', () => {
     await runOperation(project.id, 'character.update', { character: 'c1' }, [{ role: 'reference', ref: frame?.id ?? '' }])
     const page = await openPage()
     await gotoProject(page, project.id)
-    const staleTakes = page.locator('[data-node-type="take"][data-node-stale="true"]')
+    const staleTakes = page.locator('[data-node-type="shot"][data-node-stale="true"]')
     await expect.poll(() => staleTakes.count()).toBe(2)
-    // The stale card's outline is the first ring of its box shadow.
-    const border = await staleTakes.first().evaluate(el => getComputedStyle(el).boxShadow)
+    // The stale card's outline is the first ring of its frame's box shadow.
+    const border = await staleTakes.first().locator('[data-node-frame]').evaluate(el => getComputedStyle(el).boxShadow)
     const [r = 0, g = 0, b = 0] = border.match(/\d+/g)?.map(Number) ?? []
     expect(r).toBeGreaterThan(150)
     expect(g + b).toBeLessThan(r)
@@ -693,7 +557,7 @@ describe('canvas stories', () => {
     model.rules.push({
       match: 'agent-shot-please',
       steps: [{ calls: [{ name: 'dv_shot_render', args: {
-        reason: 'agent shot', project_id: project.id, modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', prompt: 'canvas-agent extra shot', duration_sec: 1, inputs: { reference: ['c1@1'] },
+        reason: 'agent shot', modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', prompt: 'canvas-agent extra shot', duration_sec: 1, inputs: { reference: ['c1@1'] },
       } }] }],
       endText: '拍好了',
     })
@@ -704,12 +568,155 @@ describe('canvas stories', () => {
     await composer.click()
     await page.keyboard.type('agent-shot-please')
     await page.keyboard.press('Enter')
-    const takes = page.locator('[data-node-type="take"]')
+    const takes = page.locator('[data-node-type="shot"]')
     await expect.poll(() => takes.count(), { timeout: 60_000 }).toBe(3)
     const outlines = await takes.evaluateAll(elements => elements.map(element => getComputedStyle(element).outlineStyle))
     expect(outlines).not.toContain('dashed')
     expect(await page.locator('[data-testid="dv-canvas-view"] button', { hasText: '接受' }).count()).toBe(0)
     expect((await stateOf(project.id)).components.proj.records.filter(record => record.operation === RENDER_OPERATION)).toHaveLength(3)
+  })
+
+  it('the agent reads the open canvas and moves two nodes with dv_canvas_node_position, which every open page of the project shows at once and keeps after a reload', async () => {
+    const project = await seedProject('canvas-agent-move', 2)
+    let results: unknown[] = []
+    const targets: Array<{ node: string; x: number; y: number }> = []
+    model.rules.push({
+      match: 'agent-move-please',
+      steps: [
+        { calls: [{ name: 'dv_canvas_read', args: {} }] },
+        (view) => {
+          const read = view.toolResults[0] as { cards?: Array<{ id: string }> }
+          for (const [index, card] of (read.cards ?? []).slice(0, 2).entries()) targets.push({ node: card.id, x: 2000 + index * 300, y: 0 })
+          return { calls: targets.map(target => ({ name: 'dv_canvas_node_position', args: { reason: 'tidy the canvas', ...target } })) }
+        },
+        (view) => {
+          results = view.toolResults
+          return { text: '挪好了' }
+        },
+      ],
+    })
+    const page = await openPage()
+    await gotoProject(page, project.id)
+    await page.locator('[data-node-id]').first().waitFor({ timeout: 30_000 })
+    const other = await openPage()
+    await gotoProject(other, project.id)
+    await other.locator('[data-node-id]').first().waitFor({ timeout: 30_000 })
+    const drawn = await page.locator('[data-testid="dv-canvas-view"]').first().locator('[data-node-id]')
+      .evaluateAll(nodes => nodes.map(node => node.getAttribute('data-node-id') ?? ''))
+    expect(drawn.length, 'the seeded canvas draws at least two nodes').toBeGreaterThanOrEqual(2)
+    const composer = page.locator('[data-dv-chat] [contenteditable="true"]').first()
+    await composer.waitFor({ timeout: 30_000 })
+    await composer.click()
+    await page.keyboard.type('agent-move-please')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => results.length, { timeout: 60_000, message: 'the agent turn reaches the reply after dv_canvas_node_position' }).toBe(3)
+    const read = results[0] as { project?: string; cards?: Array<{ id: string; type: string; versions: number }> } | string
+    if (typeof read !== 'object') throw new Error(`dv_canvas_read failed: ${JSON.stringify(results)}`)
+    expect(read.project, 'dv_canvas_read reads the open project').toBe(project.id)
+    expect((read.cards ?? []).map(card => card.id).sort(), 'dv_canvas_read lists the nodes that the page draws').toEqual([...drawn].sort())
+    const state = await stateOf(project.id)
+    expect(targets.map(target => state.components.canvas.nodes[target.node]?.position), 'the node list holds the moves; each node keeps its size')
+      .toEqual(targets.map(({ node, x, y }) => ({ ...state.components.canvas.nodes[node]?.position, x, y })))
+    const moves = state.components.proj.records.filter(record => record.operation === 'canvas.node_position')
+    expect(moves.map(record => [record.actor, record.params['node']]), 'each move is one record of the agent').toEqual(targets.map(target => ['agent', target.node]))
+    const placed = (on: Page) => async (): Promise<string[]> => await Promise.all(targets.map(async target => await on.locator('[data-testid="dv-canvas-view"]').first()
+      .locator(`[data-node-id="${target.node}"]`).evaluate(el => `${(el as HTMLElement).style.left},${(el as HTMLElement).style.top}`)))
+    const expected = targets.map(target => `${String(target.x)}px,${String(target.y)}px`)
+    await expect.poll(placed(page), { timeout: 10_000, message: 'the page that asked draws the moved nodes at their targets without a reload' }).toEqual(expected)
+    await expect.poll(placed(other), { timeout: 10_000, message: 'the other page of the project draws them too without a reload' }).toEqual(expected)
+    await page.reload({ waitUntil: 'load' })
+    await page.locator('[data-node-id]').first().waitFor({ timeout: 30_000 })
+    await expect.poll(placed(page), { timeout: 10_000, message: 'the moved nodes stay at their targets after a reload' }).toEqual(expected)
+    expect([page.errors, other.errors]).toEqual([[], []])
+  })
+
+  it('a corner handle resizes every kind of node: a media node keeps its aspect ratio, a window node changes width and height apart, each stops at its minimum size, and dv_canvas_read and a reload keep the size', async () => {
+    const project = await seedProject('canvas-resize', 1)
+    const reference = (await stateOf(project.id)).assets[0]?.id ?? ''
+    const extra = await runOperation(project.id, 'asset.import', { base64: OTHER_PNG_BASE64, mime: 'image/png', name: 'extra.png' })
+    await runOperation(project.id, 'asset.place', {}, [{ role: 'asset', ref: extra.outputs[0] ?? '' }])
+    await runOperation(project.id, 'location.create', { location: 'l1', name: 'Street' }, [{ role: 'reference', ref: reference }])
+    await runOperation(project.id, 'style.create', { style: 's1', name: 'Noir' }, [{ role: 'reference', ref: reference }])
+    await runOperation(project.id, 'textnode.write', { path: 'beats.md', body: 'Hero opens the door.', base_version: 0 })
+    // The e2e profile runs no image or audio server, so these takes fail; a failed take keeps its frame and its handles.
+    await runOperation(project.id, 'image.generate', { modality: 'image', task: 't2i', provider: 'sglang-diffusion', model: 'qwen-image-2.1-turbo', prompt: 'a door' })
+    await runOperation(project.id, 'audio.generate', { modality: 'audio', task: 't2a', provider: 'sglang-omni', model: 'fish-audio-drama-3', prompt: 'a knock' })
+    let read: unknown[] = []
+    model.rules.push({
+      match: 'resize-read-please',
+      steps: [{ calls: [{ name: 'dv_canvas_read', args: {} }] }, (view) => { read = view.toolResults; return { text: '读好了' } }],
+    })
+    const kinds = { media: ['asset', 'shot', 'image', 'audio'], window: Object.keys(WINDOW_MIN_HEIGHTS) }
+    const page = await openPage()
+    await gotoProject(page, project.id)
+    await page.locator('[data-node-id]').first().waitFor({ timeout: 30_000 })
+    await fitCanvas(page)
+    // Every host producer's node kind is a registered UI node type key: its card carries the kind and is no plain card,
+    // whose frame shows only the kind.
+    const listed = (await stateOf(project.id)).components.canvas
+    expect(new Set(Object.values(listed.nodes).map(node => node.kind)), 'the seeded canvas holds every node kind').toEqual(new Set([...kinds.media, ...kinds.window]))
+    for (const id of listed.order) {
+      const card = page.locator(`[data-testid="dv-canvas-view"] [data-node-id="${id}"]`)
+      const kind = listed.nodes[id]?.kind ?? ''
+      expect([await card.getAttribute('data-node-type'), (await card.locator('[data-node-frame]').textContent())?.trim() === kind], `node ${id} of kind ${kind} is drawn by its node type`).toEqual([kind, false])
+    }
+    const zoom = Number(/scale\(([\d.]+)\)/.exec(await page.locator('[data-testid="dv-canvas-view"] > div[style*="transform"]').evaluate(el => (el as HTMLElement).style.transform))?.[1])
+    // The frame box of a node in canvas units, as the canvas stores it.
+    const boxOf = async (node: Locator): Promise<{ width: number; height: number }> => await node.evaluate(el => ({
+      width: Number.parseFloat((el as HTMLElement).style.width), height: Number.parseFloat(el.querySelector<HTMLElement>('[data-node-frame]')?.style.height ?? ''),
+    }))
+    const drag = async (node: Locator, dx: number, dy: number): Promise<void> => {
+      const handle = await node.locator('[data-node-handle="se"]').boundingBox()
+      if (handle === null) throw new Error('the selected node shows no south-east handle')
+      await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(handle.x + handle.width / 2 + dx, handle.y + handle.height / 2 + dy, { steps: 8 })
+      await page.mouse.up()
+    }
+    const resized: Record<string, { width: number; height: number }> = {}
+    for (const [kind, types] of Object.entries(kinds)) {
+      for (const type of types) {
+        const node = page.locator(`[data-testid="dv-canvas-view"] [data-node-type="${type}"]`).first()
+        const id = await node.getAttribute('data-node-id') ?? ''
+        await node.click({ position: { x: 12, y: 8 } })
+        const before = await boxOf(node)
+        await drag(node, 60, 40)
+        const after = await boxOf(node)
+        expect([after.width !== before.width, after.height !== before.height], `a ${type} node changes both width and height`).toEqual([true, true])
+        if (kind === 'media') {
+          expect(Math.abs(after.height - after.width * before.height / before.width), `a ${type} node keeps its aspect ratio`).toBeLessThanOrEqual(1)
+        } else {
+          expect([Math.abs(after.width - before.width - 60 / zoom), Math.abs(after.height - before.height - 40 / zoom)].every(off => off <= 2), `a ${type} node follows the pointer in width and height apart`).toBe(true)
+        }
+        await drag(node, -2000, -2000)
+        const smallest = await boxOf(node)
+        await drag(node, -200, -200)
+        expect(await boxOf(node), `a ${type} node stays at its minimum size`).toEqual(smallest)
+        const minimum = WINDOW_MIN_HEIGHTS[type]
+        expect(Math.abs(smallest.width - 104), `a ${type} node stops at its minimum width`).toBeLessThanOrEqual(1)
+        expect(Math.abs(smallest.height - (minimum ?? smallest.width * before.height / before.width)), `a ${type} node stops at its minimum height`).toBeLessThanOrEqual(1)
+        resized[id] = smallest
+      }
+    }
+    const stored = async (): Promise<Record<string, { width: number | null; height: number | null }>> =>
+      Object.fromEntries(Object.entries((await stateOf(project.id)).components.canvas.nodes).map(([id, node]) => [id, node.position]))
+    // A frame's style rounds its size to three decimals.
+    const near = (actual: { width: number | null; height: number | null } | undefined, size: { width: number; height: number }): boolean =>
+      typeof actual?.width === 'number' && typeof actual.height === 'number' && Math.abs(actual.width - size.width) < 0.01 && Math.abs(actual.height - size.height) < 0.01
+    for (const [id, size] of Object.entries(resized)) await expect.poll(async () => near((await stored())[id], size), { message: `the node list holds the size of ${id}` }).toBe(true)
+    const composer = page.locator('[data-dv-chat] [contenteditable="true"]').first()
+    await composer.click()
+    await page.keyboard.type('resize-read-please')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => read.length, { timeout: 60_000, message: 'the agent turn reaches the reply after dv_canvas_read' }).toBe(1)
+    const cards = (read[0] as { cards?: Array<{ id: string; width: number; height: number }> }).cards ?? []
+    for (const [id, size] of Object.entries(resized)) expect(near(cards.find(card => card.id === id), size), `dv_canvas_read reports the stored size of ${id}`).toBe(true)
+    await page.reload({ waitUntil: 'load' })
+    await page.locator('[data-node-id]').first().waitFor({ timeout: 30_000 })
+    for (const [id, size] of Object.entries(resized)) {
+      expect(await boxOf(page.locator(`[data-testid="dv-canvas-view"] [data-node-id="${id}"]`)), `${id} keeps its size after a reload`).toEqual(size)
+    }
+    expect(page.errors).toEqual([])
   })
 
   it('an image imported in 素材库 joins the canvas when dragged there, stays after a reload, and 从画布移除 leaves it in 素材库; both are records', async () => {
@@ -726,7 +733,7 @@ describe('canvas stories', () => {
     const frame = await canvas.boundingBox()
     if (frame === null) throw new Error('canvas has no box')
     const tile = page.locator(`[data-asset-id="${extra.outputs[0] ?? ''}"]`)
-    expect(await page.locator(`[data-node-id="${extra.id}"]`).count()).toBe(0)
+    expect(await page.locator('[data-node-type="asset"]').count()).toBe(0)
     // The canvas accepts a 素材库 tile drag.
     const accepted = await canvas.evaluate((element, assetId) => {
       const transfer = new DataTransfer()
@@ -737,8 +744,9 @@ describe('canvas stories', () => {
     }, extra.outputs[0] ?? '')
     expect(accepted).toBe(true)
     await tile.dragTo(canvas, { targetPosition: { x: 120, y: frame.height - 140 } })
-    // Dropping puts the asset on the canvas, with its node under the pointer.
-    const node = page.locator(`[data-node-id="${extra.id}"]`)
+    // Dropping puts the asset on the canvas, with its node under the pointer; the node ID is the asset.place record.
+    const nodeId = await waitFor(async () => (await stateOf(project.id)).components.canvas.assets[extra.outputs[0] ?? ''], 'the asset node of the drop', 5000)
+    const node = page.locator(`[data-node-id="${nodeId}"]`)
     await expect.poll(async () => {
       const box = await node.boundingBox()
       const point = { x: frame.x + 120, y: frame.y + frame.height - 140 }
@@ -746,20 +754,24 @@ describe('canvas stories', () => {
     }, { timeout: 5000 }).toBe(true)
     expect(await page.locator('[data-node-id]').count()).toBe(nodes + 1)
     // The placement is an asset.place record of the project, so the node is still there after a reload.
-    await expect.poll(async () => (await stateOf(project.id)).components.asset.placed, { timeout: 5000 }).toEqual([extra.outputs[0]])
+    await expect.poll(async () => placedAssets(await stateOf(project.id)), { timeout: 5000 }).toEqual([extra.outputs[0]])
     await gotoProject(page, project.id)
     await node.waitFor({ timeout: 15_000 })
     // 从画布移除 takes the node off the canvas list; the image stays in 素材库.
     const editor = page.locator('[data-testid="dv-canvas-node-editor"]')
     await waitFor(async () => {
-      await node.click({ timeout: 10_000 })
+      await node.dblclick({ timeout: 10_000 })
       return await editor.isVisible()
     }, 'the asset editor', 30_000)
+    page.once('dialog', (dialog) => { void dialog.accept() })
     await editor.getByRole('button', { name: '从画布移除', exact: true }).click()
     await expect.poll(() => node.count(), { timeout: 10_000 }).toBe(0)
-    await expect.poll(async () => (await stateOf(project.id)).components.asset.placed).toEqual([])
-    const placements = (await stateOf(project.id)).components.proj.records.filter(record => record.operation?.startsWith('asset.') === true && record.operation !== 'asset.import')
-    expect(placements.map(record => [record.operation, record.surface])).toEqual([['asset.place', 'canvas'], ['asset.unplace', 'canvas']])
+    await expect.poll(async () => placedAssets(await stateOf(project.id))).toEqual([])
+    // The drop is two records, asset.place then canvas.node_position under the pointer; the removal is canvas.node_remove.
+    const placements = (await stateOf(project.id)).components.proj.records.filter(record => record.operation !== null && ['asset.place', 'canvas.node_remove', 'canvas.node_position'].includes(record.operation))
+    expect(placements.map(record => [record.operation, record.surface])).toEqual([['asset.place', 'canvas'], ['canvas.node_position', 'canvas'], ['canvas.node_remove', 'canvas']])
+    expect(placements[0]?.id).toBe(nodeId)
+    expect(placements[1]?.params['node']).toBe(nodeId)
     await openAssets(page)
     expect(await page.locator(`[data-testid="dv-asset-pool-panel"]:visible [data-asset-id="${extra.outputs[0] ?? ''}"]`).count()).toBe(1)
   })
@@ -780,10 +792,15 @@ describe('canvas stories', () => {
     }, OTHER_PNG_BASE64)
     const at = { clientX: frame.x + 160, clientY: frame.y + 160 }
     for (const type of ['dragenter', 'dragover', 'drop']) await canvas.dispatchEvent(type, { dataTransfer: transfer, ...at })
-    // The dropped image joins the canvas list, with its node under the drop point.
-    await expect.poll(() => page.locator('[data-node-type="asset"]').count(), { timeout: 10_000 }).toBe(1)
+    // Each dropped file joins the canvas list as an asset node; the first, the image, sits under the drop point.
+    await expect.poll(() => page.locator('[data-node-type="asset"]').count(), { timeout: 10_000 }).toBe(2)
+    const image = await waitFor(async () => {
+      const state = await stateOf(project.id)
+      const asset = state.assets.find(each => each.name === 'dropped-on-canvas.png')?.id
+      return asset === undefined ? undefined : state.components.canvas.assets[asset]
+    }, 'the node of the dropped image', 10_000)
     await expect.poll(async () => {
-      const box = await page.locator('[data-node-type="asset"]').boundingBox()
+      const box = await page.locator(`[data-node-id="${image}"]`).boundingBox()
       if (box === null) return false
       return box.x <= at.clientX && at.clientX <= box.x + box.width && box.y <= at.clientY && at.clientY <= box.y + box.height
     }, { timeout: 5000 }).toBe(true)
@@ -791,6 +808,273 @@ describe('canvas stories', () => {
     await page.waitForTimeout(500)
     const outside = await page.getByText('notes-on-canvas.txt').evaluateAll(nodes => nodes.filter(node => node.closest('[data-testid="dv-canvas-view"]') === null).length)
     expect(outside).toBe(0)
+  })
+})
+
+/** @returns the style box of a drawn node in canvas units: left and top of the node, width and height of its frame. */
+async function styleBoxOf(node: Locator): Promise<{ x: number; y: number; width: number; height: number }> {
+  return await node.evaluate((element) => {
+    const style = (element as HTMLElement).style
+    const frame = element.querySelector<HTMLElement>('[data-node-frame]')?.style.height ?? ''
+    const number = Number.parseFloat
+    return { x: number(style.left), y: number(style.top), width: number(style.width), height: number(frame) }
+  })
+}
+
+/** @returns the newest record of the current state, which a canvas gesture writes. */
+async function newestRecord(project: string): Promise<ProjectRecord | undefined> {
+  return (await stateOf(project)).components.proj.records.at(-1)
+}
+
+describe('the canvas node list', () => {
+  it('a drag writes one 移动节点 step that a reload keeps and Undo reverts to the old position', async () => {
+    const project = await seedProject('nodes-move', 2)
+    const page = await openPage()
+    await gotoProject(page, project.id)
+    const id = project.shots[0] ?? ''
+    const node = page.locator(`[data-testid="dv-canvas-view"] [data-node-id="${id}"]`)
+    await node.waitFor({ timeout: 30_000 })
+    const before = await styleBoxOf(node)
+    const stored = (await stateOf(project.id)).components.canvas.nodes[id]?.position
+    const screen = await node.boundingBox()
+    if (screen === null) throw new Error('the shot node has no box')
+    await page.mouse.move(screen.x + 40, screen.y + 40)
+    await page.mouse.down()
+    await page.mouse.move(screen.x + 160, screen.y + 90, { steps: 8 })
+    await page.mouse.up()
+    const move = await waitFor(async () => {
+      const record = await newestRecord(project.id)
+      return record?.operation === 'canvas.node_position' ? record : null
+    }, 'the canvas.node_position record of the drag', 10_000)
+    expect(move.params['node']).toBe(id)
+    expect(Object.keys(move.params).sort(), 'a move gives the corner only').toEqual(['node', 'x', 'y'])
+    const moved = await styleBoxOf(node)
+    expect([moved.x !== before.x, moved.y !== before.y]).toEqual([true, true])
+    expect((await stateOf(project.id)).components.canvas.nodes[id]?.position).toEqual({ ...stored, x: moved.x, y: moved.y })
+    await page.reload({ waitUntil: 'load' })
+    await node.waitFor({ timeout: 30_000 })
+    await expect.poll(() => styleBoxOf(node), { message: 'a reload keeps the moved position' }).toEqual(moved)
+    await openHistory(page)
+    const row = historyPanel(page).locator(`[data-testid="dv-history-row"][data-record="${move.id}"]`)
+    await expect.poll(() => row.innerText(), { timeout: 15_000 }).toContain('移动节点')
+    expect(await historyPanel(page).locator('[data-testid="dv-history-row"]').evaluateAll(rows => rows.filter(each => each.textContent?.includes('移动节点')).length), 'the drag is one step').toBe(1)
+    await historyPanel(page).locator('[data-testid="dv-history-undo"]').click()
+    await expect.poll(async () => (await stateOf(project.id)).components.canvas.nodes[id]?.position, { timeout: 15_000, message: 'Undo restores the old position in the node list' }).toEqual(stored)
+    await expect.poll(() => styleBoxOf(node), { timeout: 15_000, message: 'Undo draws the node at its old position' }).toEqual(before)
+    expect(page.errors).toEqual([])
+  })
+
+  it('a corner resize writes one 调整大小 step and Undo reverts to the old size', async () => {
+    const project = await seedProject('nodes-resize', 2)
+    const page = await openPage()
+    await gotoProject(page, project.id)
+    const id = project.shots[0] ?? ''
+    const node = page.locator(`[data-testid="dv-canvas-view"] [data-node-id="${id}"]`)
+    await node.waitFor({ timeout: 30_000 })
+    const before = await styleBoxOf(node)
+    const stored = (await stateOf(project.id)).components.canvas.nodes[id]?.position
+    expect([stored?.width, stored?.height], 'a new node has the default size of its type').toEqual([null, null])
+    await node.click({ position: { x: 12, y: 8 } })
+    const handle = await node.locator('[data-node-handle="se"]').boundingBox()
+    if (handle === null) throw new Error('the selected node shows no south-east handle')
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(handle.x + handle.width / 2 + 60, handle.y + handle.height / 2 + 40, { steps: 8 })
+    await page.mouse.up()
+    const resize = await waitFor(async () => {
+      const record = await newestRecord(project.id)
+      return record?.operation === 'canvas.node_position' ? record : null
+    }, 'the canvas.node_position record of the resize', 10_000)
+    expect(resize.params['node']).toBe(id)
+    const resized = await styleBoxOf(node)
+    expect([resized.width > before.width, resized.height > before.height]).toEqual([true, true])
+    const position = (await stateOf(project.id)).components.canvas.nodes[id]?.position
+    // A frame's style rounds its size to three decimals.
+    expect([Math.abs((position?.width ?? 0) - resized.width), Math.abs((position?.height ?? 0) - resized.height)].every(off => off < 0.01), 'the node list holds the new size').toBe(true)
+    await openHistory(page)
+    const row = historyPanel(page).locator(`[data-testid="dv-history-row"][data-record="${resize.id}"]`)
+    await expect.poll(() => row.innerText(), { timeout: 15_000 }).toContain('调整大小')
+    expect(await historyPanel(page).locator('[data-testid="dv-history-row"]').evaluateAll(rows => rows.filter(each => each.textContent?.includes('调整大小')).length), 'the resize is one step').toBe(1)
+    await historyPanel(page).locator('[data-testid="dv-history-undo"]').click()
+    await expect.poll(async () => (await stateOf(project.id)).components.canvas.nodes[id]?.position, { timeout: 15_000, message: 'Undo restores the old size in the node list' }).toEqual(stored)
+    await expect.poll(() => styleBoxOf(node), { timeout: 15_000, message: 'Undo draws the node at its old size' }).toEqual(before)
+    expect(page.errors).toEqual([])
+  })
+
+  it('the agent moves a node with dv_canvas_node_position while no canvas is open; the project state shows it and the canvas draws it once opened', async () => {
+    const project = await seedProject('nodes-agent-closed', 2)
+    const id = project.shots[1] ?? ''
+    const target = { x: 1500, y: 600 }
+    let results: unknown[] = []
+    model.rules.push({
+      match: 'node-position-closed-please',
+      steps: [
+        { calls: [{ name: 'dv_canvas_node_position', args: { reason: 'move the second shot', node: id, ...target } }] },
+        (view) => { results = view.toolResults; return { text: '移好了' } },
+      ],
+    })
+    const page = await openPage()
+    await gotoProject(page, project.id)
+    await viewToggle(page, '时间线').click()
+    await page.locator('[data-testid="dv-timeline-editor"]').waitFor()
+    await expect.poll(() => page.locator('[data-testid="dv-canvas-view"]').count(), { message: 'the page shows no canvas' }).toBe(0)
+    const composer = page.locator('[data-dv-chat] [contenteditable="true"]').first()
+    await composer.waitFor({ timeout: 30_000 })
+    await composer.click()
+    await page.keyboard.type('node-position-closed-please')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => results.length, { timeout: 60_000, message: 'the agent turn reaches the reply after dv_canvas_node_position' }).toBe(1)
+    const state = await stateOf(project.id)
+    expect(state.components.canvas.nodes[id]?.position, `the node list holds the move: ${JSON.stringify(results)}`).toEqual({ ...target, width: null, height: null })
+    expect(state.components.proj.records.at(-1)).toMatchObject({ operation: 'canvas.node_position', actor: 'agent', status: 'done' })
+    await viewToggle(page, '画布').click()
+    const node = page.locator(`[data-testid="dv-canvas-view"] [data-node-id="${id}"]`)
+    await node.waitFor({ timeout: 30_000 })
+    await expect.poll(async () => { const box = await styleBoxOf(node); return { x: box.x, y: box.y } }).toEqual(target)
+    expect(page.errors).toEqual([])
+  })
+
+  it('从画布移除 in the right-click menu asks first, removes the node in one step that a reload keeps, and Undo brings it back at its old position', async () => {
+    const project = await seedProject('nodes-remove', 2)
+    const page = await openPage()
+    await gotoProject(page, project.id)
+    const id = project.shots[0] ?? ''
+    const node = page.locator(`[data-testid="dv-canvas-view"] [data-node-id="${id}"]`)
+    await node.waitFor({ timeout: 30_000 })
+    const before = await styleBoxOf(node)
+    const title = await node.getAttribute('aria-label') ?? ''
+    const records = (await stateOf(project.id)).components.proj.records.length
+    const removeFromMenu = async (): Promise<void> => {
+      await node.click({ button: 'right', position: { x: 40, y: 40 } })
+      await page.getByRole('menu', { name: '节点操作' }).getByRole('menuitem', { name: /从画布移除/ }).click()
+    }
+    const asked: string[] = []
+    page.once('dialog', (dialog) => { asked.push(dialog.message()); void dialog.dismiss() })
+    await removeFromMenu()
+    await expect.poll(() => asked).toEqual([`从画布移除「${title}」？它的版本保留在素材库中，可在历史记录中恢复该节点。`])
+    expect([await node.count(), (await stateOf(project.id)).components.proj.records.length], 'Cancel removes nothing').toEqual([1, records])
+    page.once('dialog', (dialog) => { void dialog.accept() })
+    await removeFromMenu()
+    await expect.poll(() => node.count(), { timeout: 10_000, message: 'OK removes the node' }).toBe(0)
+    const removal = await newestRecord(project.id)
+    expect(removal).toMatchObject({ operation: 'canvas.node_remove', actor: 'user', surface: 'canvas', params: { nodes: [id] } })
+    expect((await stateOf(project.id)).components.canvas.nodes[id], 'the node list no longer holds the node').toBeUndefined()
+    await page.reload({ waitUntil: 'load' })
+    await page.locator('[data-testid="dv-canvas-view"] [data-node-id]').first().waitFor({ timeout: 30_000 })
+    expect(await node.count(), 'a reload keeps the removal').toBe(0)
+    await openHistory(page)
+    const row = historyPanel(page).locator(`[data-testid="dv-history-row"][data-record="${removal?.id ?? ''}"]`)
+    await expect.poll(() => row.innerText(), { timeout: 15_000 }).toContain(`从画布移除「${title}」`)
+    await historyPanel(page).locator('[data-testid="dv-history-undo"]').click()
+    await node.waitFor({ timeout: 15_000 })
+    await expect.poll(() => styleBoxOf(node), { timeout: 15_000, message: 'Undo draws the node back at its old position' }).toEqual(before)
+    expect(page.errors).toEqual([])
+  })
+
+  it('the agent removes a node with dv_canvas_node_remove, and both open pages of the project drop it at once', async () => {
+    const project = await seedProject('nodes-agent-remove', 2)
+    const id = project.shots[1] ?? ''
+    let results: unknown[] = []
+    model.rules.push({
+      match: 'node-remove-please',
+      steps: [
+        { calls: [{ name: 'dv_canvas_node_remove', args: { reason: 'drop the second shot', nodes: [id] } }] },
+        (view) => { results = view.toolResults; return { text: '移除了' } },
+      ],
+    })
+    const page = await openPage()
+    await gotoProject(page, project.id)
+    const other = await openPage()
+    await gotoProject(other, project.id)
+    const nodeOn = (on: Page): Locator => on.locator(`[data-testid="dv-canvas-view"] [data-node-id="${id}"]`)
+    await nodeOn(page).waitFor({ timeout: 30_000 })
+    await nodeOn(other).waitFor({ timeout: 30_000 })
+    const composer = page.locator('[data-dv-chat] [contenteditable="true"]').first()
+    await composer.waitFor({ timeout: 30_000 })
+    await composer.click()
+    await page.keyboard.type('node-remove-please')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => results.length, { timeout: 60_000, message: 'the agent turn reaches the reply after dv_canvas_node_remove' }).toBe(1)
+    expect((await stateOf(project.id)).components.proj.records.at(-1), JSON.stringify(results)).toMatchObject({ operation: 'canvas.node_remove', actor: 'agent', status: 'done' })
+    await expect.poll(() => nodeOn(page).count(), { timeout: 10_000, message: 'the page that asked drops the node without a reload' }).toBe(0)
+    await expect.poll(() => nodeOn(other).count(), { timeout: 10_000, message: 'the other page drops the node without a reload' }).toBe(0)
+    expect([page.errors, other.errors]).toEqual([[], []])
+  })
+})
+
+describe('renaming canvas nodes', () => {
+  it('F2 renames a shot and the agent renames a text node; a rerun keeps the name, a reload keeps both, Undo clears the agent\'s, and 重命名 in the menu names it again', async () => {
+    const project = await seedProject('nodes-rename', 2)
+    const text = await runOperation(project.id, 'textnode.write', { path: 'beats.md', body: 'Hero opens the door.', base_version: 0 })
+    const page = await openPage()
+    await gotoProject(page, project.id)
+    const shot = project.shots[0] ?? ''
+    const card = (id: string): Locator => page.locator(`[data-testid="dv-canvas-view"] [data-node-id="${id}"]`)
+    await card(shot).waitFor({ timeout: 30_000 })
+    await card(shot).click({ position: { x: 12, y: 8 } })
+    await page.keyboard.press('F2')
+    const field = card(shot).getByRole('textbox', { name: '节点名称' })
+    await field.waitFor()
+    await field.fill('港口黎明')
+    await page.keyboard.press('Enter')
+    const rename = await waitFor(async () => {
+      const record = await newestRecord(project.id)
+      return record?.operation === 'canvas.node_rename' ? record : null
+    }, 'the canvas.node_rename record of the F2 rename', 10_000)
+    expect([rename.params, rename.actor, rename.surface]).toEqual([{ node: shot, name: '港口黎明' }, 'user', 'canvas'])
+    await expect.poll(() => card(shot).getAttribute('aria-label')).toBe('港口黎明')
+
+    // A rerun of the renamed shot adds a version to the same node, which keeps its name.
+    const original = (await stateOf(project.id)).components.proj.records.find(record => record.id === shot)
+    const rerun = await harness.api.post('/api/dv/operation', {
+      project: project.id, operation: RENDER_OPERATION, params: { ...original?.params, prompt: 'nodes-rename shot 1, take two' },
+      inputs: [{ role: 'reference', ref: 'c1@1' }], based_on: shot, surface: 'canvas', intent: 'rerun the renamed shot',
+    }) as ProjectRecord
+    await waitFor(async () => (await stateOf(project.id)).components.proj.records.find(record => record.id === rerun.id)?.status === 'done' || null, 'the rerun renders')
+    expect((await stateOf(project.id)).components.canvas.nodes[shot]).toMatchObject({ name: '港口黎明', versions: [shot, rerun.id] })
+    await expect.poll(() => card(shot).locator('span', { hasText: /^v2( · |$)/ }).count(), { timeout: 15_000 }).toBe(1)
+    expect(await card(shot).getAttribute('aria-label')).toBe('港口黎明')
+
+    const staleBefore = Object.keys((await stateOf(project.id)).components.proj.stale)
+    let results: unknown[] = []
+    model.rules.push({
+      match: 'node-rename-text-please',
+      steps: [
+        { calls: [{ name: 'dv_canvas_node_rename', args: { reason: 'name the beats', node: text.id, name: 'Story beats' } }] },
+        (view) => { results = view.toolResults; return { text: '改好了' } },
+      ],
+    })
+    const composer = page.locator('[data-dv-chat] [contenteditable="true"]').first()
+    await composer.waitFor({ timeout: 30_000 })
+    await composer.click()
+    await page.keyboard.type('node-rename-text-please')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => results.length, { timeout: 60_000, message: 'the agent turn reaches the reply after dv_canvas_node_rename' }).toBe(1)
+    await expect.poll(() => card(text.id).getAttribute('aria-label'), { timeout: 15_000, message: `the open canvas shows the agent's name: ${JSON.stringify(results)}` }).toBe('Story beats')
+    const renamed = await stateOf(project.id)
+    expect(renamed.components.proj.records.at(-1)).toMatchObject({ operation: 'canvas.node_rename', actor: 'agent', status: 'done' })
+    expect(Object.keys((renamed.components['textnode'] as { texts: Record<string, unknown> }).texts), 'the text node keeps its path').toEqual(['beats.md'])
+    expect(Object.keys(renamed.components.proj.stale), 'a rename makes nothing stale').toEqual(staleBefore)
+
+    await page.reload({ waitUntil: 'load' })
+    await card(text.id).waitFor({ timeout: 30_000 })
+    expect([await card(shot).getAttribute('aria-label'), await card(text.id).getAttribute('aria-label')], 'a reload keeps both names').toEqual(['港口黎明', 'Story beats'])
+    await openHistory(page)
+    const row = historyPanel(page).locator(`[data-testid="dv-history-row"][data-record="${rename.id}"]`)
+    await expect.poll(() => row.innerText(), { timeout: 15_000 }).toContain('重命名为「港口黎明」')
+    await historyPanel(page).locator('[data-testid="dv-history-undo"]').click()
+    await expect.poll(async () => (await stateOf(project.id)).components.canvas.nodes[text.id]?.name, { timeout: 15_000, message: 'Undo clears the agent\'s name' }).toBeNull()
+    await expect.poll(() => card(text.id).getAttribute('aria-label'), { timeout: 15_000 }).not.toBe('Story beats')
+    expect(await card(shot).getAttribute('aria-label'), 'Undo leaves the earlier rename').toBe('港口黎明')
+
+    await card(text.id).click({ button: 'right', position: { x: 40, y: 40 } })
+    await page.getByRole('menu', { name: '节点操作' }).getByRole('menuitem', { name: '重命名' }).click()
+    const menuField = card(text.id).getByRole('textbox', { name: '节点名称' })
+    await menuField.fill('Beat sheet')
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => (await newestRecord(project.id))?.params, { timeout: 10_000, message: 'the menu rename writes one canvas.node_rename' }).toEqual({ node: text.id, name: 'Beat sheet' })
+    await expect.poll(() => card(text.id).getAttribute('aria-label')).toBe('Beat sheet')
+    expect(page.errors).toEqual([])
   })
 })
 
@@ -859,11 +1143,12 @@ function expectSameBox(actual: Box | undefined, expected: Box): void {
  * @param opener - the element that opens the pop-up.
  * @param popup - the element that grows and shrinks.
  * @param close - closes the pop-up.
+ * @param gesture - the gesture on the opener that opens the pop-up; a canvas node opens its editor on a double click.
  */
-async function expectZoomFrom(page: Page, opener: Locator, popup: Locator, close: () => Promise<void>): Promise<void> {
+async function expectZoomFrom(page: Page, opener: Locator, popup: Locator, close: () => Promise<void>, gesture: 'click' | 'dblclick' = 'click'): Promise<void> {
   const origin = await boxOf(opener)
   const before = (await recordedZooms(page)).length
-  await opener.click()
+  await opener[gesture]()
   await popup.waitFor()
   // The open transition lasts 300 ms; the pop-up then rests at its final box.
   await page.waitForTimeout(600)
@@ -884,9 +1169,9 @@ describe('node states and pop-ups', () => {
     await gotoProject(page, project.id)
     await fitCanvas(page)
     await recordZooms(page)
-    const take = page.locator('[data-node-type="take"]').first()
+    const take = page.locator('[data-node-type="shot"]').first()
     const editor = page.locator('[data-testid="dv-canvas-node-editor"]')
-    await expectZoomFrom(page, take, editor, async () => { await editor.getByRole('button', { name: '关闭' }).click() })
+    await expectZoomFrom(page, take, editor, async () => { await editor.getByRole('button', { name: '关闭' }).click() }, 'dblclick')
     // The ring tells the creator which node the closed editor belonged to; empty canvas clears it.
     expect(await take.getAttribute('data-node-selected')).toBe('true')
     const frame = await boxOf(page.locator('[data-testid="dv-canvas-view"]'))
@@ -894,35 +1179,37 @@ describe('node states and pop-ups', () => {
     await expect.poll(() => take.getAttribute('data-node-selected')).toBeNull()
   })
 
-  it('渲染新版本 renders once on a double click, then selects the new take, which shows 渲染中… and then an unseen dot until opened', async () => {
+  it('渲染新版本 renders once on a double click, then keeps its node selected, which shows 渲染中… for the new version and then an unseen dot until opened', async () => {
     const project = await seedProject('canvas-render-feedback', 2)
     const page = await openPage()
     await gotoProject(page, project.id)
-    const takes = page.locator('[data-node-type="take"]')
+    const takes = page.locator('[data-node-type="shot"]')
     await expect.poll(() => takes.count()).toBe(2)
     const original = takes.first()
-    await original.click()
+    const originalId = await original.getAttribute('data-node-id') ?? ''
+    await original.dblclick()
     const requests = harness.backend.requests.length
     // The render stays running until the story releases it, as a real render does for a minute.
     harness.backend.hold()
     try {
       await page.getByRole('button', { name: '渲染新版本' }).dblclick()
       await expect.poll(() => page.locator('[data-testid="dv-canvas-node-editor"]').count(), { timeout: 15_000 }).toBe(0)
-      const fresh = page.locator('[data-node-type="take"][data-node-selected="true"]')
+      // The new version joins the original node, so the selection stays on it.
+      const fresh = page.locator('[data-node-type="shot"][data-node-selected="true"]')
       await expect.poll(() => fresh.count(), { timeout: 15_000 }).toBe(1)
-      expect(await fresh.textContent()).toContain('渲染中…')
-      expect(await original.getAttribute('data-node-selected')).toBeNull()
+      expect(await fresh.getAttribute('data-node-id')).toBe(originalId)
+      await expect.poll(() => fresh.textContent(), { timeout: 15_000 }).toContain('渲染中…')
       await expect.poll(() => harness.backend.requests.length, { timeout: 15_000 }).toBe(requests + 1)
       // The second click of the double click started no second render.
       await page.waitForTimeout(1000)
-      expect(await takes.count()).toBe(3)
+      expect(await takes.count()).toBe(2)
       expect(harness.backend.requests.length).toBe(requests + 1)
-      const freshId = await fresh.getAttribute('data-node-id') ?? ''
+      expect((await stateOf(project.id)).components.canvas.nodes[originalId]?.versions).toHaveLength(2)
       harness.backend.releaseAll()
-      const node = page.locator(`[data-node-id="${freshId}"]`)
+      const node = page.locator(`[data-node-id="${originalId}"]`)
       await expect.poll(() => node.getAttribute('data-node-unseen'), { timeout: 30_000 }).toBe('true')
-      expect(await original.getAttribute('data-node-unseen')).toBeNull()
-      await node.click()
+      expect(await takes.nth(1).getAttribute('data-node-unseen')).toBeNull()
+      await node.dblclick()
       await expect.poll(() => node.getAttribute('data-node-unseen')).toBeNull()
     } finally {
       harness.backend.releaseAll()
@@ -1280,42 +1567,47 @@ describe('timeline stories', () => {
     await expect.poll(() => link.count()).toBe(0)
   })
 
-  it('an approved 3-shot plan shows 3 placeholder clips at once, each becomes playable as its render finishes, and export waits for all', async () => {
+  it('a timeline of 3 running renders shows 3 placeholder clips at once, each becomes playable as its render finishes, and export waits for all', async () => {
     const created = await harness.api.post('/api/dv/projects', { title: 'timeline-pending', surface: 'canvas' }) as { id: string }
     const project = created.id
     const imported = await runOperation(project, 'asset.import', { base64: PNG_BASE64, mime: 'image/png', name: 'ref.png' })
     await runOperation(project, 'character.create', { character: 'c1', name: 'Dancer' }, [{ role: 'reference', ref: imported.outputs[0] ?? '' }])
-    const plan = await runOperation(project, 'plan.create', {
-      title: 'timeline-pending', references: ['c1@1'],
-      shots: [1, 2, 3].map(shot => ({ prompt: `timeline-pending shot ${String(shot)}`, duration_sec: shot === 2 ? 2 : 1, modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3' })),
-    })
     harness.backend.hold()
+    // Each render call waits at the held backend until a release, so its record stays running.
+    const rendering = [1, 2, 3].map(shot => runOperation(project, RENDER_OPERATION, {
+      modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', prompt: `timeline-pending shot ${String(shot)}`, duration_sec: shot === 2 ? 2 : 1,
+    }, [{ role: 'reference', ref: 'c1@1' }]))
     try {
-      await runOperation(project, 'story.approve', { plan: plan.report?.['plan'] })
-      // The approval puts all three shots on timeline t1 right away, as placeholders of their running renders.
-      const pending = await stateOf(project)
-      expect(pending.components.timeline.timelines[0]?.clips.map(clip => clip.asset)).toEqual([null, null, null])
+      const running = await waitFor(async () => {
+        const renders = (await stateOf(project)).components.proj.records.filter(record => record.operation === RENDER_OPERATION)
+        return renders.length === 3 ? renders.sort((a, b) => String(a.params['prompt']).localeCompare(String(b.params['prompt']))) : null
+      }, 'three running renders of timeline-pending')
+      // Timeline t1 lays out the video outputs of the running renders as placeholders right away.
+      await runOperation(project, 'timeline.create', { timeline: 't1' }, running.map(render => ({ role: 'clip', ref: `${render.id}#0` })))
+      const clipAssets = async () => (await stateOf(project)).components.timeline.timelines[0]?.clips.map(clip => clip.asset)
+      await expect.poll(clipAssets).toEqual([null, null, null])
       const page = await openPage()
       await gotoProject(page, project)
-      const takes = page.locator('[data-node-type="take"]')
+      const takes = page.locator('[data-node-type="shot"]')
       await expect.poll(() => takes.count()).toBe(3)
       expect(await takes.allTextContents()).toEqual([expect.stringContaining('渲染中…'), expect.stringContaining('渲染中…'), expect.stringContaining('渲染中…')])
       await viewToggle(page, '时间线').click()
-      const status = (): Promise<string[]> => page.locator('[data-clip-position]').evaluateAll(clips => clips.map(clip => clip.getAttribute('data-clip-status') ?? ''))
+      const status = (): Promise<string[]> => page.locator('[data-clip]').evaluateAll(clips => clips.map(clip => clip.getAttribute('data-clip-status') ?? ''))
       await expect.poll(status).toEqual(['rendering', 'rendering', 'rendering'])
-      // Each placeholder keeps the length of its shot, so the timeline is as long as the plan.
+      // Each placeholder keeps the length of its shot, so the timeline is as long as the three shots.
       expect((await timelineTime(page))[1]).toBeCloseTo(4, 1)
-      expect(await page.locator('[data-clip-position="1"]').getAttribute('title')).toContain('渲染中…')
-      expect(await page.locator('[data-clip-position="1"] [data-trim]').count()).toBe(0)
-      expect(await page.locator('[data-testid="dv-timeline-viewer-placeholder"]').textContent()).toBe('片段 1：渲染中…')
+      expect(await page.locator('[data-clip]').first().getAttribute('title')).toContain('渲染中…')
+      expect(await page.locator('[data-clip]').first().locator('[data-trim]').count()).toBe(0)
+      expect(await page.locator('[data-testid="dv-timeline-viewer-placeholder"]').textContent()).toBe('视频 上的片段：渲染中…')
       const exportButton = page.getByRole('button', { name: '导出' })
       expect(await exportButton.isDisabled()).toBe(true)
-      expect(await page.locator('[data-testid="dv-timeline-export-waiting"]').textContent()).toBe('片段 1, 2, 3 还没就绪，全部就绪后才能导出')
+      expect(await page.locator('[data-testid="dv-timeline-export-waiting"]').textContent()).toBe('还有 3 个片段没就绪，全部就绪后才能导出')
       // The export operation refuses the call too, naming the clips that are not ready.
       const refused = await harness.api.post('/api/dv/operation', {
         project, operation: 'timeline.export', params: { timeline: 't1' }, inputs: [], surface: 'timeline', intent: 'export early',
       }).then(() => '', (error: unknown) => String(error))
-      expect(refused).toContain('Clips 1, 2, 3 of timeline t1 are not ready yet.')
+      const placeholders = (await stateOf(project)).components.timeline.timelines[0]?.clips.map(clip => clip.id).join(', ')
+      expect(refused).toContain(`Clips ${placeholders ?? ''} of timeline t1 are not ready yet.`)
       // Each finished render turns its placeholder into a clip the viewer plays; the others stay placeholders.
       for (let finished = 1; finished <= 3; finished += 1) {
         harness.backend.release()
@@ -1323,7 +1615,7 @@ describe('timeline stories', () => {
         const clips = (await stateOf(project)).components.timeline.timelines[0]?.clips ?? []
         const ready = (await status()).flatMap((entry, index) => entry === 'ready' ? [index] : [])
         for (const index of ready) {
-          const clip = page.locator(`[data-clip-position="${String(index + 1)}"]`)
+          const clip = page.locator('[data-clip]').nth(index)
           const box = await clip.boundingBox()
           const ruler = await page.locator('[data-testid="dv-timeline-ruler"]').boundingBox()
           if (box === null || ruler === null) throw new Error(`clip ${String(index + 1)} or the ruler is not on screen`)
@@ -1339,12 +1631,13 @@ describe('timeline stories', () => {
       expect(page.errors).toEqual([])
     } finally {
       harness.backend.releaseAll()
+      await Promise.allSettled(rendering)
     }
   })
 
   it('a timeline the agent creates appears as a tab without moving the creator off the open timeline', async () => {
     const project = await seedProject('timeline-agent', 2, [1])
-    model.rules.push({ match: 'make-timeline-four', steps: [{ calls: [{ name: 'dv_timeline_create', args: { reason: '新建时间线 4', project_id: project.id, timeline: 't4', assets: [] } }] }] })
+    model.rules.push({ match: 'make-timeline-four', steps: [{ calls: [{ name: 'dv_timeline_create', args: { reason: '新建时间线 4', timeline: 't4', assets: [] } }] }] })
     const page = await openPage()
     await gotoProject(page, project.id, 'timeline')
     await timelineTab(page, '时间线 2').click()
@@ -1440,10 +1733,10 @@ describe('going back and keep anyway', () => {
     const project = await seedProject('go-back', 1)
     const page = await openPage()
     await gotoProject(page, project.id)
-    const takes = page.locator('[data-node-type="take"]')
+    const takes = page.locator('[data-node-type="shot"]')
     await expect.poll(() => takes.count(), { timeout: 15_000 }).toBe(1)
     expect(await page.locator('[data-testid="dv-kit-branch-menu"]').count()).toBe(0)
-    // A plain edit is the step to come back to; the seeded renders fold under the plan approval's row.
+    // A plain edit is the step to come back to.
     const earlier = (await runOperation(project.id, 'timeline.rename', { timeline: 't1', name: 'go-back base' })).id
     // Two more edits: one more take on the canvas and a second timeline.
     await runOperation(project.id, RENDER_OPERATION, { modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', prompt: 'go-back shot', duration_sec: 1 }, [{ role: 'reference', ref: 'c1@1' }])
@@ -1475,9 +1768,9 @@ describe('going back and keep anyway', () => {
     await runOperation(project.id, 'character.update', { character: 'c1' }, [{ role: 'reference', ref: frame?.id ?? '' }])
     const page = await openPage()
     await gotoProject(page, project.id)
-    const staleTakes = page.locator('[data-node-type="take"][data-node-stale="true"]')
+    const staleTakes = page.locator('[data-node-type="shot"][data-node-stale="true"]')
     await expect.poll(() => staleTakes.count()).toBe(2)
-    await staleTakes.first().click()
+    await staleTakes.first().dblclick()
     const editor = page.locator('[data-testid="dv-canvas-node-editor"]')
     await editor.getByRole('button', { name: '仍然保留', exact: true }).click()
     await expect.poll(() => staleTakes.count()).toBe(1)
@@ -1516,8 +1809,8 @@ describe('English interface', () => {
       return [...found]
     })
     expect(await chinese()).toEqual([])
-    for (const kind of ['take', 'character', 'plan']) {
-      await page.locator(`[data-node-type="${kind}"]`).first().click()
+    for (const kind of ['shot', 'character']) {
+      await page.locator(`[data-node-type="${kind}"]`).first().dblclick()
       await page.locator('[data-testid="dv-canvas-node-editor"]').waitFor()
       expect(await chinese()).toEqual([])
       await page.locator('[data-testid="dv-canvas-node-editor"]').getByRole('button', { name: 'Close' }).click()

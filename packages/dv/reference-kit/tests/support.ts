@@ -15,6 +15,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import DvProject, { type AssetId, type AssetStore, type ProjectId, type RecordOrigin } from '@dv/project'
 import { onTestFinished } from 'vitest'
+import { provideChatServices } from '../../project/tests/workspaces.ts'
 import { defineReference, type ReferenceSlice, type ReferenceSpec, type ReferenceVersion } from '../src/index.ts'
 
 /** One version of a `test_ref` item: the shared fields and its `traits`. */
@@ -77,7 +78,7 @@ class MemoryAssets implements AssetStore {
     return file
   }
   read(asset: AssetId): Uint8Array { return this.files.get(asset)?.bytes ?? new Uint8Array() }
-  importAsset(source: Uint8Array | { path: string }, meta: { mime: string; name: string }): AssetId {
+  importAsset(_project: ProjectId, source: Uint8Array | { path: string }, meta: { mime: string; name: string }): AssetId {
     const bytes = source instanceof Uint8Array ? source : Buffer.from(source.path)
     const id = brandString<AssetId>(createHash('sha256').update(bytes).digest('hex'))
     this.files.set(id, { mime: meta.mime, name: meta.name, bytes })
@@ -105,6 +106,7 @@ export interface Fixture {
 export async function start(): Promise<Fixture> {
   const root = mkdtempSync(join(tmpdir(), 'dv-reference-kit-'))
   const ctx = new Context()
+  provideChatServices(ctx)
   onTestFinished(async () => {
     await ctx.fiber.dispose()
     rmSync(root, { recursive: true, force: true })
@@ -113,7 +115,7 @@ export async function start(): Promise<Fixture> {
   await ctx.plugin(ToolRuntime).await()
   await ctx.plugin(SkillRegistry, {}).await()
   await ctx.plugin(DvProject, {
-    root: join(root, 'projects'), sessionRoot: join(root, 'sessions'), cpuConcurrency: 1, gpuConcurrency: 1,
+    projectsFolder: join(root, 'projects'), cpuConcurrency: 1, gpuConcurrency: 1,
     promptSectionOrder: 4900,
   }).await()
   const assets = new MemoryAssets()
@@ -123,9 +125,9 @@ export async function start(): Promise<Fixture> {
   await ctx.plugin(DvTestRef2).await()
   const testSkill = ctx.plugin(DvTestSkill)
   await testSkill.await()
-  const project = (await ctx.dvProject.createProject('kit', HUMAN)).id
+  const project = (await ctx.dvProject.createProject(await ctx.dvProject.newProjectFolder('kit'), 'kit', HUMAN)).id
   return {
-    ctx, project, put: text => assets.importAsset(Buffer.from(text), { mime: 'image/png', name: `${text}.png` }),
+    ctx, project, put: text => assets.importAsset(project, Buffer.from(text), { mime: 'image/png', name: `${text}.png` }),
     disposeTestRef: async () => { await testRef.dispose() },
     disposeTestSkill: async () => { await testSkill.dispose() },
   }

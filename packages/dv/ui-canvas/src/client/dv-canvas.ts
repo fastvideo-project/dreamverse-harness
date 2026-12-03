@@ -4,7 +4,7 @@
  * @module @dv/ui-canvas/dv-canvas
  */
 import { createRegistry, type VersionKind } from '@dv/ui-kit/registries.ts'
-import type { ChainAnchor, DvCanvas, NodeAction, NodeType, RecordsInUse } from './contract/index.ts'
+import type { AddMenuSection, DvCanvas, NodeAction, NodeType, RecordsInUse } from './contract/index.ts'
 
 /**
  * Create empty canvas registries.
@@ -12,12 +12,10 @@ import type { ChainAnchor, DvCanvas, NodeAction, NodeType, RecordsInUse } from '
  */
 export function createDvCanvas(): DvCanvas {
   return {
-    nodeTypes: createRegistry<NodeType>(
-      type => [type.type, ...(type.claimed?.operations ?? []).map(operation => `op:${operation}`)], type => type.id,
-    ),
-    chainAnchors: createRegistry<ChainAnchor>(anchor => [anchor.starter], anchor => `the anchor of ${anchor.starter}`),
+    nodeTypes: createRegistry<NodeType>(type => [type.type], type => type.id),
     recordsInUse: createRegistry<RecordsInUse>(uses => [uses.id], uses => uses.id),
     versionKinds: createRegistry<VersionKind>(kind => [kind.kind], kind => `the version kind ${kind.kind}`),
     actions: createRegistry<NodeAction>(action => [action.id], action => action.id.replace(/:.*/su, '')),
+    addMenu: createRegistry<AddMenuSection>(section => [section.id], section => section.id),
   }
 }

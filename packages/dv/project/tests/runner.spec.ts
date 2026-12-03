@@ -1,7 +1,6 @@
 /**
  * Tests of the operation runner: recorded runs, refusals before any write, failures, deterministic reuse, read-only
- * operations, runs of operations that ask for confirmation, the lock scope during execution, and the recovery of
- * records an earlier process left unfinished.
+ * operations, the lock scope during execution, and the recovery of records an earlier process left unfinished.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -18,15 +17,22 @@ import type {
   AssetId, ProjectId, ProjectRecord, RecordOrigin, RunRequest,
 } from '../src/types.ts'
 
+declare module '@dv/project' {
+  interface ComponentStates {
+    /** The slice of the test setting outside the history: the `prompt` of each choice, in write order. */
+    runner_setting?: { values: string[] }
+  }
+}
+
 /**
- * An operation spec with test defaults: one optional `prompt` and `seed` parameter, the `reference` input role, no
- * confirmation, not deterministic, unlimited resource, and an execute function that creates nothing.
+ * An operation spec with test defaults: one optional `prompt` and `seed` parameter, the `reference` input role, not
+ * deterministic, unlimited resource, and an execute function that creates nothing.
  * @param overrides - the fields to set; `name` and `component` are required.
  * @returns the spec.
  */
 function operation(overrides: Partial<OperationSpec> & Pick<OperationSpec, 'name' | 'component'>): OperationSpec {
   return {
-    version: '1', params: { prompt: { type: 'string' }, seed: { type: 'integer' } }, confirm: 'never',
+    version: '1', params: { prompt: { type: 'string' }, seed: { type: 'integer' } },
     inputs: { reference: { type: 'image', description: 'A reference.', many: true } }, outputs: [], description: 'A test operation.',
     summarize: () => 'ran', deterministic: false, resource: 'none', execute: () => Promise.resolve({ outputs: [] }), ...overrides,
   }
@@ -57,7 +63,7 @@ function gate<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } 
  * @returns the text of the project's `records.jsonl`.
  */
 function files(m: ProjectModules, project: ProjectId): string {
-  return readFileSync(join(m.root, project, 'records.jsonl'), 'utf8')
+  return readFileSync(join(m.root, project, '.dreamverse', 'records.jsonl'), 'utf8')
 }
 
 /**
@@ -118,6 +124,21 @@ describe('Runner', () => {
     expect(update.record?.supersedes).toEqual([first.id, second.id])
     const next = await m.runner.run(request(project, 'bible.character_update'))
     expect(next.record?.supersedes).toEqual([update.record?.id])
+  })
+
+  it('sets based_on from the operation when the caller names none, and keeps the caller\'s based_on', async () => {
+    const m = startModules()
+    const project = await createTestProject(m)
+    m.runner.registerOperation(operation({ name: 'timeline.clip_insert', component: 'timeline' }))
+    const first = (await m.runner.run(request(project, 'timeline.clip_insert'))).record!
+    // The spec copies the head of the state it is given, which is the project's state before the call.
+    m.runner.registerOperation(operation({ name: 'bible.character_update', component: 'bible', basedOn: (_params, state) => state.head }))
+    const copied = await m.runner.run(request(project, 'bible.character_update'))
+    expect(copied.record?.based_on).toBe(first.id)
+    const named = await m.runner.run(request(project, 'bible.character_update', userOrigin(), { based_on: first.id }))
+    expect(named.record?.based_on).toBe(first.id)
+    const unset = await m.runner.run(request(project, 'timeline.clip_insert'))
+    expect(unset.record?.based_on).toBeNull()
   })
 
   it('copies started_by from the request onto the record of a run or a scheduled run', async () => {
@@ -309,17 +330,34 @@ describe('Runner', () => {
     expect(files(m, project)).toBe(before)
   })
 
-  it('runs an operation that asks for confirmation at once for every caller, holding no call', async () => {
+  it('records a setting outside the history without a step, and folds it whatever the current position', async () => {
     const m = startModules()
     const project = await createTestProject(m)
-    m.runner.registerOperation(operation({
-      name: 'plan.approve', component: 'plan', confirm: 'always', confirmSummary: () => ({ text: 'approve' }),
-    }))
-    // The agent's agreement is checked by the operation's tool; the run path itself never waits for it.
-    expect((await m.runner.run(request(project, 'plan.approve', agentOrigin()))).record?.status).toBe('done')
-    expect((await m.runner.run(request(project, 'plan.approve', userOrigin()))).record?.status).toBe('done')
-    expect(() => m.runner.registerOperation(operation({ name: 'shot.render_t2va', component: 'shot', confirm: 'always' })))
-      .toThrow(expect.objectContaining({ code: 'invalid_params' }))
+    m.runner.registerComponent('runner_setting')
+    m.reducers.register('runner_setting', {
+      initial: () => ({ values: [] }),
+      reduce: (slice, record) => (record.operation === 'runner_setting.choose' ? { values: [...slice?.values ?? [], String(record.params.prompt)] } : slice),
+    })
+    m.runner.registerOperation(operation({ name: 'runner_setting.choose', component: 'runner_setting', outsideHistory: true }))
+    // A setting of a component without a reducer changes no slice.
+    m.runner.registerOperation(operation({ name: 'shot.load', component: 'shot', outsideHistory: true }))
+    m.runner.registerOperation(operation({ name: 'shot.render', component: 'shot' }))
+    const step = await m.runner.run(request(project, 'shot.render'))
+    await m.store.lock(project, () => m.history.undo(project))
+    const line = m.store.line(project)
+    const events = m.events.length
+
+    const chosen = await m.runner.run(request(project, 'runner_setting.choose', userOrigin(), { params: { prompt: 'pika' } }))
+    await m.runner.run(request(project, 'shot.load'))
+
+    expect(chosen.record?.status).toBe('done')
+    expect(m.store.line(project)).toEqual(line)
+    expect(m.events.slice(events).some(({ event }) => event.kind === 'line')).toBe(false)
+    expect(m.history.list({ project }).map(entry => entry.record.operation)).toEqual(['shot.render', 'proj.create'])
+    expect(m.reducers.getState(project).components.runner_setting).toEqual({ values: ['pika'] })
+    await m.store.lock(project, () => m.history.redo(project))
+    expect(m.store.line(project)?.at).toBe(step.record?.id)
+    expect(m.reducers.getState(project).components.runner_setting).toEqual({ values: ['pika'] })
   })
 
   it('registers an operation only after a plugin registers its component', () => {
@@ -388,15 +426,14 @@ describe('Runner', () => {
       { ...origin, id: 'r1', parents: [], kind: 'operation', component: 'proj', operation: 'proj.create', params: { title: 'Old' },
         inputs: [], outputs: [], created_at: '2026-10-07T23:40:00.000Z' },
       { ...origin, id: 'r2', parents: ['r1'], kind: 'operation', component: 'shot', operation: 'shot.render_ref2va',
-        params: { prompt: 'dance', plan: 'p1', plan_version: 1, shot: 1 }, outputs: [take], created_at: '2026-10-07T23:41:00.000Z',
+        params: { prompt: 'dance' }, outputs: [take], created_at: '2026-10-07T23:41:00.000Z',
         inputs: [{ role: 'reference', ref: { character: 'c1', version: 1 }, resolved_asset: face }] },
       { ...origin, id: 'r3', parents: ['r2'], kind: 'operation', component: 'deliver', operation: 'deliver.timeline_export',
         params: { timeline: 't1' }, inputs: [], outputs: [], created_at: '2026-10-07T23:42:00.000Z' },
     ]
-    mkdirSync(join(m.root, project))
-    writeFileSync(join(m.root, project, 'project.json'), JSON.stringify({ id: project, title: 'Old', created_at: '2026-10-07T23:40:00.000Z' }))
-    writeFileSync(join(m.root, project, 'records.jsonl'), lines.map(line => `${JSON.stringify(line)}\n`).join(''))
-    m.store.load()
+    mkdirSync(join(m.root, project, '.dreamverse'), { recursive: true })
+    writeFileSync(join(m.root, project, '.dreamverse', 'records.jsonl'), lines.map(line => `${JSON.stringify(line)}\n`).join(''))
+    m.folders.add(project, 'Old')
 
     // Replay passes every record through the registered reducers only; the unowned version is no producer.
     const proj = m.reducers.getState(project).components.proj
@@ -423,12 +460,11 @@ describe('Runner', () => {
     }))
 
     // A new process loads the same root and recovers.
-    const store = new RecordStore(m.root, () => undefined)
-    const reducers = new ReducerRegistry(store)
+    const store = new RecordStore(m.folders, () => undefined)
     const holder: { runner: Runner | null } = { runner: null }
+    const reducers = new ReducerRegistry(store, record => holder.runner?.isOutsideHistory(record) ?? false)
     const scheduler = new Scheduler(store, (id, record) => (holder.runner as Runner).execute(id, record), { cpu: 1, gpu: 1 })
     holder.runner = new Runner({ store, reducers, scheduler, assets: m.assets })
-    store.load()
     reducers.register('proj', projReducer)
     await holder.runner.recover()
     scheduler.dispose()

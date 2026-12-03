@@ -13,7 +13,6 @@ import type { HistoryEntry, HistoryQuery, ProjectRecord, WireHistory, WireOperat
 import { DV_HISTORY_FOCUS_EVENT, DV_TRAJECTORY_FOCUS_EVENT } from '@dv/ui-kit/workspace-events.ts'
 import { asset, fixtureState, OPERATIONS, record, scriptedFetch } from '../../ui-kit/tests/fixture.client.tsx'
 import { apply as shotRenderApply, inject as shotRenderInject } from '../../ui-shot-render/src/client/index.ts'
-import { storyApprovalRow } from '../../ui-workflow-story/src/client/index.ts'
 import type { HistoryRow } from '../src/client/contract/index.ts'
 import { HistoryPanel } from '../src/client/HistoryPanel.tsx'
 import { disposeHistories, mountHistory } from './runtime.client.tsx'
@@ -44,21 +43,28 @@ const ENTRIES: HistoryEntry[] = [
     }),
     place: 'before',
   },
-  { record: record({ id: 'p1', turn: 't3', actor: 'agent', session: 's5', tool_call: 'call-p1', operation: 'plan.create' }), place: 'before' },
+  { record: record({ id: 'p1', turn: 't3', actor: 'agent', session: 's5', tool_call: 'call-p1', operation: 'character.create' }), place: 'before' },
 ]
 
-/** The operations on the wire: the fixture's, a clip move and the story approval, with the labels their packages declare. */
+/** The operations on the wire: the fixture's, a clip move and a starter of a chain, with the labels their packages declare. */
 const WIRE_OPERATIONS: WireOperation[] = [
   ...OPERATIONS.map(operation => operation.name === 'shot.render' ? { ...operation, label: { zh: '渲染镜头', en: 'Render shot' } } : operation),
   {
     name: 'timeline.clip_move', version: '2', description: 'Move a clip.', label: { zh: '移动片段', en: 'Move clip' }, inputs: {}, params: {}, outputs: [],
-    deterministic: false, resource: 'none', confirm: 'never',
+    deterministic: false, resource: 'none',
   },
   {
-    name: 'story.approve', version: '1', description: 'Approve a plan version.', label: { zh: '批准分镜计划', en: 'Approve plan' }, inputs: {}, params: {},
-    outputs: [], deterministic: false, resource: 'none', confirm: 'always',
+    name: 'cut.assemble', version: '1', description: 'Assemble a cut.', label: { zh: '拼接成片', en: 'Assemble cut' }, inputs: {}, params: {},
+    outputs: [], deterministic: false, resource: 'none',
   },
 ]
+
+/** The History row of the chain starter `cut.assemble`, with a fold label over its folded media rows. */
+const STARTER_ROW: HistoryRow = {
+  match: 'cut.assemble',
+  fold: count => [`渲染 ${String(count)} 个镜头`, `Render ${String(count)} shots`],
+  subject: () => null,
+}
 
 type HistoryServer = (query: HistoryQuery, signal: AbortSignal | null) => Promise<WireHistory>
 
@@ -236,14 +242,14 @@ describe('the History tab', () => {
     expect(row('g1').querySelector('[data-testid="dv-history-thumb"]')).toBeNull()
   })
 
-  it('folds the renders a plan approval started under its row, labeled by the approval row\'s fold, until the toggle opens them', async () => {
-    const approval: HistoryEntry[] = [
+  it('folds the renders a starter record started under its row, labeled by the starter row\'s fold, until the toggle opens them', async () => {
+    const chain: HistoryEntry[] = [
       {
-        record: record({ id: 'g2', actor: 'system', operation: 'shot.render', params: { plan: 'p1', shot: 2 }, started_by: { record: 'ap', slot: 2 }, status: 'running' }),
+        record: record({ id: 'g2', actor: 'system', operation: 'shot.render', started_by: { record: 'ap', slot: 2 }, status: 'running' }),
         place: 'current',
       },
       {
-        record: record({ id: 'g1', actor: 'system', operation: 'shot.render', params: { plan: 'p1', shot: 1 }, started_by: { record: 'ap', slot: 1 }, outputs: ['shot1.mp4'] }),
+        record: record({ id: 'g1', actor: 'system', operation: 'shot.render', started_by: { record: 'ap', slot: 1 }, outputs: ['shot1.mp4'] }),
         place: 'before',
       },
       {
@@ -251,14 +257,14 @@ describe('the History tab', () => {
         place: 'before',
       },
       {
-        record: record({ id: 'ap', actor: 'agent', operation: 'story.approve', params: { plan: 'p1' }, report: { plan: 'p1', version: 1, scheduled: ['g1', 'g2'] } }),
+        record: record({ id: 'ap', actor: 'agent', operation: 'cut.assemble', report: { scheduled: ['g1', 'g2'] } }),
         place: 'before',
       },
     ]
-    const { view, row } = await mount(approval, () => {}, [storyApprovalRow])
+    const { view, row } = await mount(chain, () => {}, [STARTER_ROW])
     await waitFor(() => { row('ap') })
     expect(view.container.querySelectorAll('[data-testid="dv-history-row"]').length).toBe(1)
-    await waitFor(() => { expect(row('ap').textContent).toContain('Approve plan p1 v1') })
+    await waitFor(() => { expect(row('ap').textContent).toContain('Assemble cut') })
     const fold = view.getByTestId('dv-history-fold')
     // The timeline record folds too, but only the media records count: two renders, one finished.
     expect(fold.textContent).toContain('Render 2 shots (1/2)')
@@ -274,11 +280,11 @@ describe('the History tab', () => {
   })
 
   it('labels a fold by its first folded record when the starter\'s row has no fold', async () => {
-    const approval: HistoryEntry[] = [
+    const chain: HistoryEntry[] = [
       { record: record({ id: 'g1', actor: 'system', operation: 'shot.render', started_by: { record: 'ap', slot: 1 }, outputs: ['shot1.mp4'] }), place: 'current' },
-      { record: record({ id: 'ap', actor: 'agent', operation: 'story.approve', params: { plan: 'p1' } }), place: 'before' },
+      { record: record({ id: 'ap', actor: 'agent', operation: 'cut.assemble' }), place: 'before' },
     ]
-    const { view } = await mount(approval)
+    const { view } = await mount(chain)
     await waitFor(() => { expect(view.getByTestId('dv-history-fold').textContent).toBe('▸ Render shot 1') })
   })
 
@@ -356,6 +362,37 @@ describe('the History tab', () => {
     fireEvent.click(row('f1'))
     expect(row('f1').getAttribute('aria-selected')).toBe('true')
     expect(within(row('f1')).queryByTestId('dv-history-preview')).toBeNull()
+  })
+
+  it('shows the error message of a failed or cancelled step under its meta line, and no line without one', async () => {
+    const withError = (id: string, status: 'failed' | 'cancelled', message?: string): HistoryEntry => ({
+      record: record({ id, operation: 'shot.render', status, outputs: [], ...message === undefined ? {} : { error: { code: 'operation_failed', message } } }), place: 'before',
+    })
+    const { row } = await mount([withError('f1', 'failed', 'GPU out of memory'), withError('c1', 'cancelled', 'Stopped by you'), withError('f2', 'failed'), ...ENTRIES])
+    await waitFor(() => { row('f1') })
+    const reasonOf = (id: string): HTMLElement | null => row(id).querySelector<HTMLElement>('[data-testid="dv-history-reason"]')
+    expect([reasonOf('f1')?.textContent, reasonOf('f1')?.title, reasonOf('c1')?.textContent, reasonOf('f2'), reasonOf('g1')]).toEqual(['GPU out of memory', 'GPU out of memory', 'Stopped by you', null, null])
+  })
+
+  it('counts the time a running step has rendered, and shows how long a finished render took unless it was reused or took under a second', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-09T10:01:05Z'))
+    const startedAt = '2026-11-09T10:00:00Z'
+    const step = (id: string, extra: Partial<ProjectRecord>): HistoryEntry => ({
+      record: record({ id, operation: 'shot.render', outputs: [], ...extra }), place: 'before',
+    })
+    const { row } = await mount([
+      step('u1', { status: 'running', started_at: startedAt }),
+      step('d1', { cost: { wall_seconds: 125.4, reused: false } }),
+      step('d2', { cost: { wall_seconds: 125.4, reused: true } }),
+      step('d3', { cost: { wall_seconds: 0.4, reused: false } }),
+      step('d4', {}),
+      ...ENTRIES,
+    ])
+    await waitFor(() => { row('u1') })
+    const durationOf = (id: string): string | undefined => row(id).querySelector('[data-testid="dv-history-duration"]')?.textContent ?? undefined
+    expect(row('u1').querySelector('[class*="status"]')?.textContent).toBe('Running1:05')
+    expect([durationOf('u1'), durationOf('d1'), durationOf('d2'), durationOf('d3'), durationOf('d4')]).toEqual([undefined, 'took 2:05', undefined, undefined, undefined])
   })
 
   it('greys a render step after the current one with a faded, black-and-white thumbnail', async () => {
@@ -527,14 +564,14 @@ describe('the History tab', () => {
 
 describe('dv:history-focus', () => {
   it('opens the fold that holds the focused record', async () => {
-    const approval: HistoryEntry[] = [
+    const chain: HistoryEntry[] = [
       {
         record: record({ id: 'g1', actor: 'system', session: 's5', tool_call: 'call-g1', operation: 'shot.render', started_by: { record: 'ap', slot: 1 } }),
         place: 'current',
       },
-      { record: record({ id: 'ap', actor: 'agent', operation: 'story.approve', params: { plan: 'p1' } }), place: 'before' },
+      { record: record({ id: 'ap', actor: 'agent', operation: 'cut.assemble' }), place: 'before' },
     ]
-    const { view, row } = await mount(approval)
+    const { view, row } = await mount(chain)
     await waitFor(() => { row('ap') })
     focusCall('call-g1')
     await waitFor(() => { expect(row('g1').getAttribute('aria-selected')).toBe('true') })

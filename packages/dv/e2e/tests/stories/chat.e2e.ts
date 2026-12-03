@@ -2,12 +2,14 @@
 // profile with the fake video backend and a scripted OpenAI-compatible model (`scripted-model.ts`). Each story opens a
 // fresh browser context and its own project, then checks the screen against the UI state contract (the destination is
 // shown, nothing is left over) and, where the story is about what the agent sees, the request the model received.
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Browser, BrowserContext, Locator, Page } from 'playwright'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import type { ProjectRecord, WireState } from '../wire-state.ts'
+import { placedAssets, type ProjectRecord, type WireState } from '../wire-state.ts'
 import { bootHarness, playwright, waitFor, type BootedHarness } from '../harness.ts'
 import {
-  assetIdOf, startScriptedModel, textOf, type ChatRequest, type ScriptedModel, type ScriptedRule, type ScriptedStep, type TurnView,
+  CONTEXT_MESSAGE, assetIdOf, startScriptedModel, textOf, type ChatRequest, type ScriptedModel, type ScriptedRule,
 } from '../scripted-model.ts'
 
 /** A 1×1 opaque PNG. */
@@ -18,37 +20,19 @@ const GREEN_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQO
 const BLUE_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQcLgAAAG0ATF+kRwWAAAAAElFTkSuQmCC'
 
 /**
- * The scripted `dv_plan_create` call of a two-shot plan whose shots render from the image the turn imported first.
- * @param view - the turn so far; its first tool result is the import.
- * @param title - the plan title.
- * @returns the step.
- */
-function planCall(view: TurnView, title: string): ScriptedStep {
-  return { calls: [{ name: 'dv_plan_create', args: {
-    reason: '规划', title, references: [assetIdOf(view.toolResults[0], 'asset')],
-    shots: [
-      { prompt: 'Picture 1 产品特写', duration_sec: 1, modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3' },
-      { prompt: 'Picture 1 产品使用场景', duration_sec: 2, modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3' },
-    ],
-  } }] }
-}
-
-/**
  * The scripted agent. `只回复<X>` answers `收到<X>`; `慢慢想` streams for six seconds; `加人物` registers a character;
- * `慢慢做` imports an image and then streams for eight seconds, so a stop lands while the turn runs; `新建项目` creates a
- * project as the agent does from the entry page; `做两个镜头的广告` imports a reference, plans two shots, approves, and
- * waits; every record goes at the end of the project's history at once; `先给我看计划` imports a reference, plans two shots,
- * calls the plan approval without the user's agreement (Project refuses it), and asks in bold; `可以渲染` approves that
- * plan with the user's agreement and waits; `两段渲染` renders two shots at once.
+ * `慢慢做` imports an image and then streams for eight seconds, so a stop lands while the turn runs; `新建项目` reads the
+ * chat's project; `做两个镜头的广告` imports a reference, renders two shots from it, and
+ * lays both takes on timeline t1; every record goes at the end of the project's history at once; `两段渲染` renders two
+ * shots at once.
  */
 const RULES: ScriptedRule[] = [
   { match: /只回复\S+/, steps: [view => ({ text: `收到${/只回复(\S+)/.exec(view.userText)?.[1] ?? ''}` })] },
   { match: '慢慢想', steps: [{ text: '想好了', delayMs: 6000 }] },
-  { match: '新建项目', steps: [{ calls: [{ name: 'dv_proj_create', args: { title: '入口创建的项目' } }] }], endText: '项目建好了，收到十六' },
+  { match: '新建项目', steps: [{ calls: [{ name: 'dv_proj_state', args: {} }] }], endText: '项目建好了，收到十六' },
   {
     match: '讲一个故事',
     steps: [
-      { calls: [{ name: 'dv_proj_create', args: { title: '故事项目' } }] },
       { calls: [{ name: 'ask_user_question', args: { questions: [{ id: 'length', header: '长度', question: '视频要多长？', options: [{ label: '15 秒', description: '三个镜头' }, { label: '30 秒', description: '六个镜头' }] }] } }] },
     ],
     endText: '好的，请发一张参考图。',
@@ -88,31 +72,17 @@ const RULES: ScriptedRule[] = [
     match: '做两个镜头的广告',
     steps: [
       { calls: [{ name: 'dv_asset_import', args: { reason: '产品图', base64: PNG_BASE64, mime: 'image/png', name: 'product.png' } }] },
-      view => planCall(view, '产品广告'),
-      // The story's project is new, so its first plan is p1.
-      { calls: [{ name: 'dv_story_preview', args: { reason: '预览计划', plan: 'p1' } }] },
-      { calls: [{ name: 'dv_story_approve', args: { reason: '用户同意', plan: 'p1', user_approved: true } }] },
-      { calls: [{ name: 'dv_proj_wait', args: {} }] },
-    ],
-    endText: '两个镜头已渲染。',
-  },
-  {
-    match: '先给我看计划',
-    steps: [
-      { calls: [{ name: 'dv_asset_import', args: { reason: '产品图', base64: PNG_BASE64, mime: 'image/png', name: 'ask-first.png' } }] },
-      view => planCall(view, '先问再渲染'),
-      // Without user_approved, Project refuses the call and tells the agent to ask in the conversation.
-      { calls: [{ name: 'dv_story_preview', args: { reason: '预览计划', plan: 'p1' } }] },
-      { calls: [{ name: 'dv_story_approve', args: { reason: '按计划渲染', plan: 'p1' } }] },
-      { text: '计划有两个镜头。**现在渲染这两个镜头吗？**' },
-    ],
-  },
-  {
-    match: '可以渲染',
-    steps: [
-      { calls: [{ name: 'dv_story_preview', args: { reason: '预览计划', plan: 'p1' } }] },
-      { calls: [{ name: 'dv_story_approve', args: { reason: '用户同意', plan: 'p1', user_approved: true } }] },
-      { calls: [{ name: 'dv_proj_wait', args: {} }] },
+      view => ({ calls: [{ name: 'dv_shot_render', args: {
+        reason: '镜头1', modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', prompt: '产品特写', duration_sec: 1,
+        inputs: { reference: assetIdOf(view.toolResults[0], 'asset') },
+      } }] }),
+      view => ({ calls: [{ name: 'dv_shot_render', args: {
+        reason: '镜头2', modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', prompt: '产品使用场景', duration_sec: 2,
+        inputs: { reference: assetIdOf(view.toolResults[0], 'asset') },
+      } }] }),
+      view => ({ calls: [{ name: 'dv_timeline_create', args: {
+        reason: '成片', assets: [assetIdOf(view.toolResults[1], 'video'), assetIdOf(view.toolResults[2], 'video')],
+      } }] }),
     ],
     endText: '两个镜头已渲染。',
   },
@@ -250,8 +220,14 @@ describe('chat with the agent', () => {
 
   /** The typed user message of a model request (skipping DSH runtime context and reminders). */
   function userTextOf(request: ChatRequest): string {
-    const typed = request.messages.filter(message => message.role === 'user' && !/^(<system-reminder>|Current runtime context|Attached image|The user referenced these project items)/.test(textOf(message.content)))
+    const typed = request.messages.filter(message => message.role === 'user' && !CONTEXT_MESSAGE.test(textOf(message.content)))
     return textOf(typed.at(-1)?.content)
+  }
+
+  /** The project state and update messages of a model request, joined. */
+  function projectTextOf(request: ChatRequest | undefined): string {
+    return (request?.messages ?? []).filter(message => message.role === 'user').map(message => textOf(message.content))
+      .filter(text => text.startsWith('DreamVerse project')).join('\n')
   }
 
   /** The `dv:` mention expansion that `@dv/chat-references` added to a model request, or the empty string. */
@@ -304,6 +280,10 @@ describe('chat with the agent', () => {
     expect(tools.filter(name => ['bash', 'glob', 'grep', 'edit', 'write', 'web_fetch', 'web_search'].includes(name))).toEqual([])
     // The agent gets one render tool and reads the models through the model catalog tools.
     expect(tools).toEqual(expect.arrayContaining(['dv_shot_render', 'dv_models_list', 'dv_models_get']))
+    // Every tool works on the conversation's project: none opens another project or takes a project argument.
+    expect(tools).not.toContain('dv_proj_open')
+    const projectArgs = (requestFor('只回复一')?.tools ?? []).filter(tool => Object.hasOwn(tool.function?.parameters?.properties ?? {}, 'project_id'))
+    expect(projectArgs).toEqual([])
     expect(errors).toEqual([])
   })
 
@@ -408,8 +388,8 @@ describe('chat with the agent', () => {
     expect(await userMessages(page)).toEqual([])
     expect(await composer(page).innerText()).not.toContain('还没发出去的话')
     const firstTitle = await page.evaluate(async (id) => {
-      const links = await (await fetch('/api/dv/workspaces')).json() as { projects: Array<{ id: string; title: string }> }
-      return links.projects.find(project => project.id === id)?.title ?? ''
+      const projects = await (await fetch('/api/dv/projects')).json() as Array<{ id: string; title: string }>
+      return projects.find(project => project.id === id)?.title ?? ''
     }, first)
     await pickFromSwitcher(page, firstTitle)
     await waitFor(() => Promise.resolve(locationOf(page).project === first), 'the first project in the URL', 15_000)
@@ -418,19 +398,18 @@ describe('chat with the agent', () => {
     expect(errors).toEqual([])
   })
 
-  it('the agent\'s plan shows on the canvas at once, and the agent reads the project\'s current state', async () => {
+  it('the agent reads the project\'s current state', async () => {
     const { page, errors } = await openPage()
     await newProject(page)
     await send(page, '做两个镜头的广告')
     await waitChat(page, '两个镜头已渲染', 60_000)
-    const workspace = page.locator('[data-dv-workspace]')
-    await workspace.locator('[data-node-type="plan"]').first().waitFor({ timeout: 15_000 })
-    expect(await workspace.getByRole('button', { name: '接受', exact: true }).count()).toBe(0)
     await send(page, '只回复八')
     await waitChat(page, '收到八')
-    const prompt = promptOf(requestFor('只回复八') as ChatRequest)
-    expect(prompt).toContain('Project summary of the current state')
-    expect(prompt).not.toContain('"branches"')
+    // The project state reached the agent once, as the project state message; the system prompt holds only the rules.
+    const request = requestFor('只回复八') as ChatRequest
+    expect(promptOf(request)).not.toContain('"head"')
+    expect(projectTextOf(request)).toMatch(/^DreamVerse project state\. This conversation belongs to the project "/)
+    expect(projectTextOf(request)).not.toContain('"branches"')
     expect(errors).toEqual([])
   })
 
@@ -462,53 +441,8 @@ describe('chat with the agent', () => {
     expect((await history()).map(entry => entry.id)).not.toContain(last)
     await send(page, '只回复九')
     await waitChat(page, '收到九')
-    expect(promptOf(requestFor('只回复九') as ChatRequest)).toContain('Project summary of the current state')
-    expect(errors).toEqual([])
-  })
-
-  it('the plan approval waits for the user\'s agreement in the conversation; meanwhile the canvas plan editor shows it', async () => {
-    const { page, errors } = await openPage()
-    const projectId = await newProject(page)
-    await send(page, '先给我看计划')
-    await waitChat(page, '现在渲染这两个镜头吗')
-    // Project refused the call without user_approved and told the agent to ask in the conversation.
-    const answered = requestFor('先给我看计划')?.messages.filter(message => message.role === 'tool').map(message => textOf(message.content)) ?? []
-    const refusal = answered.find(text => text.includes('dv_story_approve needs the user\'s agreement'))
-    expect(refusal).toContain('user_approved: true')
-    // The agent's question is bold, and the refused step is named for creators, never by its wire tool name.
-    expect(await chat(page).locator('strong', { hasText: '现在渲染这两个镜头吗？' }).count()).toBeGreaterThan(0)
-    const approveRows = chat(page).locator('[data-tool="dv_story_approve"]')
-    await waitFor(async () => (await approveRows.allTextContents()).some(text => text.includes('批准分镜计划')), 'the 批准分镜计划 step', 10_000)
-    expect(await chat(page).getByText('dv_story_approve').count()).toBe(0)
-    // Nothing renders before the user agrees: the plan waits for approval.
-    const currentState = async (): Promise<WireState> => await harness.api.get(`/api/dv/state?project=${projectId}`) as WireState
-    const waiting = await currentState()
-    expect(waiting.components).not.toHaveProperty(['story', 'approvals', 'p1'])
-    expect(waiting.components.proj.records.filter(record => record.operation === 'shot.render')).toHaveLength(0)
-    // The canvas plan editor lists each shot with its reference image, the image in place of the bare Picture 1, and its model and task.
-    const editor = page.locator('[data-testid="dv-canvas-node-editor"]')
-    await waitFor(async () => {
-      // The canvas fits its view after the nodes load; a click during that move can miss, so click until it opens.
-      await page.locator('[data-dv-workspace] [data-node-type="plan"]').first().click({ timeout: 10_000 })
-      return await editor.isVisible()
-    }, 'the plan editor', 30_000)
-    expect(await editor.getByText('待批准').count()).toBe(1)
-    const shots = editor.locator('ol > li')
-    expect(await shots.count()).toBe(2)
-    for (const shot of await shots.all()) {
-      expect(await shot.locator('img[alt=""]').count()).toBe(1)
-      expect(await shot.locator('img[alt="Picture 1"]').count()).toBe(1)
-      // The 参考图 row names the image as Picture 1; the prompt text shows the image instead of the bare token.
-      expect(await shot.innerText()).toContain('Picture 1 · ask-first.png')
-      expect(await shot.locator('p').innerText()).not.toContain('Picture 1')
-      expect(await shot.locator('[data-testid="dv-canvas-shot-mode"]').textContent()).toBe('fasth3 · 参考图生成')
-    }
-    await page.keyboard.press('Escape')
-    // The user agrees in the conversation; the agent approves with user_approved and both shots render.
-    await send(page, '可以渲染')
-    await waitChat(page, '两个镜头已渲染', 60_000)
-    const rendered = (await currentState()).components.proj.records.filter(record => record.operation === 'shot.render')
-    expect(rendered.map(record => [record.started_by?.slot, record.status])).toEqual([[1, 'done'], [2, 'done']])
+    // The undo in the timeline view reached the agent as a project update.
+    expect(projectTextOf(requestFor('只回复九'))).toMatch(/^- history: the current step is \S+; dv_proj_history_list shows which steps are undone or discarded\.$/m)
     expect(errors).toEqual([])
   })
 
@@ -535,7 +469,7 @@ describe('chat with the agent', () => {
     expect(state, 'the chat attachment is recorded as a project asset').not.toBeNull()
     // The import of a sent image also puts it on the canvas, so the canvas draws it.
     const imageId = state?.assets.find(asset => asset.mime.startsWith('image/'))?.id
-    await expect.poll(async () => (await harness.api.get(`/api/dv/state?project=${projectId}`) as WireState).components.asset.placed, { timeout: 10_000 })
+    await expect.poll(async () => placedAssets(await harness.api.get(`/api/dv/state?project=${projectId}`) as WireState), { timeout: 10_000 })
       .toEqual([imageId])
     await page.locator('[data-dv-workspace] [data-node-type="asset"]').first().waitFor({ timeout: 15_000 })
     expect(errors).toEqual([])
@@ -596,14 +530,10 @@ describe('chat with the agent', () => {
 
   it('问 agent on a canvas take prefills the open project\'s chat composer with a reference the agent can resolve', async () => {
     const { projectId, assetId } = await seedProject('改片段', 'ref.png')
-    const plan = await runOperation(projectId, 'plan.create', {
-      title: '改片段', references: [assetId], shots: [{ prompt: '镜头甲', duration_sec: 1, modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3' }],
-    })
-    await runOperation(projectId, 'story.approve', { plan: plan.report?.['plan'] })
-    const done = await waitFor(async () => {
-      const state = await harness.api.get(`/api/dv/state?project=${projectId}`) as WireState
-      return state.components.proj.records.find(record => record.operation === 'shot.render' && record.status === 'done')
-    }, 'the take to render', 60_000)
+    const done = await runOperation(projectId, 'shot.render', {
+      modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', prompt: '镜头甲', duration_sec: 1,
+    }, [{ role: 'reference', ref: assetId }])
+    expect(done.status).toBe('done')
     // Visit another project first, so a stale composer from it would be a wrong target.
     const { page, errors } = await openPage()
     await newProject(page)
@@ -611,8 +541,8 @@ describe('chat with the agent', () => {
     await waitFor(() => Promise.resolve(locationOf(page).project === projectId), 'the seeded project in the URL', 15_000)
     const editor = page.locator('[data-testid="dv-canvas-node-editor"]')
     await waitFor(async () => {
-      // The canvas fits its view after the nodes load; a click during that move can miss, so click until it opens.
-      await page.locator('[data-dv-workspace] [data-node-type="take"]').first().click({ timeout: 10_000 })
+      // The canvas fits its view after the nodes load; a double click during that move can miss, so double click until it opens.
+      await page.locator('[data-dv-workspace] [data-node-type="shot"]').first().dblclick({ timeout: 10_000 })
       return await editor.isVisible()
     }, 'the take editor', 30_000)
     await editor.getByRole('button', { name: '问 agent', exact: true }).click()
@@ -644,7 +574,7 @@ describe('chat with the agent', () => {
     expect(await page.locator('[data-dv-workspace] [data-node-type="character"]').count()).toBeGreaterThan(0)
     await send(page, '只回复十三')
     await waitChat(page, '收到十三')
-    expect(promptOf(requestFor('只回复十三') as ChatRequest)).toContain('小橘')
+    expect(projectTextOf(requestFor('只回复十三'))).toContain('小橘')
     expect(errors).toEqual([])
   })
 
@@ -659,16 +589,33 @@ describe('chat with the agent', () => {
     expect(errors).toEqual([])
   })
 
-  it('a request typed on the entry page creates a project and moves the chat, with its history, to the right panel', async () => {
+  it('the first message on the entry page makes the chat\'s folder a project before the agent starts, with its attached image', async () => {
     const { page, errors } = await openPage()
+    const projectsNow = async () => await harness.api.get('/api/dv/projects') as Array<{ id: string; title: string; path: string }>
+    const known = new Set((await projectsNow()).map(project => project.id))
     await page.locator('[data-dv-entry] [contenteditable="true"]').first().click({ timeout: 30_000 })
+    await page.locator('[data-dv-entry] input[type="file"]').first().setInputFiles({ name: 'entry.png', mimeType: 'image/png', buffer: Buffer.from(BLUE_PNG, 'base64') })
     await page.keyboard.type('新建项目做个短片')
     await page.keyboard.press('Enter')
-    await waitFor(() => Promise.resolve(locationOf(page).project), 'a project in the URL', 30_000)
+    const projectId = await waitFor(() => Promise.resolve(locationOf(page).project), 'a project in the URL', 30_000)
     await page.locator('[data-dv-workspace]').waitFor({ timeout: 15_000 })
     await waitChat(page, '收到十六')
-    expect(await userMessages(page)).toEqual(['新建项目做个短片'])
-    expect(await page.locator('[data-dv-workspace]').innerText()).toContain('入口创建的项目')
+    const project = (await projectsNow()).find(candidate => candidate.id === projectId)
+    expect(project?.title).toMatch(/^未命名项目( \d+)?$/)
+    expect(existsSync(join(project?.path ?? '', '.dreamverse', 'records.jsonl'))).toBe(true)
+    expect(await page.locator('[data-dv-workspace]').innerText()).toContain(project?.title ?? '')
+    // The turn's first model request already names the project in its project state message, and its first tool call
+    // reads that project.
+    const turn = model.requests.filter(request => userTextOf(request).includes('新建项目做个短片'))
+    expect(projectTextOf(turn[0])).toContain(`This conversation belongs to the project "${project?.title ?? ''}" in the folder ${project?.path ?? ''}`)
+    expect(turn.some(request => request.messages.some(message => message.role === 'tool' && textOf(message.content).includes(`"project_id": "${projectId}"`)))).toBe(true)
+    const state = await harness.api.get(`/api/dv/state?project=${projectId}`) as WireState & { assets: Array<{ name: string }> }
+    expect(state.assets.map(asset => asset.name)).toEqual(['entry.png'])
+    // A second message in the same chat creates no other project.
+    await send(page, '只回复十七')
+    await waitChat(page, '收到十七')
+    expect(await userMessages(page)).toEqual(['新建项目做个短片', '只回复十七'])
+    expect((await projectsNow()).filter(candidate => !known.has(candidate.id)).map(candidate => candidate.id)).toEqual([projectId])
     expect(await page.locator('[data-dv-entry]').count()).toBe(0)
     expect(errors).toEqual([])
   })
@@ -678,7 +625,7 @@ describe('chat with the agent', () => {
     await page.locator('[data-dv-entry] [contenteditable="true"]').first().click({ timeout: 30_000 })
     await page.keyboard.type('讲一个故事')
     await page.keyboard.press('Enter')
-    // The agent creates the project from the entry chat, so the chat moves to the right panel, then asks a question.
+    // The first message makes the entry chat's folder a project, so the chat moves to the right panel; the agent asks a question.
     const question = chat(page).locator('[data-question-key]')
     await question.waitFor({ timeout: 30_000 })
     await question.locator('[role="radio"]').first().click()

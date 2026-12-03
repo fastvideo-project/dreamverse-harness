@@ -2211,7 +2211,7 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     const statuses = view.getAllByRole('status')
     expect(statuses.map(status => status.textContent)).toEqual([
-      '已达到输出 token 上限回答被截断，已有输出保留在对话中。发送“继续”可让模型接着输出。',
+      '已达到输出 token 上限如果已有部分回答，可以请模型继续。如果没有回答或连续达到上限，请缩小请求范围、降低推理强度或提高输出 token 上限。',
     ])
     expect(view.queryByText('本轮运行失败')).toBeNull()
   })

@@ -11,11 +11,13 @@
   "dependencies": {
     "@deepseek-ai/dsh-brand": "workspace:*",
     "@dv/asset-pool": "workspace:*",
+    "@dv/canvas": "workspace:*",
     "@dv/models": "workspace:*",
     "@dv/project": "workspace:*",
-    "@dv/shot-plan": "workspace:*",
     "@dv/shot-render": "workspace:*",
-    "@dv/timeline": "workspace:*"
+    "@dv/timeline": "workspace:*",
+    "fflate": "^0.8.2",
+    "yaml": "^2.8.1"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "workspace:~",
@@ -33,6 +35,8 @@
     "@dv/ffmpeg": "workspace:*",
     "@dv/location": "workspace:*",
     "@dv/style": "workspace:*",
-    "@types/node": "^22.20.0"
+    "@types/node": "^22.20.0",
+    "@deepseek-ai/dsh-skill": "workspace:*",
+    "@deepseek-ai/dsh-skill-filesystem": "workspace:*"
   }
 }

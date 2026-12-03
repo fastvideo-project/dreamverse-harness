@@ -1,7 +1,7 @@
 # The DreamVerse bundle patch: the DreamVerse plugins over dsh-base, for a profile that also stacks dsh-web-app (the
 # chat page) or dsh-headless (one task per process). Rows that read the environment read these variables, which
 # scripts/video-harness/launch.sh prepares:
-#   DV_STATE_ROOT    where assets, project records, session bindings, and view state live (default ~/.local/state/dv)
+#   DV_PROJECTS_FOLDER  the folder that holds the folders of new chats and projects (default <Documents>/deepseek-harness/DreamVerse)
 #   DV_FFMPEG / DV_FFPROBE  media binaries
 #   DV_PUBLIC_URL    origin that serves /dv/assets to remote viewers, for links in chat cards
 #   DV_AGENT_PROVIDER / DV_AGENT_MODEL / DV_AGENT_REASONING  the agent's model route
@@ -13,12 +13,29 @@
 - insert:
     # The model catalog: the models dv_shot_render and plans can name, which the agent reads through dv_models_list and
     # dv_models_get.
+    - id: dv-hardware
+      name: '@dv/hardware'
+
+    - id: dv-ui-hardware
+      name: '@dv/ui-hardware'
+    - id: dv-openrouter
+      name: '@dv/openrouter'
+
+    - id: dv-reactor
+      name: '@dv/reactor'
+      config:
+        models: {}
+
+    - id: dv-ui-openrouter
+      name: '@dv/ui-openrouter'
+
     - id: dv-models
       name: '@dv/models'
 
-    # Models on the cluster's FastVideo streaming_v2 servers, one server per task. A model or task left out of `models`
-    # is not registered; a deployment with other servers replaces this row's config in its profile patch. The row is
-    # disabled, so dv-uniserve serves fasth3 for task ref2v; a deployment sets `disabled: false` to mount it.
+    # Models on FastVideo servers, one server per task, each with the facts of its served model. A model or task left
+    # out of `models` is not registered. The row is disabled, so dv-uniserve serves fasth3 for task ref2v; a deployment
+    # sets `disabled: false` and replaces these local URLs and FastH3 facts with its servers' own in its profile
+    # patch.
     - id: dv-fastvideo
       name: '@dv/fastvideo'
       disabled: true
@@ -26,9 +43,21 @@
         models:
           fasth3:
             ref2v:
-              baseUrl: http://10.244.19.118:8029
+              baseUrl: http://127.0.0.1:8029
+              modelFacts:
+                modelId: fasth3
+                frameSizes: { '16:9': { 768p: [1344, 768] }, '9:16': { 768p: [768, 1344] }, '1:1': { 768p: [768, 768] } }
+                numFramesByDurationSec: { 5: 124, 6: 158, 7: 175, 8: 192, 9: 226, 10: 243, 11: 277, 12: 294, 13: 328, 14: 345, 15: 362 }
+                maxReferences: 12
+                referenceMediaTypes: { image: { maxCount: 9 }, video: { maxCount: 3 }, audio: { maxCount: 3 } }
             t2v:
-              baseUrl: http://10.244.16.130:8031
+              baseUrl: http://127.0.0.1:8031
+              modelFacts:
+                modelId: fasth3
+                frameSizes: { '16:9': { 768p: [1344, 768] }, '9:16': { 768p: [768, 1344] }, '1:1': { 768p: [768, 768] } }
+                numFramesByDurationSec: { 5: 124, 6: 158, 7: 175, 8: 192, 9: 226, 10: 243, 11: 277, 12: 294, 13: 328, 14: 345, 15: 362 }
+                maxReferences: 0
+                referenceMediaTypes: {}
 
     # FastH3 Omni 8-Step V1 on the cluster's UniServe server: the provider of fasth3 for task ref2v. A deployment with
     # another server replaces this row's config.
@@ -46,31 +75,23 @@
     - id: dv-project
       name: '@dv/project'
       config:
-        root: !!js >-
-          process.getBuiltinModule('node:path').join(
-          process.env.DV_STATE_ROOT || process.getBuiltinModule('node:path').join(
-          process.getBuiltinModule('node:os').homedir(), '.local/state/dv'), 'projects')
-        sessionRoot: !!js >-
-          process.getBuiltinModule('node:path').join(
-          process.env.DV_STATE_ROOT || process.getBuiltinModule('node:path').join(
-          process.getBuiltinModule('node:os').homedir(), '.local/state/dv'), 'sessions')
+        projectsFolder: !!js process.env.DV_PROJECTS_FOLDER
+
+    - id: dv-canvas
+      name: '@dv/canvas'
 
     - id: dv-asset-pool
       name: '@dv/asset-pool'
       config:
         publicBaseUrl: !!js process.env.DV_PUBLIC_URL || ''
-        root: !!js >-
-          process.getBuiltinModule('node:path').join(
-          process.env.DV_STATE_ROOT || process.getBuiltinModule('node:path').join(
-          process.getBuiltinModule('node:os').homedir(), '.local/state/dv'), 'assets')
 
     - id: dv-inspector
       name: '@dv/inspector'
       config:
         imageInput: !!js process.env.DV_AGENT_VISION !== '0'
 
-    - id: dv-shot-plan
-      name: '@dv/shot-plan'
+    - id: dv-audio-edit
+      name: '@dv/audio-edit'
 
     - id: dv-shot-render
       name: '@dv/shot-render'
@@ -95,6 +116,19 @@
     - id: dv-audio-generate
       name: '@dv/audio-generate'
 
+    # Image and speech models on vLLM-Omni servers, one server per model. A model left out of `models` is not
+    # registered. The row is disabled; a deployment sets `disabled: false` and replaces these local URLs with its
+    # servers' own in its profile patch.
+    - id: dv-vllm-omni
+      name: '@dv/vllm-omni'
+      disabled: true
+      config:
+        models:
+          qwen-image-2.1-turbo:
+            baseUrl: http://127.0.0.1:8091
+          qwen3-tts-customvoice:
+            baseUrl: http://127.0.0.1:8092
+
     - id: dv-character
       name: '@dv/character'
 
@@ -104,11 +138,13 @@
     - id: dv-style
       name: '@dv/style'
 
+    - id: dv-text-node
+      name: '@dv/text-node'
+
     - id: dv-timeline
       name: '@dv/timeline'
 
-    # The story workflow: dv_story_preview and dv_story_approve preview and approve a plan version; its story-directing
-    # skill holds the order of calls.
+    # The workflow skills, such as story-directing, which hold the order of calls of each workflow.
     - id: dv-workflow-story
       name: '@dv/workflow-story'
 
@@ -121,9 +157,10 @@
       name: '@dv/api'
       config:
         keepaliveMs: 15000
-        stateRoot: !!js >-
-          process.env.DV_STATE_ROOT || process.getBuiltinModule('node:path').join(
-          process.getBuiltinModule('node:os').homedir(), '.local/state/dv')
+        # The user skill library: $DSH_HOME/dreamverse-skills, default ~/.dsh/dreamverse-skills. The DreamVerse preset's
+        # skill-filesystem row scans the same directory.
+        skillLibraryDir: &dreamverse-skill-library !!js >-
+          (() => { const p = process.getBuiltinModule('node:path'); const h = process.getBuiltinModule('node:os').homedir(); const d = process.env.DSH_HOME?.trim() ? process.env.DSH_HOME : p.join(h, '.dsh'); return p.join(p.resolve(d === '~' ? h : d.startsWith('~/') ? p.join(h, d.slice(2)) : d), 'dreamverse-skills'); })()
 
     - id: dv-ui-composer
       name: '@dv/ui-composer'
@@ -152,9 +189,6 @@
     - id: dv-ui-history
       name: '@dv/ui-history'
 
-    - id: dv-ui-workflow-story
-      name: '@dv/ui-workflow-story'
-
     - id: dv-ui-character
       name: '@dv/ui-character'
 
@@ -164,21 +198,28 @@
     - id: dv-ui-style
       name: '@dv/ui-style'
 
-    - id: dv-ui-shot-plan
-      name: '@dv/ui-shot-plan'
+    - id: dv-ui-text-node
+      name: '@dv/ui-text-node'
 
     - id: dv-ui-shell
       name: '@dv/ui-shell'
 
-    # The MCP tools in the entry page's 探索 section; their names match the presets of the dv-mcp-presets row.
+    # The servers DreamVerse suggests, as a section of the MCP page; their names match the presets of the dv-mcp-presets row.
     - id: dv-ui-mcp-presets
       name: '@dv/ui-mcp-presets'
 
     - id: dv-ui-skills
       name: '@dv/ui-skills'
 
+    # The nine MiniMax H3 skills, their reference reader and preview GIFs; the browser half adds the Home template cards.
+    - id: dv-minimax-skills
+      name: '@dv/minimax-skills'
+
+    - id: dv-ui-minimax-skills
+      name: '@dv/ui-minimax-skills'
+
 # The video-directing skill ships in this bundle's skills directory; skill-filesystem discovers it beside the user's own.
-# The model, character, location, style, timeline and story skills are registered by their plugins through ctx.skills.
+# The model, character, location, style, text node, timeline and story skills are registered by their plugins through ctx.skills.
 - id: skill-filesystem
   config:
     customSkillDirs:
@@ -195,6 +236,8 @@
       project: characters and reference images, shots, takes, and the clips of each timeline. You work through the
       tools and skills listed for you. Reply in plain words a creator understands; mention record IDs, asset IDs, and
       tool names only when the user asks for them.
+      Render a single shot requested from a text description directly with the selected model's t2v entry, and prepare
+      images only when the user asks for them or the shot needs references.
     personaSuffix: ''
 
 - id: web-runtime
@@ -230,6 +273,7 @@
             config:
               includeDefaultRoots: false
               customSkillDirs:
+                - *dreamverse-skill-library
                 - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@dv/bundle/package.json')), 'skills')
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
@@ -242,8 +286,12 @@
               compaction: true
               toolResultPruner: true
             config:
+              # The default 65,536-token headroom leaves no pressure budget on 65,536-token local models.
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  headroomTokens: 8192
+                  maxTokens: 4096
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
@@ -252,6 +300,12 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+
+# Match preset-dreamverse's compaction headroom in headless mode without altering Web mode's disabled state.
+- id: compaction-basic
+  config:
+    headroomTokens: 8192
+    maxTokens: 4096
 
 # The agent model: DeepSeek V4.1 served by SGLang on the cluster through its OpenAI-compatible API. No installed pi-ai
 # catalog describes that server, so the route is declared by hand with the model's modalities and thinking levels; the
@@ -292,16 +346,16 @@
 - id: ui-reference
   disabled: true
 
-# The model is fixed by agent-default-model; the composer shows no model picker and no /model command.
+# agent-default-model initializes each session; the operator picker changes its route for the next request.
 - id: ui-model-selection
-  disabled: true
+  disabled: false
 
 # Completed turns show no token-usage pill; the composer statistics are hidden by @dv/ui-shell.
 - id: ui-chat
   config:
     performanceUsage: compact
 
-# The MCP servers DreamVerse suggests on the entry page's 探索 section. The row offers them to the MCP plugin's roster
+# The MCP servers DreamVerse suggests on the MCP page. The row offers them to the MCP plugin's roster
 # while that plugin is on and offers nothing while it is off; adding one is the person's choice.
 - insert:
     - id: dv-mcp-presets

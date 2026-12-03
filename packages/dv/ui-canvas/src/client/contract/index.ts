@@ -9,12 +9,16 @@ import type {} from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type { DvLanguage } from '@dv/ui-kit/locale.ts'
 import type { Registry, VersionKind } from '@dv/ui-kit/registries.ts'
-import type { Asset, OperationRequest, ProjectRecord, WireOperation, WireState } from '@dv/ui-kit/types.ts'
+import type { Asset, OperationRequest, ProjectRecord, WireCanvasNode, WireOperation, WireState } from '@dv/ui-kit/types.ts'
 
-interface NodeTypeCore {
+/**
+ * One type of canvas node: how the canvas draws the nodes of one kind of the canvas's node list. Registry
+ * `dvCanvas.nodeTypes`, keyed by `type`, the node type key that the host producer registers the kind under.
+ */
+export interface NodeType {
   /** The registering package; a refused key names it. One package may register several types. */
   id: string
-  /** The `data-node-type` value, a registry key, and the key of its `dv.canvas.card` and `dv.canvas.editor` entries. */
+  /** The node type key: the `kind` of the nodes it draws, the `data-node-type` value, and the key of its slot entries. */
   type: string
   /** The type label in the interface language: the editor header and the accessible names. */
   label(): string
@@ -23,139 +27,111 @@ interface NodeTypeCore {
    * edge that leaves a node of this type.
    */
   color: string
-  /** The default layout column. */
-  column: number
-  /**
-   * Input roles that push a node one column right of the node it reads them from, such as ['first_frame'] for a video
-   * take that continues the previous shot. Absent means none.
-   */
-  deepenOn?: readonly string[]
-}
-
-/**
- * How a type draws the current records of its operations. The canvas builds each claimed node itself: `id` is the
- * record ID, `record` the record, `assets` its outputs, and its edges are the record's inputs, its chain and its
- * `based_on`; so a claimed node cannot disagree with its record.
- */
-export interface ClaimedNodes {
-  /** One registry key `op:<operation>` per name, so two types never claim one operation. */
-  operations: readonly string[]
   /** The words that the canvas draws over the body of a running node and inside the frame of a failed node. */
-  status: NodeStatusText
-  /** The parts of one claimed node that vary by type. A pending record draws before it has outputs. */
-  entry(claimed: ClaimedRecord, input: NodeInput): ClaimedEntry
+  status?: NodeStatusText
+  /** The parts of one node that vary by type, from the node and one of its versions; a pending version has no outputs. */
+  entry(node: NodeInput): TypeEntry
+  /**
+   * What a double click on a node of this type does in place of opening the floating editor, such as showing the
+   * timeline view of a timeline node; absent opens the editor. The floating editor of such a type is a small panel
+   * with the node's name alone, which opens to rename the node where the caption is too small to type in.
+   */
+  open?(node: NodeView): void
+  /**
+   * The write that renames the item that a node of this type shows, such as `timeline.rename` for a timeline node,
+   * for a type whose title is that item's name. The canvas sends it in place of `canvas.node_rename`, which the host
+   * refuses for a kind whose maker names a rename operation; absent names the node itself.
+   * @param node - the node.
+   * @param name - the trimmed name from the name field; it can be empty.
+   * @returns the request, or null for a name that changes nothing.
+   */
+  rename?(node: NodeView, name: string): CanvasRequest | null
 }
 
-/** What a type supplies for one claimed node. */
-export type ClaimedEntry = Pick<NodeEntry, 'title' | 'bodyHeight'> & Partial<Pick<NodeEntry, 'meta' | 'preview'>>
+/** What a type supplies for one node at one version. */
+export interface TypeEntry {
+  /** The accessible name, the caption title and the text of the canvas's write intents. */
+  title: string
+  /** Text right of the title in the caption, such as '2.0s', drawn in the mono style. */
+  meta?: string
+  /** Assets that belong to the node: input edges from them start here, badges land here; default the version's outputs. */
+  assets?: readonly string[]
+  /** One of `assets` that stands for the node in small views; default `assets[0]`. */
+  preview?: string
+  /** The node's sizing, for the default size of a node without a stored size and the limits of a resize. */
+  sizing: NodeSizing
+  /** The kernel reference that this node stands for in a prompt, when it is not its record. */
+  ref?: { kind: string; id: string }
+  /**
+   * What the node uses without owning it, such as the clips and sounds of a timeline: assets, and records whose outputs
+   * it waits for. The canvas draws an edge from the node of each to this node, and while this node is selected it
+   * outlines those nodes.
+   */
+  uses?: { assets: readonly string[]; records: readonly string[] }
+}
 
-/** The nodes that a type reads from its own slice, such as nouns and plans. Pure. */
-export type SliceEntries = (input: Omit<NodeInput, 'records'>) => NodeEntry[]
-
-/**
- * One type of canvas node. Registry `dvCanvas.nodeTypes`, keyed by `type` and by `op:<operation>` for each claimed
- * operation. A type has claimed nodes, slice nodes, or both; the union refuses a type with neither.
- */
-export type NodeType = NodeTypeCore & (
-  | { claimed: ClaimedNodes; entries?: SliceEntries }
-  | { claimed?: never; entries: SliceEntries }
-)
-
-/** The status words of a type's claimed nodes in the interface language. */
+/** The status words of a type's nodes in the interface language. */
 export interface NodeStatusText {
   /** While the record is pending or running, such as 渲染中…. */
   running(): string
   failed(): string
 }
 
-/** What the canvas hands a type. */
+/** What the canvas hands a type for one node. */
 export interface NodeInput {
+  /** The node's ID in the canvas's node list. */
+  id: string
+  node: WireCanvasNode
+  /** The version to draw: the newest on the card, any version in the editor's version strip. */
+  record: OperationRecord
   state: WireState
   operations: readonly WireOperation[]
   language: DvLanguage
-  /** The assets on the project's canvas list, with this view's placements in flight. */
-  placed: ReadonlySet<string>
-  /** The current records that this type claims, in log order. */
-  records: readonly ClaimedRecord[]
 }
 
-/** A record of an operation call: a record whose operation a node type can claim. */
+/** A record of an operation call: a record that a canvas node can show. */
 export type OperationRecord = ProjectRecord & { operation: string }
 
-/** One claimed record of the current state, with the lineage that the canvas derived. */
-export interface ClaimedRecord {
-  record: OperationRecord
-  /** The anchored chain (the record's `started_by`, else its `based_on` root's, resolved by a `ChainAnchor`), or null. */
-  chain: AnchoredChain | null
-  /**
-   * The 1-based number in its group when the group has several records: records linked by `based_on` are one group,
-   * else records of one anchor, slot and lane; null for a record alone in its group.
-   */
-  version: number | null
-}
+/** A box size in canvas units. */
+export type Size = { width: number; height: number }
 
-/** The anchored chain of a record: the record that started it, the node that it hangs off, its slot and lane. */
-export interface AnchoredChain {
-  starter: string
-  /** The node ID that the chain hangs off, such as 'plan:p1'. */
-  anchor: string
-  slot: number | null
-  lane?: string
-}
+/**
+ * How the canvas sizes a node, declared by the type from the node's own data. A size is the node's frame box in canvas
+ * units; the caption above the frame is not part of it. The canvas takes `defaultSize` for a node that has no size yet
+ * and keeps a node at or above `minSize`. A window node shows more or less of its body as its frame changes; a media
+ * node shows a picture that scales with its frame, so its frame keeps height = width / `aspectRatio.ratio` +
+ * `aspectRatio.fixedHeight`, where `fixedHeight` is the height of the fixed bars outside the picture (0 for none).
+ */
+export type NodeSizing =
+  | { kind: 'window'; defaultSize: Size; minSize: Size }
+  | { kind: 'media'; defaultSize: Size; minSize: Size; aspectRatio: { ratio: number; fixedHeight: number } }
 
-/** One node as a type supplies it. */
-export interface NodeEntry {
-  /** Stable: other plugins name it (a `ChainAnchor` returns 'plan:<id>'); positions and the unseen set store it. */
+/** One drawn node: the type's entry with the facts of the node list. */
+export interface NodeEntry extends Omit<TypeEntry, 'assets'> {
+  /** The node ID of the canvas's node list: other plugins name it, and `canvas.node_position` moves it. */
   id: string
-  /** The accessible name, the caption title and the text of the canvas's write intents. */
-  title: string
-  /** Text right of the title in the caption, such as '2.0s', drawn in the mono style. */
-  meta?: string
-  /** The record behind the shown state: flags, focus. */
-  record: ProjectRecord | null
-  /** Records of earlier versions; a focus on one opens this node, and none draws a node of its own. */
-  records?: readonly string[]
-  /** Assets that belong to this node: input edges from them start here, badges land here, a drop moves it. */
   assets: readonly string[]
-  /** A stand-in draws only when no other node owns one of its assets; of two stand-ins for one asset, the first. */
-  standIn?: true
-  /** One of `assets` that stands for the node in small views, such as a frame of its anchor's grid; default `assets[0]`. */
-  preview?: string
-  /** A frame grid of n slots that the canvas fills with the previews of the nodes anchored here by slot. */
-  slots?: number
-  /**
-   * The frame height in canvas units, which the body fills: a body that shows a picture of known size declares the
-   * height of the picture at the 208-unit frame width (`frameHeight` of `@dv/ui-kit/frame.ts`). The canvas computes
-   * the node height as caption + frame grid (when a slot has a frame) + `bodyHeight` without measuring the node; a
-   * failed claimed node keeps this height.
-   */
-  bodyHeight: number
-  /** The kernel reference that this node stands for in a prompt, when it is not its record. */
-  ref?: { kind: string; id: string }
+  /** The version on show; the card always shows the newest. */
+  record: OperationRecord
+  /** The node's versions, oldest first. */
+  versions: readonly string[]
 }
 
 /** Display states of a node, read from its record. */
 export interface NodeFlags { stale: boolean; rendering: boolean; failed: boolean; superseded: boolean }
 
-/**
- * A node as its card, its editor and an action receive it. JSON data only. A claimed node is built from its record, so
- * `record` is that record.
- */
-export type NodeView = NodeEntry & ({ claimed: true; record: OperationRecord } | { claimed: false }) & {
-  /** Its `NodeType.type`. */
+/** A node as its card, its editor and an action receive it. JSON data only. */
+export type NodeView = NodeEntry & {
+  /** Its `NodeType.type`, the node's kind. */
   type: string
   flags: NodeFlags
   /** Labels that `RecordsInUse.badges` reports for the node's assets, such as 已裁剪. */
   badges: readonly string[]
-  chain: AnchoredChain | null
-  version: number | null
-  /** A finished claimed node that the user has not opened; the caption shows the unseen dot. */
+  /** A finished newest version that the user has not opened; the caption shows the unseen dot. */
   unseen: boolean
-  /** True while a `rerun` that this node started waits for its new node. */
+  /** True while a `rerun` that this node started waits for its new version. */
   rerunning: boolean
 }
-/** A claimed node as the editor of its type's claimed nodes and an action on it receive it. */
-export type ClaimedNodeView = Extract<NodeView, { claimed: true }>
 
 /** A write that the canvas completes with its project, chat session and surface. */
 export type CanvasRequest = Omit<OperationRequest, 'project' | 'surface' | 'session'>
@@ -170,14 +146,12 @@ export type RerunRequest = CanvasRequest & { based_on: string }
 export interface NodeHost {
   /** Run an operation as a canvas write (project, chat session, surface 'canvas'). */
   run(request: CanvasRequest): void
-  /** Run an operation again; once its node appears, the canvas closes the editor and selects and centers that node. */
+  /** Run an operation again; once its version joins the node, the canvas closes the editor and selects and centers the node. */
   rerun(request: RerunRequest): void
   /** The asset preview of `dvMedia`, growing out of `opener`. */
   preview(asset: string, opener: Element | null): void
   /** Open another node's editor over this one, which keeps its unsaved changes. */
   openNode(nodeId: string): void
-  /** Put an asset on the project's canvas list or take it off, at once in this view. */
-  setPlaced(asset: string, on: boolean): void
   /** Close the editor and clear the selection. */
   close(): void
 }
@@ -191,7 +165,7 @@ export type CardHost = Pick<NodeHost, 'run' | 'rerun'>
  */
 export interface EditorHost extends Omit<NodeHost, 'rerun'> {
   /**
-   * As `NodeHost.rerun`, and the body shows a refusal itself: settles once the new node appears or once a later rerun
+   * As `NodeHost.rerun`, and the body shows a refusal itself: settles once the new version appears or once a later rerun
    * replaces this one, rejects with the error of a refused request, and the canvas shows no refusal.
    */
   rerun(request: RerunRequest): Promise<void>
@@ -205,28 +179,44 @@ export interface EditorHost extends Omit<NodeHost, 'rerun'> {
   importFiles(files: readonly File[]): Promise<string[]>
 }
 
-/** The node that the records started by one operation hang off. */
-export interface ChainAnchor {
-  /** The operation of a starting record. */
-  starter: string
-  /** The node ID that the records it started hang off, such as 'plan:p1'. */
-  anchor(starter: ProjectRecord): string
-  /** The approved versions of the node, read from the workflow's own slice. */
-  approvedVersions?(state: WireState, anchorId: string): number[]
-}
-
 /** Records whose outputs a plugin's data uses. */
 export interface RecordsInUse {
   /** The registering package. */
   id: string
-  /** Record IDs whose outputs the plugin's data uses; the canvas keeps the claimed record behind each one current. */
+  /** Record IDs whose outputs the plugin's data uses. */
   uses(state: WireState): string[]
   /** Labels on the node that owns an asset, such as the trim badge of a timeline clip. */
   badges?(state: WireState): Array<{ asset: string; label: string }>
 }
 
 /**
- * One command on a node, drawn by the canvas in the editor header and inside the frame of a failed claimed node.
+ * One section of the canvas's 添加 / Add menu: what a plugin can put on the canvas, such as the project's timelines.
+ * Registry `dvCanvas.addMenu`, keyed by `id`.
+ */
+export interface AddMenuSection {
+  /** The registering package; a refused key names it. */
+  id: string
+  /** Sections show in ascending order. */
+  order: number
+  /** The section heading in the interface language. */
+  label(): string
+  /** The items of one project state, top first; an empty list shows the section with the canvas's empty words. */
+  items(state: WireState): AddMenuItem[]
+}
+
+/** One item of an {@link AddMenuSection}. */
+export interface AddMenuItem {
+  /** Unique within its section. */
+  key: string
+  label: string
+  /** The node that already shows the item, which the canvas selects and centers instead of writing; null for none. */
+  node: string | null
+  /** The write that puts the item on the canvas; the canvas selects and centers the node of its record once it appears. */
+  request: CanvasRequest
+}
+
+/**
+ * One command on a node, drawn by the canvas in the editor header and inside the frame of a node whose newest version failed.
  * `shows` alone decides where it applies, and it narrows the node that `run` receives to `N`.
  */
 export interface NodeAction<N extends NodeView = NodeView> {
@@ -234,7 +224,7 @@ export interface NodeAction<N extends NodeView = NodeView> {
   id: string
   label(): string
   order: number
-  /** Whether it shows for one node, such as "a failed claimed node" or "shows an image asset". */
+  /** Whether it shows for one node, such as "a node whose version failed" or "shows an image asset". */
   shows(node: NodeView, assets: ReadonlyMap<string, Asset>): node is N
   /** Runs only on a node for which `shows` returned true. */
   run(node: N, host: NodeHost): void
@@ -242,27 +232,42 @@ export interface NodeAction<N extends NodeView = NodeView> {
 
 /** The registries of the canvas, provided by `@dv/ui-canvas` as `ctx.dvCanvas`. */
 export interface DvCanvas {
-  /** Keyed by `type` and by `op:<operation>` per claimed operation. */
+  /** Keyed by `type`. */
   nodeTypes: Registry<NodeType>
-  /** Keyed by `starter`. */
-  chainAnchors: Registry<ChainAnchor>
   /** Keyed by `id`. */
   recordsInUse: Registry<RecordsInUse>
   /** Keyed by `kind`. */
   versionKinds: Registry<VersionKind>
   /** Keyed by `id`. */
   actions: Registry<NodeAction>
+  /** Keyed by `id`. */
+  addMenu: Registry<AddMenuSection>
 }
 
 /**
  * Owner props of a card body, which owns the inside of the node's frame and paints its own fill: a card-like body
- * paints `CARD_SURFACE` of `@dv/ui-kit/frame.ts`, and a body that shows a picture paints only the picture. The canvas
- * draws the caption above the frame (`title`, unseen dot, stale tag, `meta`), the frame outline and selection ring,
- * the status words over the body, the failed words with the actions that show on them in place of the body, the
- * badges, and the frame grid of a node with `slots`.
+ * paints `CARD_SURFACE` of `@dv/ui-kit/frame.ts`, and a body that shows a picture paints only the picture. A press on a
+ * control of the body (a button, an input, a select, a text area, a link, a slider, a menu, a dialog, or an element
+ * marked `data-node-interactive`) selects the node without moving it and leaves the gesture to the body; a press
+ * anywhere else in the body moves the node as on its caption. The canvas ignores a key from inside an element marked
+ * `data-node-keys` and a key or right click whose default the body prevented; any other right click on the node opens
+ * the node's menu. The canvas draws the caption above the frame (`title`, unseen dot, stale tag, `meta`), the frame
+ * outline and selection ring, the status words over the body, the failed words with the actions that show on them in
+ * place of the body, and the badges.
  */
 export interface CardOwner {
   node: NodeView
+  /** The project state the canvas draws, for a body that shows more than the node's assets. */
+  state: WireState
+  /** The chat session the canvas sits beside, for a body that writes on its own; null for none. */
+  session: string | null
+  /** Whether the node is selected and its editor is closed; a video body plays while it is. */
+  selected: boolean
+  /**
+   * While the node is selected, an empty element above its caption, as wide as its frame and in canvas units, into which
+   * the body may render with a portal, such as a timeline's video; null otherwise.
+   */
+  above: HTMLElement | null
   /** The wire asset of each of the node's assets, so the body can draw them through `dv.media`. */
   assets: Readonly<Record<string, Asset>>
   /** The text enlargement at low zoom, so a body's text matches the caption's. */
@@ -294,10 +299,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     /** The inside of one node's frame, keyed by `NodeType.type`; fallback: the type label on the card surface. */
     'dv.canvas.card': { kind: 'keyed'; scope: 'root'; owner: CardOwner }
-    /** The editor body of the nodes of one node type that it does not claim, keyed by `NodeType.type`; fallback: none. */
+    /** The editor body of the nodes of one node type, keyed by `NodeType.type`; fallback: none. */
     'dv.canvas.editor': { kind: 'keyed'; scope: 'root'; owner: EditorOwner }
-    /** The editor body of the claimed nodes of one node type, keyed by `NodeType.type`; fallback: none. */
-    'dv.canvas.editor.claimed': { kind: 'keyed'; scope: 'root'; owner: EditorOwner<ClaimedNodeView> }
     /** The asset pool in the canvas's picker, at key 'assets'. */
     'dv.canvas.picker': { kind: 'keyed'; scope: 'root'; owner: PickerOwner }
   }

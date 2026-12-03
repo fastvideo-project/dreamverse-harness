@@ -11,7 +11,6 @@ import type { WireOperation } from './types.ts'
 /** Wire tool name → [Chinese, English] name, for the `dv_proj_*`, `dv_asset_*` and `dv_models_*` tools only. */
 export const DV_TOOL_LABELS: Readonly<Record<string, readonly [string, string]>> = {
   dv_proj_create: ['新建项目', 'Create project'],
-  dv_proj_open: ['打开项目', 'Open project'],
   dv_proj_rename: ['重命名项目', 'Rename project'],
   dv_proj_state: ['查看项目', 'Get project state'],
   dv_proj_undo: ['撤销', 'Undo'],
@@ -21,7 +20,6 @@ export const DV_TOOL_LABELS: Readonly<Record<string, readonly [string, string]>>
   dv_proj_wait: ['等待记录完成', 'Wait for records'],
   dv_asset_import: ['导入素材', 'Import asset'],
   dv_asset_place: ['放到画布', 'Put on canvas'],
-  dv_asset_unplace: ['从画布移除', 'Remove from canvas'],
   dv_models_list: ['列出模型', 'List models'],
   dv_models_get: ['查看模型', 'Get model'],
   dv_asset_grab_still: ['截取静帧', 'Grab still'],

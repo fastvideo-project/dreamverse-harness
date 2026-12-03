@@ -1,6 +1,6 @@
 /**
  * The records that the project's timelines use, as the canvas reads them through `dvCanvas.recordsInUse`: the record
- * behind each clip, and a trim badge on the asset of each clip with an in or out point.
+ * behind each clip of every video track, and a trim badge on the asset of each such clip with an in or out point.
  */
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import type { RecordsInUse } from '@dv/ui-canvas/contract'
@@ -9,9 +9,9 @@ import type {} from './locales.ts'
 import { timelinesOf } from './timelines.ts'
 
 /**
- * The `RecordsInUse` of the timeline, registered under the package's id. `uses` lists, for each clip of every timeline, the
- * render the clip waits for (`source.record`), else the producer of its asset; `badges` puts the trim label on the asset
- * of each clip with an in or out point.
+ * The `RecordsInUse` of the timeline, registered under the package's id. `uses` lists, for each clip of every video track
+ * of every timeline, the render the clip waits for (`source.record`), else the producer of its asset; `badges` puts the
+ * trim label on the asset of each clip with an in or out point.
  * @param t - namespace-bound translate, read on every `badges` call.
  * @returns the descriptor to register.
  */

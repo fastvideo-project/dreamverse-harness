@@ -1,19 +1,23 @@
 /**
- * Project's own `dv_proj_*` tools through the `dvProject` service with the real DSH tool registry: session binding,
+ * Project's own `dv_proj_*` tools through the `dvProject` service with the real DSH tool registry: making the chat's
+ * folder a project, projects as Workspaces (create, re-add, remove), tools that work only on the conversation's project,
  * renaming the session's project, the project summary with the reducers' `agentSummary` fields, the history list, undo
- * and redo, moves to a step, stale acceptance, and waiting for scheduled records.
+ * and redo, moves to a step, stale acceptance, and waiting for named records.
  */
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import DvProject, {
-  type AssetId, type OperationSpec, type OperationToolValue, type ProjectId, type RecordId, type SessionId,
+  type AssetId, type OperationSpec, type OperationToolValue, type ProjectId, type SessionId,
 } from '../src/index.ts'
 import { MemoryAssets, STAND_IN_COMPONENTS, tempRoot } from './support.ts'
+import { provideChatServices, type TestChatServices, TestWorkspace } from './workspaces.ts'
 
 declare module '@dv/project' {
   interface ComponentStates {
@@ -24,7 +28,7 @@ declare module '@dv/project' {
 
 /** Every `dv_proj_*` tool. */
 const PROJ_TOOLS = [
-  'dv_proj_create', 'dv_proj_open', 'dv_proj_rename', 'dv_proj_state', 'dv_proj_history_list', 'dv_proj_undo', 'dv_proj_redo', 'dv_proj_stale_accept', 'dv_proj_wait',
+  'dv_proj_create', 'dv_proj_rename', 'dv_proj_state', 'dv_proj_history_list', 'dv_proj_undo', 'dv_proj_redo', 'dv_proj_stale_accept', 'dv_proj_wait',
 ]
 
 interface Fixture {
@@ -33,8 +37,11 @@ interface Fixture {
   assets: MemoryAssets
   /** The `dvProject` plugin's fiber. */
   fiber: { dispose(): Promise<unknown> }
-  /** Run one tool as the agent of chat session `s1`. */
-  call(name: string, args: Record<string, unknown>): Promise<ToolExecutionResult>
+  services: TestChatServices
+  /** The folder of chat session `s1`, which is no project at the start. */
+  chatFolder: string
+  /** Run one tool as the agent of chat session `s1`, or of `session`. */
+  call(name: string, args: Record<string, unknown>, session?: string): Promise<ToolExecutionResult>
 }
 
 const contexts: Context[] = []
@@ -51,10 +58,14 @@ async function start(): Promise<Fixture> {
   const root = tempRoot()
   const context = new Context()
   contexts.push(context)
+  const services = provideChatServices(context)
+  const chatFolder = join(root, 'chat')
+  mkdirSync(chatFolder)
+  services.chats.open('s1', chatFolder)
   await context.plugin(SystemPrompt, {}).await()
   await context.plugin(ToolRuntime).await()
   const fiber = context.plugin(DvProject, {
-    root: join(root, 'projects'), sessionRoot: join(root, 'sessions'), cpuConcurrency: 4, gpuConcurrency: 1,
+    projectsFolder: join(root, 'projects'), cpuConcurrency: 4, gpuConcurrency: 1,
     promptSectionOrder: 4900,
   })
   await fiber.await()
@@ -63,11 +74,11 @@ async function start(): Promise<Fixture> {
   for (const key of STAND_IN_COMPONENTS) context.dvProject.registerComponent(key)
   let calls = 0
   return {
-    context, project: context.dvProject, assets, fiber,
-    call(name, args) {
+    context, project: context.dvProject, assets, fiber, services, chatFolder,
+    call(name, args, session = 's1') {
       calls += 1
       return context.tools.execute({
-        callId: ToolCallId(`call-${calls}`), name, arguments: args, signal: new AbortController().signal, agent: { id: 's1' } as never,
+        callId: ToolCallId(`call-${calls}`), name, arguments: args, signal: new AbortController().signal, agent: { id: session } as never,
       })
     },
   }
@@ -82,7 +93,7 @@ function still(overrides: Partial<OperationSpec> = {}): OperationSpec {
   return {
     name: 'asset.grab_still', component: 'asset', version: '1', description: 'A test operation.', params: { prompt: { type: 'string' } },
     inputs: { reference: { type: 'image', description: 'A reference.' } }, outputs: [{ role: 'still', type: 'image' }],
-    confirm: 'never', deterministic: false, resource: 'none', summarize: record => `made from ${String(record.params['prompt'])}`,
+    deterministic: false, resource: 'none', summarize: record => `made from ${String(record.params['prompt'])}`,
     execute: context => Promise.resolve({ outputs: [context.importAsset(Buffer.from(`still ${String(context.params['prompt'])}`), { mime: 'image/png', name: 'still.png' })] }),
     ...overrides,
   }
@@ -115,9 +126,26 @@ describe('dv_proj_* tools', () => {
     for (const name of PROJ_TOOLS) expect(fixture.context.tools.get(name), name).toBeUndefined()
   })
 
-  it('creates and opens this conversation\'s project, and keeps a bound conversation in its project', async () => {
+  it('has no tool that opens another project and no tool argument that names a project', async () => {
     const fixture = await start()
-    expect(errorOf(await fixture.call('dv_proj_state', {}))).toContain('No project selected: call dv_proj_create or dv_proj_open first')
+    fixture.project.registerOperation(still())
+    expect(fixture.context.tools.get('dv_proj_open')).toBeUndefined()
+    const schemas = fixture.context.tools.schemas().filter(tool => tool.name.startsWith('dv_'))
+    expect(schemas.map(tool => tool.name)).toEqual(expect.arrayContaining([...PROJ_TOOLS, 'dv_asset_grab_still']))
+    for (const tool of schemas) {
+      expect(Object.keys((tool.parameters as { properties: object }).properties), tool.name).not.toContain('project_id')
+    }
+  })
+
+  it('creates this conversation\'s project, and keeps a bound conversation in its project', async () => {
+    const fixture = await start()
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['dv_proj_state', {}], ['dv_proj_history_list', {}], ['dv_proj_undo', {}], ['dv_proj_redo', {}], ['dv_proj_wait', { records: ['r'] }],
+      ['dv_proj_stale_accept', { record: 'r' }],
+    ]
+    for (const [name, args] of calls) {
+      expect(errorOf(await fixture.call(name, args)), name).toBe('This conversation has no project yet: call dv_proj_create first.')
+    }
     const created = json(await fixture.call('dv_proj_create', { title: 'dance' }))
     const projectId = brandString<ProjectId>(String(created['project_id']))
     expect(created).toEqual({
@@ -128,28 +156,20 @@ describe('dv_proj_* tools', () => {
     })
     expect(fixture.project.sessionProject(brandString<SessionId>('s1'))).toBe(projectId)
     expect(fixture.project.listHistory({ project: projectId })[0]?.record).toMatchObject({ actor: 'agent', surface: 'chat', intent: 'create project dance' })
-    expect(errorOf(await fixture.call('dv_proj_create', { title: 'other' }))).toContain(`This conversation belongs to project ${projectId}`)
+    expect(errorOf(await fixture.call('dv_proj_create', { title: 'other' }))).toBe(
+      'This conversation\'s folder is already the project "dance"; keep all work in it. Start a new conversation for a new project.',
+    )
+    expect(errorOf(await fixture.call('dv_proj_create', { title: 'nowhere' }, 's9'))).toBe('This conversation has no folder to make a project in.')
     const origin = { actor: 'user' as const, surface: 'api' as const, session: null, turn: null, tool_call: null, intent: 'other' }
-    const other = await fixture.project.createProject('other', origin)
-    expect(errorOf(await fixture.call('dv_proj_open', { project_id: other.id }))).toContain('belongs to project')
-    expect(json(await fixture.call('dv_proj_open', { project_id: projectId }))['project_id']).toBe(projectId)
-    expect(json(await fixture.call('dv_proj_state', { project_id: other.id }))).toMatchObject({ project_id: other.id, records: 1 })
-  })
-
-  it('opens an existing project in an unbound conversation', async () => {
-    const fixture = await start()
-    const origin = { actor: 'user' as const, surface: 'api' as const, session: null, turn: null, tool_call: null, intent: 'create' }
-    const info = await fixture.project.createProject('existing', origin)
-    expect((await fixture.call('dv_proj_open', { project_id: 'missing' })).isError).toBe(true)
-    expect(json(await fixture.call('dv_proj_open', { project_id: info.id }))).toMatchObject({ project_id: info.id, records: 1 })
-    expect(fixture.project.sessionProject(brandString<SessionId>('s1'))).toBe(info.id)
+    await fixture.project.createProject(await fixture.project.newProjectFolder('other'), 'other', origin)
+    expect(json(await fixture.call('dv_proj_state', {}))).toMatchObject({ project_id: projectId, title: 'dance' })
   })
 
   it('renames only this conversation\'s project, trimmed and unique among the projects', async () => {
     const fixture = await start()
-    expect(errorOf(await fixture.call('dv_proj_rename', { title: 'ad' }))).toContain('No project selected')
+    expect(errorOf(await fixture.call('dv_proj_rename', { title: 'ad' }))).toBe('This conversation has no project yet: call dv_proj_create first.')
     const origin = { actor: 'user' as const, surface: 'api' as const, session: null, turn: null, tool_call: null, intent: 'create' }
-    const other = await fixture.project.createProject('ad', origin)
+    const other = await fixture.project.createProject(await fixture.project.newProjectFolder('ad'), 'ad', origin)
     const projectId = brandString<ProjectId>(String(json(await fixture.call('dv_proj_create', { title: 'draft' }))['project_id']))
     expect(json(await fixture.call('dv_proj_rename', { title: '  ad  ' }))).toMatchObject({ project_id: projectId, title: 'ad 2', records: 1 })
     expect(errorOf(await fixture.call('dv_proj_rename', { title: ' ' }))).toContain('must not be empty')
@@ -201,7 +221,7 @@ describe('dv_proj_* tools', () => {
     const fixture = await start()
     const removeStill = fixture.project.registerOperation(still())
     fixture.project.registerOperation(still({ name: 'asset.import', execute: () => Promise.reject(new Error('no such file')) }))
-    const projectId = brandString<ProjectId>(String(json(await fixture.call('dv_proj_create', { title: 'recent' }))['project_id']))
+    json(await fixture.call('dv_proj_create', { title: 'recent' }))
     const made = value(await fixture.call('dv_asset_grab_still', { reason: 'a still', prompt: 'kite' }))
     expect(errorOf(await fixture.call('dv_asset_import', { reason: 'bring it', prompt: 'x' }))).toContain('no such file')
     const state = json(await fixture.call('dv_proj_state', {}))
@@ -226,7 +246,7 @@ describe('dv_proj_* tools', () => {
       expect.objectContaining({ operation: 'proj.create', actor: 'agent' }),
     ])
     expect(json(await fixture.call('dv_proj_history_list', { operation: 'asset.grab_still' }))).toHaveLength(1)
-    expect(json(await fixture.call('dv_proj_history_list', { project_id: projectId }))).toHaveLength(3)
+    expect(json(await fixture.call('dv_proj_history_list', {}))).toHaveLength(3)
   })
 
   it('moves back and forward without writing a record, discards the later steps on a write, and accepts a stale record only when called', async () => {
@@ -262,29 +282,28 @@ describe('dv_proj_* tools', () => {
     expect(fixture.project.listHistory({ project: projectId, operation: 'proj.stale_accept' })[0]?.record.intent).toBe(`accept ${consumer.record}`)
   })
 
-  it('names the record a write tool wrote in its summary and presentation metadata, and gives read tools no metadata', async () => {
+  it('names the record a write tool wrote in its metadata, and what every summary tool showed of the project', async () => {
     const fixture = await start()
     fixture.project.registerOperation(still())
-    const created = json(await fixture.call('dv_proj_create', { title: 'meta' }))
-    const projectId = brandString<ProjectId>(String(created['project_id']))
-    const metaOf = (name: string, result: unknown): unknown =>
-      fixture.context.tools.get(name)?.output?.presentationMeta?.({}, result as never)
-    const newest = (operation: string): string | undefined => fixture.project.listHistory({ project: projectId, operation })[0]?.record.id
-    expect(metaOf('dv_proj_create', created)).toEqual({ record: newest('proj.create') })
-    value(await fixture.call('dv_asset_grab_still', { reason: 'first', prompt: 'one' }))
-    const accepted = json(await fixture.call('dv_proj_stale_accept', { record: newest('asset.grab_still') }))
-    expect(metaOf('dv_proj_stale_accept', accepted)).toEqual({ record: newest('proj.stale_accept') })
-    // Undo and redo move the current position and write no record, so they are read tools.
-    const undone = json(await fixture.call('dv_proj_undo', {}))
-    expect(undone['record']).toBeUndefined()
-    const state = json(await fixture.call('dv_proj_state', {}))
-    expect(state['record']).toBeUndefined()
-    for (const name of ['dv_proj_open', 'dv_proj_rename', 'dv_proj_state', 'dv_proj_history_list', 'dv_proj_wait', 'dv_proj_undo', 'dv_proj_redo']) {
-      expect(fixture.context.tools.get(name)?.output?.presentationMeta, name).toBeUndefined()
-    }
+    const created = await fixture.call('dv_proj_create', { title: 'meta' })
+    const projectId = brandString<ProjectId>(String(json(created)['project_id']))
+    const newest = (operation: string): string => fixture.project.listHistory({ project: projectId, operation })[0]?.record.id ?? ''
+    expect(created.meta).toEqual({ record: newest('proj.create'), dv_seen: { project: projectId, at: newest('proj.create'), records: { [newest('proj.create')]: 'done' } } })
+    const grabbed = value(await fixture.call('dv_asset_grab_still', { reason: 'first', prompt: 'one' }))
+    const accepted = await fixture.call('dv_proj_stale_accept', { record: newest('asset.grab_still') })
+    const seenAt = (at: string, ...records: string[]): unknown => ({ project: projectId, at, records: Object.fromEntries(records.map(id => [id, 'done'])) })
+    expect(accepted.meta).toEqual({
+      record: newest('proj.stale_accept'), dv_seen: seenAt(newest('proj.stale_accept'), newest('proj.create'), grabbed.record, newest('proj.stale_accept')),
+    })
+    // Undo and redo move the current position and write no record, so their metadata names no record.
+    const undone = await fixture.call('dv_proj_undo', {})
+    expect(json(undone)['record']).toBeUndefined()
+    expect(undone.meta).toEqual({ dv_seen: seenAt(grabbed.record, newest('proj.create'), grabbed.record) })
+    expect((await fixture.call('dv_proj_state', {})).meta).toEqual({ dv_seen: seenAt(grabbed.record, newest('proj.create'), grabbed.record) })
+    expect((await fixture.call('dv_proj_history_list', {})).meta).toBeUndefined()
   })
 
-  it('waits for scheduled records and shows a pending record by its status', async () => {
+  it('shows a pending record by its status in the project summary', async () => {
     const fixture = await start()
     let release = (): void => {}
     const held = new Promise<void>((resolve) => { release = resolve })
@@ -292,15 +311,131 @@ describe('dv_proj_* tools', () => {
       await held
       return { outputs: [context.importAsset(Buffer.from('slow'), { mime: 'image/png', name: 'slow.png' })] }
     } }))
-    const projectId = brandString<ProjectId>(String(json(await fixture.call('dv_proj_create', { title: 'wait' }))['project_id']))
+    const projectId = brandString<ProjectId>(String(json(await fixture.call('dv_proj_create', { title: 'pending' }))['project_id']))
     const origin = { actor: 'user' as const, surface: 'api' as const, session: null, turn: null, tool_call: null, intent: 'slow' }
     const scheduled = await fixture.project.run({ ...origin, project: projectId, operation: 'asset.grab_still', params: { prompt: 's' }, inputs: [], after: [] })
     const pending = json(await fixture.call('dv_proj_state', {}))['recent'] as Array<{ record: string; summary: string }>
     expect(pending.at(-1)?.record).toBe(scheduled.record?.id)
     expect(['pending', 'running']).toContain(pending.at(-1)?.summary)
-    const waiting = fixture.call('dv_proj_wait', {})
     release()
-    expect(json(await waiting)['records']).toBe(2)
-    expect(fixture.project.getRecord(projectId, brandString<RecordId>(String(scheduled.record?.id))).status).toBe('done')
+    await fixture.project.wait(projectId)
+  })
+
+  it('dv_proj_wait reads the named records after they finish', async () => {
+    const fixture = await start()
+    let release = (): void => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    fixture.project.registerOperation(still({ resource: 'gpu', execute: async (context) => {
+      if (context.params['prompt'] === 'broken') throw new Error('The ink ran out.')
+      if (context.params['prompt'] === 'slow') await held
+      return { outputs: [context.importAsset(Buffer.from(`still ${String(context.params['prompt'])}`), { mime: 'image/png', name: 'still.png' })] }
+    } }))
+    const projectId = brandString<ProjectId>(String(json(await fixture.call('dv_proj_create', { title: 'wait' }))['project_id']))
+    const early = value(await fixture.call('dv_asset_grab_still', { reason: 'an early still', prompt: 'kite' }))
+    const origin = { actor: 'system' as const, surface: 'api' as const, session: null, turn: null, tool_call: null }
+    const scheduled = async (prompt: string, intent: string): Promise<string> => {
+      const result = await fixture.project.run({ ...origin, intent, project: projectId, operation: 'asset.grab_still', params: { prompt }, inputs: [], after: [] })
+      return String(result.record?.id)
+    }
+    const slow = await scheduled('slow', 'a slow still')
+    const broken = await scheduled('broken', 'a broken still')
+    expect(errorOf(await fixture.call('dv_proj_wait', { records: [] }))).toBe('Name at least one record ID to wait for.')
+    expect(errorOf(await fixture.call('dv_proj_wait', { records: [slow, 'missing'] }))).toContain(`Project ${projectId} has no record missing.`)
+    const waiting = fixture.call('dv_proj_wait', { records: [slow, early.record, broken] })
+    release()
+    const result = await waiting
+    const asset = (prompt: string): string => createHash('sha256').update(`still ${prompt}`).digest('hex')
+    expect(result.content).toEqual([{ type: 'text', text: [
+      `done ${slow} (a slow still): made from slow`,
+      `- still: ${asset('slow')} (image/png) https://assets.example/${asset('slow')}`,
+      `done ${early.record} (an early still): made from kite`,
+      `- still: ${asset('kite')} (image/png) https://assets.example/${asset('kite')}`,
+      `failed ${broken} (a broken still): The ink ran out.`,
+    ].join('\n') }])
+    expect(json(result)).toEqual({ project: projectId, records: [
+      expect.objectContaining({ record: slow, status: 'done' }), expect.objectContaining({ record: early.record, status: 'done' }),
+      { record: broken, status: 'failed', intent: 'a broken still', summary: 'The ink ran out.', outputs: [] },
+    ] })
+    // The metadata names each record the result showed, in the status it showed.
+    expect(result.meta).toEqual({ dv_seen: { project: projectId, records: { [slow]: 'done', [early.record]: 'done', [broken]: 'failed' } } })
+  })
+})
+
+describe('projects as Workspace folders', () => {
+  const HUMAN = { actor: 'user' as const, surface: 'api' as const, session: null, turn: null, tool_call: null, intent: 'create' }
+
+  it('makes the chat\'s folder a project: .dreamverse beside the user\'s files, a titled Workspace, the chat attached', async () => {
+    const fixture = await start()
+    writeFileSync(join(fixture.chatFolder, 'notes.txt'), 'mine')
+    const projectId = brandString<ProjectId>(String(json(await fixture.call('dv_proj_create', { title: 'dance' }))['project_id']))
+    expect(readdirSync(fixture.chatFolder).sort()).toEqual(['.dreamverse', 'notes.txt'])
+    expect(readdirSync(join(fixture.chatFolder, '.dreamverse')).sort()).toEqual(['line.json', 'records.jsonl'])
+    const [workspace] = fixture.services.workspaces.list()
+    expect(workspace).toMatchObject({ id: projectId, title: 'dance', sessionIds: ['s1'] })
+    expect(fixture.project.openProject(projectId)).toEqual({
+      id: projectId, title: 'dance', created_at: workspace?.createdAt, path: workspace?.path,
+    })
+    // A Workspace without `.dreamverse/records.jsonl` is no project.
+    const plain = join(fixture.chatFolder, 'plain')
+    mkdirSync(plain)
+    await fixture.services.workspaces.create(plain)
+    expect(fixture.project.listProjects().map(info => info.id)).toEqual([projectId])
+  })
+
+  it('creates a folder\'s project once, finishes a create whose Workspace registration was lost, and attaches its stored chats', async () => {
+    const fixture = await start()
+    const folder = await fixture.project.newProjectFolder('reel')
+    const first = await fixture.project.createProject(folder, 'reel', HUMAN)
+    expect(await fixture.project.createProject(folder, 'other title', HUMAN)).toEqual(first)
+    expect(fixture.services.workspaces.list()).toHaveLength(1)
+    expect(fixture.project.listRecords(first.id).map(record => record.operation)).toEqual(['proj.create'])
+
+    // The Workspace registration is lost, as after a crash between the records write and the registration.
+    await fixture.services.workspaces.delete(first.id)
+    // A subagent child is no chat of its own, and a chat that cannot be attached leaves the project created.
+    const stored = [{ id: 's-broken', cwd: folder }, { id: 's-old', cwd: folder }, { id: 's-child', cwd: folder, origin: 'subagent' }]
+    fixture.context.provide('sessionPersistence', { list: () => Promise.resolve(stored.map(header => ({ header }))) } as never)
+    fixture.services.workspaces.unattachable.add('s-broken')
+    const again = await fixture.project.createProject(folder, 'reel', HUMAN)
+    expect(again.id).not.toBe(first.id)
+    expect(fixture.project.listRecords(again.id).map(record => record.operation)).toEqual(['proj.create'])
+    expect(fixture.services.workspaces.get(again.id)?.sessionIds).toEqual(['s-old'])
+  })
+
+  it('ends a create with a Workspace change after the first record, so a browser that reads the list at that change sees the project', async () => {
+    const fixture = await start()
+    const folder = await fixture.project.newProjectFolder('reel')
+    const listedAtTitle: string[][] = []
+    const setTitle = vi.spyOn(TestWorkspace.prototype, 'setTitle').mockImplementation(function (this: TestWorkspace, title: string) {
+      this.title = title
+      listedAtTitle.push(fixture.project.listProjects().map(info => info.title))
+      return Promise.resolve()
+    })
+    await fixture.project.createProject(folder, 'reel', HUMAN)
+    setTitle.mockRestore()
+    expect(listedAtTitle).toEqual([[], ['reel']])
+  })
+
+  it('removes a project\'s Workspace and keeps its files; a new chat in the folder makes it a project again', async () => {
+    const fixture = await start()
+    const projectId = brandString<ProjectId>(String(json(await fixture.call('dv_proj_create', { title: 'dance' }))['project_id']))
+    await fixture.project.removeProject(projectId)
+    expect(fixture.services.workspaces.list()).toEqual([])
+    expect(fixture.project.listProjects()).toEqual([])
+    expect(fixture.project.sessionProject(brandString<SessionId>('s1'))).toBeNull()
+    expect(existsSync(join(fixture.chatFolder, '.dreamverse', 'records.jsonl'))).toBe(true)
+
+    fixture.services.chats.open('s2', fixture.chatFolder)
+    const added = brandString<ProjectId>(String(json(await fixture.call('dv_proj_create', { title: 'dance' }, 's2'))['project_id']))
+    expect(added).not.toBe(projectId)
+    expect(fixture.project.listRecords(added).map(record => record.operation)).toEqual(['proj.create'])
+    expect(fixture.services.workspaces.get(added)?.sessionIds.sort()).toEqual(['s1', 's2'])
+  })
+
+  it('gives each new project folder its own name', async () => {
+    const fixture = await start()
+    const folders = await Promise.all([fixture.project.newProjectFolder('a/b'), fixture.project.newProjectFolder('a/b')])
+    expect(folders.map(folder => folder.split('/').at(-1)).sort()).toEqual(['a-b', 'a-b 2'])
+    await expect(fixture.project.newProjectFolder(' ')).rejects.toMatchObject({ code: 'invalid_params' })
   })
 })

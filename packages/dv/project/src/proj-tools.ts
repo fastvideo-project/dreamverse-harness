@@ -1,10 +1,14 @@
 /**
- * Project's own agent tools, `dv_proj_*`: create, open and rename projects, read state and history, undo and redo, accept a
- * stale record, and wait for scheduled records. Every tool except `dv_proj_history_list` returns the project summary of the
- * current state: Project's fields (title, head, record count, stale records, recent records) and the fields each component's reducer adds
+ * Project's own agent tools, `dv_proj_*`: create and rename the conversation's project, read state and history, undo and
+ * redo, accept a stale record, and wait for named records. `dv_proj_wait` returns each record it waited for, and every tool
+ * except it and `dv_proj_history_list` returns the project summary of the current state: Project's fields (title, head,
+ * record count, stale records, recent records) and the fields each component's reducer adds
  * through `Reducer.agentSummary`. A tool that writes records leads its summary with `record`, the newest record the call wrote, and
- * names that record in its presentation metadata (`{record}`), as the operation tools do; a read tool has no metadata.
- * `dv_proj_create` and `dv_proj_open` bind the chat session to its project; `dv_proj_rename` renames only that project.
+ * names that record in its presentation metadata (`{record}`), as the operation tools do. Every tool except
+ * `dv_proj_history_list` also stores what its result showed of the project as `dv_seen` (a `ProjectShown`) in its
+ * presentation metadata, which the model never reads: a summary tool names the summary's project, its head as the
+ * position and its recent records, and `dv_proj_wait` names the records it waited for.
+ * `dv_proj_create` makes the chat session's folder its project; every other tool works on that project only.
  *
  * Calls the `dvProject` service's public methods and, through {@link ProjToolDeps}, the asset store, the reducers'
  * summaries and the turn of a call. Called by the service, which registers the tools while the DSH `tools` registry is mounted.
@@ -15,10 +19,13 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { defineTool, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
-import { callProject, sessionOf, toJson } from './agent-tools.ts'
+import { OUTPUT_SCHEMA, callProject, outputLine, outputsOf, sessionOf, toJson, type ToolOutput } from './agent-tools.ts'
 import type DvProject from './index.ts'
-import { ProjectError } from './shared.ts'
-import type { AssetStore, ProjectId, ProjectRecord, ProjectState, RecordId, RecordOrigin, TurnId } from './types.ts'
+import type { OperationSpec } from './operation-types.ts'
+import { ProjectError, SEEN_META_KEY } from './shared.ts'
+import type {
+  AssetStore, ProjectId, ProjectRecord, ProjectShown, ProjectState, RecordId, RecordOrigin, RecordStatus, SessionId, TurnId,
+} from './types.ts'
 
 /** What the `dv_proj_*` tools read besides the service's public methods. */
 export interface ProjToolDeps {
@@ -26,11 +33,13 @@ export interface ProjToolDeps {
   assets(): AssetStore
   /**
    * The `agentSummary` fields of every reducer that defines it: Project's `proj` slice first, then the other components
-   * in the alphabetical order of their keys.
+   * in the alphabetical order of their keys, for the agent of `session`.
    */
-  agentSummaries(state: ProjectState): Array<Record<string, JsonValue>>
+  agentSummaries(state: ProjectState, session: SessionId): Array<Record<string, JsonValue>>
   /** The agent turn a tool call belongs to, or null outside any turn. */
   turnOf(exec: Pick<ToolRunContext, 'agent'>): TurnId | null
+  /** The working directory of a chat session, or null for a session that is not live or records none. */
+  chatFolder(session: SessionId): string | null
 }
 
 /** The recent records a project summary lists. */
@@ -42,14 +51,39 @@ const HISTORY_LIMIT = 20
 /** A project summary the agent can read. */
 const STATE_SCHEMA = { type: 'json' } as const
 
+/** The value of `dv_proj_wait`: the project, and each named record after it finished, in the order named. */
+const WAIT_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    project: { type: 'string', required: true },
+    records: {
+      type: 'array', required: true,
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          record: { type: 'string', required: true }, status: { type: 'string', required: true }, intent: { type: 'string', required: true },
+          summary: { type: 'string', required: true, description: 'The operation summary of a done record, else its error.' },
+          outputs: { type: 'array', required: true, items: OUTPUT_SCHEMA },
+        },
+      },
+    },
+  },
+} as const
+
+/** One record in the value of `dv_proj_wait`. */
+type WaitedRecord = { record: string; status: string; intent: string; summary: string; outputs: ToolOutput[] }
+
+/** The value of `dv_proj_wait`; the model reads only the records. */
+type WaitValue = { project: string; records: WaitedRecord[] }
+
 /**
- * The refusal a bound conversation gets when it tries to start or switch to another project: the user opened this
- * conversation inside one project, and every view beside the chat shows that project.
- * @param projectId - the project the conversation belongs to.
+ * The refusal a conversation that has a project gets when it tries to start another one: a conversation's folder never
+ * changes.
+ * @param title - the title of the conversation's project.
  * @returns the error text.
  */
-function boundProjectMessage(projectId: string): string {
-  return `This conversation belongs to project ${projectId}; keep all work in it. A new project starts from a new conversation on the home page.`
+function alreadyProjectMessage(title: string): string {
+  return `This conversation's folder is already the project "${title}"; keep all work in it. Start a new conversation for a new project.`
 }
 
 /**
@@ -70,12 +104,16 @@ function originOf(deps: ProjToolDeps, exec: Pick<ToolRunContext, 'agent' | 'call
  * @param deps - the asset store and the reducers' summaries.
  * @param projectId - the project.
  * @param state - the project state.
- * @param written - the record the tool call wrote, or null for a read.
+ * @param options - `written`: the record the tool call wrote, or null for a read; `reports`: whether each recent record
+ *   carries its `report` (the tools' summaries do, the project state message does not); `session`: the session whose
+ *   agent reads the summary.
  * @returns the summary. Throws `invalid_params` when two summaries use the same field name.
  */
 export function projectSummary(
-  project: DvProject, deps: ProjToolDeps, projectId: ProjectId, state: ProjectState, written: RecordId | null,
+  project: DvProject, deps: ProjToolDeps, projectId: ProjectId, state: ProjectState,
+  options: { written: RecordId | null; reports: boolean; session: SessionId },
 ): JsonValue {
+  const { written, reports, session } = options
   const { proj } = state.components
   const assets = deps.assets()
   const summary: Record<string, unknown> = {
@@ -88,12 +126,12 @@ export function projectSummary(
   const stale = Object.keys(proj.stale)
   const recent = proj.records.slice(-RECENT_RECORDS).map(record => ({
     record: record.id, operation: record.operation, status: record.status, intent: record.intent,
-    summary: record.status === 'done' ? summaryOf(project, record) : record.error?.message ?? record.status,
-    outputs: record.outputs.map(id => assets.url(id)), report: record.report, based_on: record.based_on,
+    summary: recordSummary(project, record),
+    outputs: record.outputs.map(id => assets.url(id)), ...reports ? { report: record.report } : {}, based_on: record.based_on,
     supersedes: record.supersedes,
   }))
   // Component fields sit between the record count and the stale records; no field may name two things.
-  for (const fields of [...deps.agentSummaries(state), { stale, recent }]) {
+  for (const fields of [...deps.agentSummaries(state, session), { stale, recent }]) {
     for (const [name, value] of Object.entries(fields)) {
       if (Object.hasOwn(summary, name)) throw new ProjectError('invalid_params', `Two project summaries use the field ${name}.`)
       summary[name] = value
@@ -102,10 +140,53 @@ export function projectSummary(
   return toJson(summary)
 }
 
-/** One line for a finished record: its operation's summary, else the operation name. */
-function summaryOf(project: DvProject, record: ProjectRecord): string {
-  const spec = project.listOperations().find(candidate => candidate.name === record.operation)
-  return spec?.summarize(record) ?? record.operation ?? record.kind
+/** One line for a record: its operation's summary when done, else its error message, else its status. */
+function recordSummary(project: DvProject, record: ProjectRecord): string {
+  return record.status === 'done' ? summaryOf(project, record) : record.error?.message ?? record.status
+}
+
+/**
+ * One line for a finished record: its operation's summary, else the operation name.
+ * @param project - the service.
+ * @param record - the record.
+ * @returns the line.
+ */
+export function summaryOf(project: DvProject, record: ProjectRecord): string {
+  return specOf(project, record)?.summarize(record) ?? record.operation ?? record.kind
+}
+
+/**
+ * @param project - the service.
+ * @param record - a record.
+ * @returns the registered operation of the record, or undefined for a record of no registered operation.
+ */
+export function specOf(project: DvProject, record: ProjectRecord): OperationSpec | undefined {
+  return project.listOperations().find(candidate => candidate.name === record.operation)
+}
+
+/**
+ * A record as `dv_proj_wait` returns it.
+ * @param project - the service.
+ * @param assets - the asset store.
+ * @param record - the record.
+ * @returns its ID, status, intent, summary or error, and outputs named by role.
+ */
+function waitedRecord(project: DvProject, assets: AssetStore, record: ProjectRecord): WaitedRecord {
+  return {
+    record: record.id, status: record.status, intent: record.intent, summary: recordSummary(project, record),
+    outputs: outputsOf(specOf(project, record)?.outputs ?? [], record, assets),
+  }
+}
+
+/**
+ * The text of a `dv_proj_wait` result: per record the line `<status> <record> (<intent>): <summary>`, then one line per
+ * output.
+ * @param value - the result.
+ * @returns the text.
+ */
+function waitText(value: WaitValue): string {
+  return value.records.flatMap(entry => [`${entry.status} ${entry.record} (${entry.intent}): ${entry.summary}`, ...entry.outputs.map(outputLine)])
+    .join('\n')
 }
 
 /**
@@ -113,9 +194,23 @@ function summaryOf(project: DvProject, record: ProjectRecord): string {
  * @param value - the summary.
  * @returns `{record}`, with `record: ''` when the summary names no record.
  */
-function writtenMeta(value: JsonValue): JsonValue {
+function writtenMeta(value: JsonValue): { record: string } {
   const record = typeof value === 'object' && value !== null && !Array.isArray(value) ? value['record'] : undefined
   return { record: typeof record === 'string' ? record : '' }
+}
+
+/**
+ * What a project summary showed, for its `dv_seen` metadata.
+ * @param value - a summary of {@link projectSummary}.
+ * @returns `{dv_seen}`: the summary's project, its head as the position, and each recent record in its status.
+ */
+function seenMeta(value: JsonValue): { [SEEN_META_KEY]: JsonValue } {
+  const summary = value as { project_id: string; head: string; recent: Array<{ record: string; status: RecordStatus }> }
+  const shown: ProjectShown = {
+    project: brandString<ProjectId>(summary.project_id), at: brandString<RecordId>(summary.head),
+    records: Object.fromEntries(summary.recent.map(entry => [entry.record, entry.status])),
+  }
+  return { [SEEN_META_KEY]: toJson(shown) }
 }
 
 /**
@@ -125,48 +220,37 @@ function writtenMeta(value: JsonValue): JsonValue {
  * @returns the tool definitions.
  */
 export function projTools(project: DvProject, deps: ProjToolDeps): ToolDefinition[] {
-  const projectParam = { project_id: { type: 'string', description: 'Defaults to this conversation\'s project.' } } as const
-  const projectOf = (exec: ToolRunContext, projectId: unknown): ProjectId => callProject(projectId, project.sessionProject(sessionOf(exec)))
-  // The project's current state, led by the record a write wrote.
-  const summary = (projectId: ProjectId, record: RecordId | null = null): JsonValue =>
-    projectSummary(project, deps, projectId, project.getState(projectId), record)
+  const projectOf = (exec: ToolRunContext): ProjectId => callProject(project.sessionProject(sessionOf(exec)))
+  // The project's current state as the calling session's agent reads it, led by the record a write wrote.
+  const summary = (exec: ToolRunContext, projectId: ProjectId, record: RecordId | null = null): JsonValue =>
+    projectSummary(project, deps, projectId, project.getState(projectId), { written: record, reports: true, session: sessionOf(exec) })
   // The summary after a write, led by the newest record the call wrote.
   const written = (exec: ToolRunContext, projectId: ProjectId): JsonValue => {
     const [entry] = project.listHistory({ project: projectId, tool_call: exec.callId, limit: 1 })
-    return summary(projectId, entry?.record.id ?? null)
+    return summary(exec, projectId, entry?.record.id ?? null)
   }
-  const stateOutput = {
+  const historyOutput = {
     schema: STATE_SCHEMA, render: (_args: unknown, value: JsonValue): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value, null, 1) }],
   }
-  const writeOutput = { ...stateOutput, presentationMeta: (_args: unknown, value: JsonValue): JsonValue => writtenMeta(value) }
+  const stateOutput = { ...historyOutput, presentationMeta: (_args: unknown, value: JsonValue): JsonValue => seenMeta(value) }
+  const writeOutput = {
+    ...historyOutput, presentationMeta: (_args: unknown, value: JsonValue): JsonValue => ({ ...writtenMeta(value), ...seenMeta(value) }),
+  }
   return [
     defineTool({
       name: 'dv_proj_create',
-      description: 'Start a video project and make it this conversation\'s project, only when the conversation has no project yet. '
-        + 'Then import references and build the video with the other DreamVerse tools.',
+      description: 'Make this conversation\'s folder a video project, only when the conversation has no project yet. '
+        + 'DreamVerse keeps the project\'s files in the folder\'s hidden .dreamverse directory and leaves the other files as '
+        + 'they are. Then import references and build the video with the other DreamVerse tools.',
       parameters: { title: { type: 'string', required: true } },
       output: writeOutput,
       execute: async (args, exec) => {
         const bound = project.sessionProject(sessionOf(exec))
-        if (bound !== null) throw new Error(boundProjectMessage(bound))
-        const info = await project.createProject(args.title, originOf(deps, exec, `create project ${args.title}`))
-        project.bindSession(sessionOf(exec), info.id)
+        if (bound !== null) throw new Error(alreadyProjectMessage(project.openProject(bound).title))
+        const folder = deps.chatFolder(sessionOf(exec))
+        if (folder === null) throw new Error('This conversation has no folder to make a project in.')
+        const info = await project.createProject(folder, args.title, originOf(deps, exec, `create project ${args.title}`))
         return written(exec, info.id)
-      },
-    }),
-    defineTool({
-      name: 'dv_proj_open',
-      description: 'Make an existing project this conversation\'s project and read its state, '
-        + 'only when the conversation has no project yet.',
-      parameters: { project_id: { type: 'string', required: true } },
-      output: stateOutput,
-      execute: (args, exec) => {
-        const bound = project.sessionProject(sessionOf(exec))
-        const projectId = brandString<ProjectId>(args.project_id)
-        if (bound !== null && bound !== projectId) throw new Error(boundProjectMessage(bound))
-        project.openProject(projectId)
-        project.bindSession(sessionOf(exec), projectId)
-        return Promise.resolve(summary(projectId))
       },
     }),
     defineTool({
@@ -176,31 +260,30 @@ export function projTools(project: DvProject, deps: ProjToolDeps): ToolDefinitio
       parameters: { title: { type: 'string', required: true } },
       output: stateOutput,
       execute: async (args, exec) => {
-        const projectId = callProject(undefined, project.sessionProject(sessionOf(exec)))
+        const projectId = projectOf(exec)
         await project.renameProject(projectId, args.title)
-        return summary(projectId)
+        return summary(exec, projectId)
       },
     }),
     defineTool({
       name: 'dv_proj_state',
       description: 'Read the project: the items of each component with their IDs and versions, stale records, '
         + 'and recent records.',
-      parameters: projectParam,
+      parameters: {},
       output: stateOutput,
-      execute: (args, exec) => Promise.resolve(summary(projectOf(exec, args.project_id))),
+      execute: (_args, exec) => Promise.resolve(summary(exec, projectOf(exec))),
     }),
     defineTool({
       name: 'dv_proj_history_list',
       description: 'List the project history, newest first: each step with its operation, status, intent, and place: current '
         + '(the state the project shows), before, or after (a step that dv_proj_redo or dv_proj_undo with to brings back).',
       parameters: {
-        ...projectParam,
         limit: { type: 'integer', description: `At most this many records; default ${HISTORY_LIMIT}.` },
         operation: { type: 'string', description: 'Only records of this operation, such as proj.create.' },
       },
-      output: stateOutput,
+      output: historyOutput,
       execute: (args, exec) => {
-        const projectId = projectOf(exec, args.project_id)
+        const projectId = projectOf(exec)
         const entries = project.listHistory({
           project: projectId, limit: args.limit ?? HISTORY_LIMIT, ...args.operation === undefined ? {} : { operation: args.operation },
         })
@@ -218,48 +301,66 @@ export function projTools(project: DvProject, deps: ProjToolDeps): ToolDefinitio
         + 'When the user asks to roll back, return to an earlier version or undo several changes, use this tool; never rebuild '
         + 'the old state with new edits.',
       parameters: {
-        ...projectParam,
         to: { type: 'string', description: 'A record ID from dv_proj_history_list to go to; omit to go back one step.' },
       },
       output: stateOutput,
       execute: async (args, exec) => {
-        const projectId = projectOf(exec, args.project_id)
+        const projectId = projectOf(exec)
         await (args.to === undefined ? project.undo(projectId) : project.moveTo(projectId, brandString<RecordId>(args.to)))
-        return summary(projectId)
+        return summary(exec, projectId)
       },
     }),
     defineTool({
       name: 'dv_proj_redo',
       description: 'Move the project one step forward again, after an undo. A move adds no step.',
-      parameters: projectParam,
+      parameters: {},
       output: stateOutput,
-      execute: async (args, exec) => {
-        const projectId = projectOf(exec, args.project_id)
+      execute: async (_args, exec) => {
+        const projectId = projectOf(exec)
         await project.redo(projectId)
-        return summary(projectId)
+        return summary(exec, projectId)
       },
     }),
     defineTool({
       name: 'dv_proj_stale_accept',
       description: 'Accept a stale record as it is: its stale mark and the marks it passed to records made from it go away. '
         + 'Call it only when the user accepts an out-of-date result instead of rendering it again.',
-      parameters: { ...projectParam, record: { type: 'string', required: true, description: 'The stale record ID.' } },
+      parameters: { record: { type: 'string', required: true, description: 'The stale record ID.' } },
       output: writeOutput,
       execute: async (args, exec) => {
-        const projectId = projectOf(exec, args.project_id)
+        const projectId = projectOf(exec)
         await project.acceptStale(projectId, brandString<RecordId>(args.record), originOf(deps, exec, `accept ${args.record}`))
         return written(exec, projectId)
       },
     }),
     defineTool({
       name: 'dv_proj_wait',
-      description: 'Wait until every scheduled record of the project has finished or failed, then read the state.',
-      parameters: projectParam,
-      output: stateOutput,
+      description: 'Wait until the records you name have finished or failed, then read each one: its status, its summary or '
+        + 'error, and its outputs.',
+      parameters: {
+        records: {
+          type: 'array', required: true, items: { type: 'string' },
+          description: 'The record IDs to wait for: the records a result listed under scheduled, or a record whose status was pending.',
+        },
+      },
+      output: {
+        schema: WAIT_SCHEMA,
+        render: (_args: unknown, value: WaitValue): ContentBlock[] => [{ type: 'text', text: waitText(value) }],
+        presentationMeta: (_args: unknown, value: WaitValue): JsonValue => {
+          const shown: ProjectShown = {
+            project: brandString<ProjectId>(value.project),
+            records: Object.fromEntries(value.records.map(entry => [entry.record, entry.status as RecordStatus])),
+          }
+          return { [SEEN_META_KEY]: toJson(shown) }
+        },
+      },
       execute: async (args, exec) => {
-        const projectId = projectOf(exec, args.project_id)
-        await project.wait(projectId)
-        return summary(projectId)
+        const projectId = projectOf(exec)
+        const records = args.records.map(id => brandString<RecordId>(id))
+        if (records.length === 0) throw new Error('Name at least one record ID to wait for.')
+        await project.wait(projectId, records)
+        const assets = deps.assets()
+        return { project: projectId, records: records.map(id => waitedRecord(project, assets, project.getRecord(projectId, id))) }
       },
     }),
   ]

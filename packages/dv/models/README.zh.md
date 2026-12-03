@@ -29,7 +29,7 @@ kind: "package-reference"
 
 ### 何时选择本包
 
-在每个渲染视频镜头的组合中挂载本包。[`@dv/shot-render`](../shot-render/README.zh.md) 和 [`@dv/shot-plan`](../shot-plan/README.zh.md) 注入 `dvModels`，所以只有挂载本包后它们才会启动。本包本身不渲染。提供方插件（如 [`@dv/fastvideo`](../fastvideo/README.zh.md)）提供每个模型。
+在每个渲染视频镜头的组合中挂载本包。[`@dv/shot-render`](../shot-render/README.zh.md) 注入 `dvModels`，所以只有挂载本包后它才会启动。本包本身不渲染。提供方插件（如 [`@dv/fastvideo`](../fastvideo/README.zh.md)）提供每个模型。
 
 ### 最小配置
 
@@ -50,7 +50,7 @@ DreamVerse bundle [`@dv/bundle`](../../bundle/dv/README.zh.md) 以行 `dv-models
 | 字段 | 含义 | 本包中的值 |
 | --- | --- | --- |
 | `modality` | 任务产生的输出：该任务所用原语的 `modality`。 | `video` |
-| `task` | 生成任务。`TaskMap` 声明每个任务名称，并把它映射到该任务所用的原语。 | `t2v`：只由提示词生成视频。`ref2v`：由参考媒体和提示词生成视频，可选首帧。 |
+| `task` | 生成任务。`TaskMap` 声明每个任务名称，并把它映射到该任务所用的原语。 | `t2v`：只由提示词生成视频。`ref2v`：由参考媒体和提示词生成视频，可选首帧。`i2v`：从一张首帧图像开始生成视频。`l2v`：向一张尾帧图像生成视频。`fl2v`：在首尾两张图像之间生成视频。这些端点任务使用提示词，不接受参考媒体。 `v2v`：由一个参考视频重新生成同一视频，例如把草稿超分到 2K。 |
 | `provider` | 提供方的名称。提供方插件设定该名称。 | 每个提供方插件自己设定名称，如 `fastvideo`。 |
 | `model` | 提供方为模型取的名称。 | 每个提供方插件自己设定名称，如 `fasth3`。 |
 
@@ -63,6 +63,7 @@ DreamVerse bundle [`@dv/bundle`](../../bundle/dv/README.zh.md) 以行 `dv-models
 | 成员 | 约定 |
 | --- | --- |
 | `description` | 模型的长处和短处。agent 和用户比较描述，在相似的模型之间选择。 |
+| `hosting` | 必填。运行模型的服务器由托管服务运营时为 `managed`，由用户自己运营时为 `self-hosted`。`dv_models_list` 和 `dv_models_get` 返回该值。 |
 | `facts()` | resolve 为后端报告的 `RenderModelFacts`。后端无法连接时 reject。 |
 | `schema()` | resolve 为描述模型所接受请求的 JSON：agent 需要的限制（例如时长、宽高比和分辨率）、各输入及其媒体类型和数量，以及 `extra` 中的参数。提供方插件定义该 JSON。模型目录把它原样交给 agent。后端无法连接时 reject。 |
 | `validateGenerationRequest(request)` | resolve 为模型无法渲染某个 `RenderRequest` 的每个原因，每个原因一句面向 agent 的话。原因包括无效的 `extra` 值。模型能渲染该请求时 resolve 为空列表。后端无法连接时 reject。 |
@@ -78,12 +79,13 @@ DreamVerse bundle [`@dv/bundle`](../../bundle/dv/README.zh.md) 以行 `dv-models
 | `prompt` | 文本提示词。 |
 | `references` | 参考素材的素材 ID，按输入顺序排列。没有参考素材的任务中该列表为空。 |
 | `firstFrame` | 视频起始图像的素材 ID，或 `null`。 |
+| `lastFrame` | 视频结束图像的素材 ID，或 `null`。 |
 | `frameWidth`、`frameHeight` | 以像素为单位的帧尺寸。消费方从 facts 的 `frameSizes` 中取得它。 |
 | `numFrames` | 帧数。消费方从 facts 的 `numFramesByDurationSec` 中取得它。 |
 | `seed` | 随机种子。 |
 | `extra` | 模型自有参数的值。`schema()` 描述它们，`validateGenerationRequest` 检查它们。 |
 
-`references` 和 `firstFrame` 承载 `dv_shot_render` 的 `reference` 和 `first_frame` 输入。
+`references`、`firstFrame` 和 `lastFrame` 分别承载 `dv_shot_render` 的 `reference`、`first_frame` 和 `last_frame` 输入。提供方通过注册目录条目并验证起始和结束图像来支持 `fl2v`。没有结束帧输入的旧记录解析为 `lastFrame: null`。此任务无需音频，是否生成声音取决于所选模型。
 
 | `RenderModelFacts` 字段 | 含义 |
 | --- | --- |
@@ -91,7 +93,7 @@ DreamVerse bundle [`@dv/bundle`](../../bundle/dv/README.zh.md) 以行 `dv-models
 | `aspectRatios` | 模型渲染的宽高比。默认值在前。 |
 | `resolutions` | 模型渲染的分辨率。默认值在前。 |
 | `frameSizes` | 以像素为单位的 `[width, height]`，按宽高比再按分辨率给出。 |
-| `minDurationSec`、`maxDurationSec` | 最短和最长的镜头，以整秒为单位。 |
+| `minDurationSec`、`maxDurationSec` | 最短和最长的镜头，以秒为单位。 |
 | `numFramesByDurationSec` | 从最小值到最大值的每个整秒时长的帧数。 |
 
 | `RenderStreamEvent` 类型 | 含义 |
@@ -99,7 +101,9 @@ DreamVerse bundle [`@dv/bundle`](../../bundle/dv/README.zh.md) 以行 `dv-models
 | `last_frame` | `png`：视频最后一帧的 PNG 字节。该事件位于 `video_start` 之前或最后一个 `chunk` 之后。 |
 | `video_start` | `mime`：视频的媒体类型。 |
 | `chunk` | `bytes`：视频字节的下一部分。 |
-| `done` | `timings`：后端的耗时。以 `_ms` 结尾的键是毫秒。其他键是秒。 |
+| `done` | `timings`：后端的耗时。以 `_ms` 结尾的键是毫秒。其他键是秒。如果供应商测量了产出，`durationSec` 表示实际视频时长。 |
+
+`renderTimings(headers)` 从 FastVideo 或 UniServe 应答的头部读取 `done` 的耗时：`inference_s` 来自 `x-inference-time-s`，`x-stage-durations` 的 JSON 对象中每个阶段对应一个 `<stage>_s`。缺少的头部、不是 JSON 的 `x-stage-durations` 和不是有限数的值不添加耗时，所以提供方仍然产出已完成的视频。
 
 ### `dvModels` 服务
 
@@ -118,6 +122,10 @@ DreamVerse bundle [`@dv/bundle`](../../bundle/dv/README.zh.md) 以行 `dv-models
 | `catalog()` | `Promise<Record<string, JsonValue>[]>` | 每个条目，与 `dv_models_get` 返回的相同，按注册顺序：键、描述和 `schema()`。`schema()` 拒绝、或在 `Config` 字段 `catalogSchemaTimeoutMs`（默认 5000 ms）内没有回答的条目的 schema 为 null。[`@dv/api`](../api/README.zh.md) 在 `GET /api/dv/models` 提供它，因此浏览器和 agent 读取同一个目录。 |
 
 本服务还为 agent 注册工具 `dv_models_list` 和 `dv_models_get`、skill `video-model-selection`，以及每个条目的提示词 skill。它不向系统提示词添加任何内容。
+
+当 `dvProject` 存在时，`dv_models_select` 通过项目操作 `models.select`（版本 2）保存当前对话某一模态（`modality`，例如 `video`、`image` 或 `audio`）的默认模型。`models.select`、`models.load` 和 `models.unload` 在撤销历史之外（`OperationSpec.outsideHistory`）：历史面板不列出它们，撤销和重做从不改变这个选择，撤销之后的调用保留重做可恢复的步骤及其渲染。provider 和 model 都为空字符串时，该模态选择 Auto；为没有已配置模型的模态做选择会被拒绝。此后该模态的 agent 生成必须使用该 provider/model，直到用户或 agent 更改选择（`assertModelSelection`，每个 `@dv/generation` 操作都会调用），但视频 `v2v` 生成除外，它可用任意模型重新生成已有片段；其他模态的生成和用户调用不受检查，已有生成保留其记录中的模型和任务。输入框在操作员 LLM 选择器旁显示这些默认值，因此用户无需每次生成都重新选择。可选的 `models` 状态按写入顺序从项目中每条成功的 `models.select` 记录按对话和模态重建选择，与当前位置无关，因此选择在重启后保留；版本 1 的记录没有 `modality`，视为视频选择，旧项目从 Auto 开始。项目摘要给每个 agent 其所在对话的选择，每个模态一个 `<modality>_model` 字段：`{provider, model}`；Auto 时 `video_model` 为 null，其他模态的字段不出现；其他对话的选择不列出。`models.select` 记录在项目更新中写作 "<modality> model <model>, for the conversation that chose it only"，因此其他对话的 agent 不会把该选择当作自己的选择。
+
+条目可以提供 `runtime.status`、`runtime.load` 和 `runtime.unload`。对应的操作工具为 `dv_models_status`、`dv_models_load` 和 `dv_models_unload`，参数为条目的四个键字段。这些工具管理已安装权重的 GPU 驻留，不下载权重。托管 FastVideo 后端在生成时加载所请求的配置，将模型切换与生成串行执行，并且仅保留文件和加载设置匹配的共享组件。未提供生命周期控制的 provider 保持原有生成行为，并在显式调用生命周期工具时报告该功能不可用。
 
 ### 提供方插件负责的部分
 
@@ -144,7 +152,41 @@ DreamVerse bundle [`@dv/bundle`](../../bundle/dv/README.zh.md) 以行 `dv-models
 
 **没有兼容代码。**`@dv/models` 只有一种键格式和一种条目类型。它不包含面向其他目录格式的别名、适配器或回退代码。
 
-仓库 skill [`dv-add-model-provider`](../../../.agents/skills/dv-add-model-provider/SKILL.md) 给出操作步骤和检查。
+[提供方贡献指南](../../../docs/cookbook/adding-a-dreamverse-provider.zh.md)是贡献者的操作流程。仓库 skill [`dv-add-model-provider`](../../../.agents/skills/dv-add-model-provider/SKILL.md) 给出智能体的操作步骤和检查。
+
+<a id="share-model-registration-code"></a>
+### 共用的模型注册代码
+
+把配置的别名映射为条目的提供方插件使用这些导出，而不是自己写注册循环。在 `apply` 中调用它们；这些注册是调用方插件的 effect，所以卸载插件会释放全部条目。
+
+| 导出 | 用途 |
+| --- | --- |
+| `assertModelAlias(alias, message)` | 当别名不是 1 到 120 个小写字母、数字和连字符，或不是以字母或数字开头时，抛出 `message`（`MODEL_ALIAS_PATTERN`）。对 `models` 配置的每个键调用它，使错误的别名让加载失败。 |
+| `ModelGroup` | 一个已配置模型的条目：`id`（如别名）、条目必须重建时会变化的 `stamp` 字符串，以及构建条目的 `entries()`。 |
+| `syncModelEntries(ctx, { label, conflict, groups })` | 用于只从配置解析模型的提供方。它在调用时注册 `groups()`，并在每次 `loader/volatile-update` 后再次注册。`stamp` 未变的组保留其条目，已变化或已移除的组被释放。它返回一个运行一次同步的函数。`groups()` 抛出，或某个键已被其他插件注册时，已注册的条目保持不变：第一次调用让插件加载失败，之后的调用在事件发射器中拒绝。 |
+| `syncModelEntriesAsync(ctx, { label, conflict, stamp, resolve, settled })` | 用于读取远程目录来解析模型的提供方。`resolve(signal)` 返回各组，以及对每个其目录中没有的已配置模型的一句说明。这些模型被跳过，其余照常注册，下一次同步会重试。被更新的同步取代的同步会丢弃其结果。当前同步失败会释放全部条目。volatile 更新从不拒绝，失败会传给 `settled`。卸载会中止 `signal` 并等待正在运行的同步。它返回 `{ sync }`，用于 `apply` 中的第一次同步和发现路由。 |
+| `createModelEntryRegistry(dvModels, conflict)` | 两种同步之下的注册表，供需要自己接线的提供方使用。`replace(groups)` 和 `clear()` 不注册 effect，所以由调用方释放。 |
+
+[`@dv/reactor`](../reactor/README.zh.md) 使用 `syncModelEntries`，[`@dv/openrouter`](../openrouter/README.zh.md) 使用 `syncModelEntriesAsync`。
+
+<a id="share-the-account-status-route"></a>
+### 共用账户状态路由
+
+需要凭据的提供方通过 `registerAccountRoute(ctx, options)` 报告凭据状态，而不是自己写路由代码。该调用把 `GET` 和 `POST /api/dv/<provider>/account` 作为调用方插件的 effect 注册到 `connection.fetch`。两者都返回 `AccountStatus`（由 `@dv/models/types` 导出，客户端可以读取），并带 `Cache-Control: no-store`。
+
+| `status` | 含义 |
+| --- | --- |
+| `missing` | 主机没有保存密钥。不调用提供方。 |
+| `rejected` | 提供方拒绝了密钥（`options.isRejected(error)` 为真）。 |
+| `unavailable` | 检查没有得出结论：网络失败、超时，或密钥引用无法读取。 |
+| `needs-setup` | 主机无法运行渲染。`message` 告诉用户要安装什么。检查抛出 `AccountNeedsSetupError` 即返回此状态。 |
+| `connected` | 提供方接受了密钥。`balanceUsd`、`label` 和 `limitRemainingUsd` 是数字或字符串；提供方不报告时为 null。路由会丢弃包含密钥的 `label`。 |
+
+`GET` 检查 `options.savedKey()` 返回的已保存密钥。`POST` 接收 JSON 请求体 `{ "key": "<candidate>" }`，检查该密钥但不保存，所以 Settings 可以在保存前验证密钥。请求体必须恰好是这个对象，密钥为 1 到 `MAX_ACCOUNT_KEY_LENGTH`（512）个可打印 ASCII 字符，整个请求体至多 4096 个字符。其他请求体返回 400 和 `{ "error": ... }`，且不重复请求体。每次检查都受 `options.timeoutSeconds` 和请求信号约束。两个路由都不记录也不回显密钥，提供方的 `check` 也不得把密钥放进 argv、环境变量或日志。
+
+`catalogMissingKey(label)` 和 `catalogFailure(label, rejected)` 构造提供方目录路由的响应：没有密钥时为 503 `{ "error": "Set the <label> API key on the host." }`，提供方拒绝密钥时为 401 `{ "error": "<label> rejected the API key." }`，其他失败为 502 `{ "error": "Could not load <label> models. Check the API key and connection." }`。客户端据此区分任何提供方的“密钥被拒绝”和“无法连接”。
+
+[`@dv/reactor`](../reactor/README.zh.md) 和 [`@dv/openrouter`](../openrouter/README.zh.md) 都使用它们。
 
 -----
 
@@ -158,14 +200,15 @@ DreamVerse bundle [`@dv/bundle`](../../bundle/dv/README.zh.md) 以行 `dv-models
 
 DSH 工具注册表（`tools`）挂载期间，本服务以 effect 注册 `dv_models_list` 和 `dv_models_get`。`dv_models_list` 用其参数筛选条目，返回每个条目的键和描述；条目有提示词 skill 时，还返回 `prompt_skill`，即该 skill 的名称。`dv_models_get` 用全部四个键字段查找条目，返回它的键、描述和 `schema()` 的 JSON。它不读取 `facts()`。`@dv/shot-render` 读取 facts 构建请求。
 
-DSH skill 注册表（`skills`）挂载期间，本服务从 `skills/video-model-selection.md` 注册运行时 skill `video-model-selection`。agent 可以加载该 skill。用户不能从输入框调用它。在同一个注册表中，本服务按同样的调用规则注册每个条目的 `promptSkill`。条目或注册表到达时它注册该 skill，条目或注册表离开时它移除该 skill。
+DSH skill 注册表（`skills`）挂载期间，本服务从 `skills/video-model-selection.md` 注册运行时 skill `video-model-selection`。agent 可以加载该 skill。用户不能从输入框调用它。在同一个注册表中，本服务按同样的调用规则注册每个条目的 `promptSkill`。条目或注册表到达时它注册该 skill，条目或注册表离开时它移除该 skill。多个条目共用同一 skill 名称时共用一次注册，该注册保留到这些条目中的最后一个离开为止。
 
-[`@dv/shot-render`](../shot-render/README.zh.md) 用 `whileServing(['t2v', 'ref2v'], ...)` 注册 `shot.render`，并用 `resolve(['t2v', 'ref2v'], params)` 获取 `dv_shot_render` 调用所指定的条目。它用条目的 facts 构建 `RenderRequest`。它用 `validateGenerationRequest` 检查请求，然后渲染该请求。[`@dv/shot-plan`](../shot-plan/README.zh.md) 拒绝键不对应任何条目的计划镜头。
+[`@dv/shot-render`](../shot-render/README.zh.md) 用 `whileServing(['t2v', 'ref2v'], ...)` 注册 `shot.render`，并用 `resolve(['t2v', 'ref2v'], params)` 获取 `dv_shot_render` 调用所指定的条目。它用条目的 facts 构建 `RenderRequest`。它用 `validateGenerationRequest` 检查请求，然后渲染该请求。
 
 | 文件 | 内容 |
 | --- | --- |
-| [`src/index.ts`](src/index.ts) | `Config`、`formatModelKey`、`modelKey`、`servesTask`、`DvModels` 服务和两个工具 |
-| [`src/types.ts`](src/types.ts) | `PrimitiveTypes`、`PrimitiveId`、`TaskMap`、`ModalityId`、`TaskOfPrimitive`、`ModelKey`、`RenderModelFacts`、`RenderRequest`、`RenderStreamEvent`、`ModelEntry`、`ModelFilter` |
+| [`src/index.ts`](src/index.ts) | `Config`、`formatModelKey`、`modelKey`、`servesTask`、`renderTimings`、`DvModels` 服务和两个工具 |
+| [`src/account.ts`](src/account.ts) | `registerAccountRoute`、`AccountNeedsSetupError`、`catalogMissingKey`、`catalogFailure` |
+| [`src/types.ts`](src/types.ts) | `PrimitiveTypes`、`PrimitiveId`、`TaskMap`、`ModalityId`、`TaskOfPrimitive`、`ModelKey`、`RenderModelFacts`、`RenderRequest`、`RenderStreamEvent`、`ModelEntry`、`ModelFilter`、`AccountStatus`、`AccountDetails` |
 | [`skills/video-model-selection.md`](skills/video-model-selection.md) | 模型选择 skill |
 | [`tests/models.spec.ts`](tests/models.spec.ts) | Loader 组合中的模型目录、工具、skill 和系统提示词 |
 
@@ -177,12 +220,14 @@ DSH skill 注册表（`skills`）挂载期间，本服务从 `skills/video-model
 ## 进一步探索
 
 - [`@dv/fastvideo`](../fastvideo/README.zh.md)：用作示例的提供方插件。
+- [提供方贡献指南](../../../docs/cookbook/adding-a-dreamverse-provider.zh.md)：谁可以添加提供方、应复用哪些包，以及如何维护。
 - [`dv-add-model-provider`](../../../.agents/skills/dv-add-model-provider/SKILL.md)：添加提供方、模型或服务器的操作步骤。
 - [`@dv/shot-render`](../shot-render/README.zh.md)：用条目渲染镜头的消费方。
-- [`@dv/shot-plan`](../shot-plan/README.zh.md)：检查每个计划镜头模型键的消费方。
 - [`@dv/bundle`](../../bundle/dv/README.zh.md)：行 `dv-models` 和 `dv-fastvideo`。
 
 -----
+
+按时长生成的云端提供方在 API 未公布时可省略 `frameSizes` 和 `numFramesByDurationSec`。它们提供精确 `durationsSec`；消费者传递 `durationSec`、`resolution` 和 `aspectRatio`，而不臆造帧数。原生提供方继续提供像素几何和帧数。
 
 <a id="model-experience"></a>
 ## 模型体验
@@ -191,12 +236,12 @@ DSH skill 注册表（`skills`）挂载期间，本服务从 `skills/video-model
 
 #### 模型看到什么
 
-DSH 工具注册表挂载期间，agent 看到工具 `dv_models_list`，带下面的描述。该工具有三个可选字符串参数：`modality`、`task` 和 `provider`。生成的工具目录不列出 DreamVerse 工具，所以本节引用工具描述和参数描述。一次调用返回一个文本块，内容是缩进的 JSON：一个数组，每个匹配条目一项，包含 `modality`、`task`、`provider`、`model` 和 `description`；条目有提示词 skill 时，还包含 `prompt_skill`，即该 skill 的名称。本包不向系统提示词添加任何内容。agent 只通过这两个工具和 `video-model-selection` skill 读取模型目录。
+DSH 工具注册表挂载期间，agent 看到工具 `dv_models_list`，带下面的描述。该工具有三个可选字符串参数：`modality`、`task` 和 `provider`。生成的工具目录不列出 DreamVerse 工具，所以本节引用工具描述和参数描述。一次调用返回一个文本块，内容是缩进的 JSON：一个数组，每个匹配条目一项，包含 `modality`、`task`、`provider`、`model`、托管方式 `hosting` 和 `description`；条目声明相关信息时，还包含显示名称 `display_name`、工作器选择能力 `worker_selection` 和提示词 skill 名称 `prompt_skill`。本包不向系统提示词添加任何内容。agent 只通过这两个工具和 `video-model-selection` skill 读取模型目录。
 
 ##### dv_models_list 描述
 
 ```markdown
-List the models you can generate with, each with its key (modality, task, provider, model), its description and the name of its prompt skill, if it has one.
+List the models you can generate with, each with its key (modality, task, provider, model), its description, its hosting, and its display name, worker selection and prompt skill when available.
 ```
 
 ##### dv_models_list 参数描述

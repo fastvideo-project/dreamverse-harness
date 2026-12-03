@@ -8,6 +8,7 @@
  *
  * @module @dv/api/api
  */
+import { basename } from 'node:path'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type DvAssetPool from '@dv/asset-pool'
 import { ProjectError } from '@dv/project'
@@ -44,7 +45,7 @@ export interface OperationRequest {
   inputs?: Array<{ role: string; ref: string }>
   params?: Record<string, unknown>
   intent?: string
-  surface: 'canvas' | 'timeline' | 'asset_pool'
+  surface: 'chat' | 'canvas' | 'timeline' | 'asset_pool'
   /** The chat session the view sits beside, recorded as the record's `session`. */
   session?: string
   based_on?: string
@@ -56,8 +57,8 @@ export interface WireProject {
   id: ProjectId
   title: string
   created_at: string
-  /** Whether the chat session the view sits beside is bound to this project. */
-  current: boolean
+  /** The project folder. */
+  path: string
 }
 
 /**
@@ -162,10 +163,10 @@ function stringOf(value: unknown, field: string): string {
 
 /**
  * @param value - the raw `surface` of a request.
- * @returns the surface; anything but `timeline` or `asset_pool` counts as the canvas.
+ * @returns the surface; an unrecognized value counts as the canvas.
  */
-function surfaceOf(value: unknown): Surface & ('canvas' | 'timeline' | 'asset_pool') {
-  return value === 'timeline' || value === 'asset_pool' ? value : 'canvas'
+function surfaceOf(value: unknown): Surface & ('chat' | 'canvas' | 'timeline' | 'asset_pool') {
+  return value === 'chat' || value === 'timeline' || value === 'asset_pool' ? value : 'canvas'
 }
 
 /** The values each enumerated history filter accepts. */
@@ -242,19 +243,11 @@ function humanOrigin(body: Record<string, unknown>, intent: string): RecordOrigi
 export class ApiHandlers {
   constructor(private readonly services: ApiServices) {}
 
-  /**
-   * Every project, newest first. When a chat session is named and the agent bound a project to it, that project is
-   * flagged `current` and listed first, so a view opened beside the chat shows what the agent works on.
-   * @param session - the agent session ID the view sits beside, when known.
-   * @returns the project rows.
-   */
-  listProjects(session: string | null = null): WireProject[] {
-    const bound = session === null || session.length === 0 ? null : this.services.project.sessionProject(brandString<SessionId>(session))
+  /** @returns every project, newest first. */
+  listProjects(): WireProject[] {
     return this.services.project.listProjects()
-      .map(info => ({
-        id: info.id, title: info.title, created_at: info.created_at, current: info.id === bound,
-      }))
-      .sort((a, b) => Number(b.current) - Number(a.current) || b.created_at.localeCompare(a.created_at))
+      .map(info => ({ id: info.id, title: info.title, created_at: info.created_at, path: info.path }))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
   }
 
   /**
@@ -287,15 +280,32 @@ export class ApiHandlers {
   }
 
   /**
-   * Start a project from a view. A title another listed project already has gets the next free number, so two clients
-   * that pick the same name (two tabs, a double click) create two distinct titles.
-   * @param raw - `{title, surface}`.
+   * Start a project from a view, in a fresh folder named after it in the DreamVerse folder, or make a chat's folder a
+   * project, titled after the folder's name; a folder that is a project already keeps its records and title. A title
+   * another listed project already has gets the next free number, so two clients that pick the same name (two tabs, a
+   * double click) create two distinct titles.
+   * @param raw - `{title, surface}`, or `{folder, session}` from the chat session `session` (surface `chat`).
    * @returns the project, with the title it was created with.
    */
   async createProject(raw: unknown): Promise<ProjectInfo> {
     const body = objectOf(raw)
+    if (body['folder'] !== undefined) {
+      const folder = stringOf(body['folder'], 'folder')
+      const title = this.freeTitle(basename(folder))
+      return this.services.project.createProject(folder, title, { ...humanOrigin(body, `create project ${title}`), surface: 'chat' })
+    }
     const title = this.freeTitle(stringOf(body['title'], 'title'))
-    return this.services.project.createProject(title, { ...humanOrigin(body, `create project ${title}`), session: null })
+    const folder = await this.services.project.newProjectFolder(title)
+    return this.services.project.createProject(folder, title, { ...humanOrigin(body, `create project ${title}`), session: null })
+  }
+
+  /**
+   * Make an empty folder in the DreamVerse folder for a chat that has no project yet.
+   * @param raw - `{name}`, the folder name, such as the browser's localized "Untitled project".
+   * @returns `{path}`, the folder.
+   */
+  async untitledFolder(raw: unknown): Promise<{ path: string }> {
+    return { path: await this.services.project.newProjectFolder(stringOf(objectOf(raw)['name'], 'name')) }
   }
 
   /**

@@ -21,8 +21,9 @@ import DvAssetPool from '@dv/asset-pool'
 import DvFfmpeg from '@dv/ffmpeg'
 import DvImageGenerate, { type ImageRequest } from '@dv/image-generate'
 import DvModels, { servesTask, type ModelEntry } from '@dv/models'
-import DvProject, { type AssetId, type OperationToolValue, type ProjectId, type ProjectRecord, type SessionId } from '@dv/project'
+import DvProject, { type AssetId, type OperationToolValue, type ProjectId, type ProjectRecord } from '@dv/project'
 import { afterEach, describe, expect, it } from 'vitest'
+import { chatProject, provideChatServices } from '../../project/tests/workspaces.ts'
 import * as SglangDiffusion from '../src/index.ts'
 
 const REAL_SERVER = process.env['DV_SGLANG_DIFFUSION_TEST_URL']
@@ -133,7 +134,7 @@ interface Fixture {
 
 /**
  * Boot the composition from a test-only `cordis.yml` whose plugin row serves `qwen-image-2.1-turbo` at `baseUrl`.
- * @returns the fixture, with a project bound to chat session `s1`.
+ * @returns the fixture, with a project whose folder chat session `s1` runs in.
  */
 async function start(baseUrl: string): Promise<Fixture> {
   const dir = mkdtempSync(join(tmpdir(), 'dv-sglang-diffusion-'))
@@ -146,14 +147,15 @@ async function start(baseUrl: string): Promise<Fixture> {
   }
   row('system-prompt', 'SystemPrompt')
   row('tools', 'ToolRuntime')
-  row('dv-project', 'DvProject', [`root: ${join(dir, 'projects')}`, `sessionRoot: ${join(dir, 'sessions')}`])
+  row('dv-project', 'DvProject', [`projectsFolder: ${join(dir, 'projects')}`])
   row('dv-ffmpeg', 'DvFfmpeg', ['ffmpegPath: ffmpeg', 'ffprobePath: ffprobe'])
-  row('dv-asset-pool', 'DvAssetPool', [`root: ${join(dir, 'assets')}`])
+  row('dv-asset-pool', 'DvAssetPool', [])
   row('dv-models', 'DvModels')
   row('dv-image-generate', 'DvImageGenerate')
   row('dv-sglang-diffusion', 'SglangDiffusion', ['models:', '  qwen-image-2.1-turbo:', `    baseUrl: ${baseUrl}`])
   writeFileSync(join(dir, 'cordis.yml'), `${rows.join('\n')}\n`)
   const ctx = new Context()
+  const services = provideChatServices(ctx)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(join(dir, 'cordis.yml')).href } })
@@ -163,8 +165,7 @@ async function start(baseUrl: string): Promise<Fixture> {
     rmSync(dir, { recursive: true, force: true })
   })
   const origin = { actor: 'user' as const, surface: 'api' as const, session: null, turn: null, tool_call: null, intent: 'create' }
-  const project = (await ctx.dvProject.createProject('images', origin)).id
-  ctx.dvProject.bindSession(brandString<SessionId>('s1'), project)
+  const project = await chatProject(ctx.dvProject, services, 'images', origin)
   let calls = 0
   return {
     ctx, project,
@@ -204,6 +205,7 @@ describe('dv-sglang-diffusion', () => {
     const fixture = await start(server.url)
     expect(value(await fixture.tool('dv_models_list', {}))).toEqual([{
       ...KEY,
+      hosting: 'self-hosted',
       description: 'Qwen-Image 2.1 Turbo: a text-to-image model that renders legible text inside the image, such as posters, '
         + 'labels and interface layouts. The same seed, size and prompt give the same image.',
     }])

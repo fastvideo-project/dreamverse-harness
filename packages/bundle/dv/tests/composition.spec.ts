@@ -4,182 +4,221 @@
  * flags, boot through the Loader beside the DSH system prompt and tool registry, with the video provider rows replaced
  * by fakes, and a model-visible tool call becomes a durable record.
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { Context } from '@deepseek-ai/cordis'
-import Include, { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
-import Loader from '@deepseek-ai/cordis-plugin-loader'
+import { fileURLToPath } from 'node:url'
+import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
-import DvAssetPool from '@dv/asset-pool'
-import DvAudioGenerate from '@dv/audio-generate'
-import DvCharacter from '@dv/character'
-import DvFfmpeg from '@dv/ffmpeg'
-import DvInspector from '@dv/inspector'
-import DvLocation from '@dv/location'
-import DvProject, { type OperationToolValue, type ProjectId, type RecordId } from '@dv/project'
-import DvShotPlan from '@dv/shot-plan'
-import DvShotRender from '@dv/shot-render'
-import DvStyle from '@dv/style'
-import DvTimeline from '@dv/timeline'
-import DvApi from '@dv/api'
-import DvChatReferences from '@dv/chat-references'
-import DvModels, { formatModelKey, type ModelEntry } from '@dv/models'
-import DvImageGenerate from '@dv/image-generate'
-import * as SglangDiffusion from '@dv/sglang-diffusion'
-import * as SglangOmni from '@dv/sglang-omni'
-import DvStory from '@dv/workflow-story'
+import { Config as FastVideoConfig } from '@dv/fastvideo'
+import { deriveModelFacts } from '@dv/fastvideo-generation-client'
+import type { AssetId, OperationToolValue, ProjectId, RecordId } from '@dv/project'
+import { formatModelKey } from '@dv/models'
 import * as yaml from 'js-yaml'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FakeModel, FFMPEG, FFPROBE } from '../../../dv/api/tests/support.ts'
+import { afterEach, describe, expect, it } from 'vitest'
+import { resolveCompactSpec, resolveConfig as resolveCompactionConfig, resolveTargetPolicy } from '../../../compaction/compaction-basic/src/config.ts'
+import type { BasicCompactionConfig } from '../../../compaction/compaction-basic/src/types.ts'
+import { bootBundle, bundleRows, fasth3, fastVideo, insertRows, renderer, uniserve, type Row } from './bundle.ts'
 
 const disposers: Array<() => Promise<void> | void> = []
 
 afterEach(async () => {
   for (const dispose of disposers.splice(0).reverse()) await dispose()
+  renderer.requests.splice(0)
 })
 
-/** Whether the stand-in FastVideo plugin was mounted. */
-let fastVideoMounted = false
-
-/** A stand-in for `@dv/fastvideo`: it records that it was mounted. */
-const FakeFastVideo = {
-  name: 'fake-fastvideo',
-  apply(): void {
-    fastVideoMounted = true
-  },
-}
-
-/** The config the stand-in UniServe plugin received from the bundle row. */
-let uniserveConfig: unknown = null
-
-/** The renderer of the fake model; its `requests` lists the render requests of the fake model. */
-const renderer = new FakeModel()
-
-/** The fake model `fasth3` for task `ref2v` of provider `uniserve`, which renders through `renderer`. */
-const fasth3: ModelEntry<'ref2v'> = Object.create(renderer, { provider: { value: 'uniserve' } }) as ModelEntry<'ref2v'>
-
-/** A stand-in for `@dv/uniserve`: it keeps the row's config and registers the fake model `fasth3` for task `ref2v`. */
-const FakeUniserve = {
-  name: 'fake-uniserve',
-  inject: ['dvModels'],
-  apply(ctx: Context, config: unknown): void {
-    uniserveConfig = config
-    ctx.effect(() => ctx.dvModels.register(fasth3))
-  },
-}
-
-/**
- * The plugin of each package a bundle row names, resolved through `globalThis` because Node imports the rows outside
- * Vite. The disabled FastVideo row names a stand-in that records a mount, and the UniServe row a stand-in that keeps
- * its config and registers a fake model.
- */
-const PLUGINS: Record<string, object> = {
-  '@deepseek-ai/dsh-system-prompt': SystemPrompt, '@deepseek-ai/dsh-tools': ToolRuntime, '@dv/project': DvProject,
-  '@dv/ffmpeg': DvFfmpeg, '@dv/asset-pool': DvAssetPool, '@dv/inspector': DvInspector,
-  '@dv/character': DvCharacter, '@dv/location': DvLocation, '@dv/style': DvStyle,
-  '@dv/shot-plan': DvShotPlan, '@dv/shot-render': DvShotRender, '@dv/timeline': DvTimeline,
-  '@dv/api': DvApi, '@dv/chat-references': DvChatReferences,
-  '@dv/models': DvModels, '@dv/fastvideo': FakeFastVideo, '@dv/uniserve': FakeUniserve, '@dv/workflow-story': DvStory,
-  '@dv/sglang-diffusion': SglangDiffusion, '@dv/image-generate': DvImageGenerate,
-  '@dv/sglang-omni': SglangOmni, '@dv/audio-generate': DvAudioGenerate,
-}
-
-/** One row of a Loader entry list. */
-interface Row { id: string; name: string; config?: unknown; disabled?: unknown }
-
-/**
- * The rows of the bundle patch that mount host plugins of DreamVerse, as the bundle writes them.
- * @returns the `dv-*` rows of the patch's first insert list, without the interface plugins.
- */
-function bundleRows(): Row[] {
-  return insertRows().filter(row => row.id.startsWith('dv-') && !row.id.startsWith('dv-ui-'))
-}
-
-/** @returns every row of the bundle patch's first insert list, in patch order. */
-function insertRows(): Row[] {
-  const patch = yaml.load(readFileSync(fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)), 'utf8'), { schema: entryListSchema })
-  const [first] = patch as Array<{ insert?: Row[] }>
-  return first?.insert ?? []
-}
-
 describe('DreamVerse bundle composition', () => {
+  it('carries an explicit worker through tool admission and execution and refuses unsupported placement', async () => {
+    const { ctx, services, dispose } = await bootBundle()
+    disposers.push(dispose)
+    const targets: unknown[] = []
+    ctx.dvModels.register(Object.create(fasth3, {
+      model: { value: 'targeted' }, workerRouting: { value: true },
+      facts: { value: (target: unknown) => { targets.push(target); return fasth3.facts() } },
+      validateGenerationRequest: { value: async (_request: unknown, target: unknown) => { targets.push(target); return [] } },
+      render: { value: (request: Parameters<typeof fasth3.render>[0], signal: AbortSignal, target: unknown) => {
+        targets.push(target)
+        return fasth3.render(request, signal)
+      } },
+    }) as typeof fasth3)
+    services.chats.open('anonymous', await ctx.dvProject.newProjectFolder('worker-target'))
+    const call = (name: string, args: Record<string, unknown>) => ctx.tools.execute({
+      callId: ToolCallId(name), name, arguments: args, signal: AbortSignal.timeout(10000),
+    })
+    await call('dv_proj_create', { title: 'worker-target' })
+    const params = { modality: 'video', task: 'ref2v', provider: 'uniserve', model: 'targeted', worker: 'gpu-2',
+      prompt: 'A lake', duration_sec: 1, reason: 'Render on the selected worker' }
+    const result = await call('dv_shot_render', params)
+    expect(result.isError).toBeFalsy()
+    expect((result.value as OperationToolValue).params).toMatchObject({ worker: 'gpu-2' })
+    expect(targets.length).toBeGreaterThanOrEqual(3)
+    expect(targets.every(target => JSON.stringify(target) === JSON.stringify({ worker: 'gpu-2' }))).toBe(true)
+    const unsupported = await call('dv_shot_render', { ...params, model: 'fasth3' })
+    expect(unsupported.isError && unsupported.error.message).toContain('does not support explicit worker placement')
+  })
+
+  it('allows parallel tool batches only for a provider that reserves independent workers', async () => {
+    const { ctx, dispose } = await bootBundle()
+    disposers.push(dispose)
+    ctx.dvModels.register(Object.create(fasth3, { model: { value: 'parallel' }, concurrentRenders: { value: true } }) as typeof fasth3)
+    const tool = ctx.tools.get('dv_shot_render')!
+    const args = { modality: 'video', task: 'ref2v', provider: 'uniserve', model: 'parallel',
+      prompt: 'A lake', duration_sec: 1, reason: 'Render an independent shot' }
+    expect(tool.isConcurrencySafe?.(args)).toBe(true)
+    expect(tool.isConcurrencySafe?.({ ...args, model: 'fasth3' })).toBe(false)
+    expect(ctx.tools.get('dv_models_unload')?.isConcurrencySafe?.(args) ?? false).toBe(false)
+  })
+
+  it('persists a conversation choice per modality, exposes lifecycle tools, and prevents a different agent generation', async () => {
+    const { ctx, services, dispose } = await bootBundle()
+    disposers.push(dispose)
+    let loaded = false
+    const lifecycleTargets: unknown[] = []
+    const runtime = { status: async (_signal?: AbortSignal, target?: { worker: string }) => {
+      lifecycleTargets.push(target)
+      return { installed: true, loaded, loading: false, busy: false }
+    },
+    load: async () => { loaded = true }, unload: async () => { loaded = false } }
+    ctx.dvModels.register(Object.create(fasth3, { model: { value: 'pika' }, provider: { value: 'fastvideo' }, runtime: { value: runtime }, workerRouting: { value: true } }) as typeof fasth3)
+    const image = (model: string) => ({ modality: 'image', task: 't2i', provider: 'openrouter', hosting: 'managed', model, description: model,
+      facts: async () => ({ modelId: model }), schema: async () => ({}), validateGenerationRequest: async () => [],
+      render: async () => { throw new Error('not rendered in this test') } }) as Parameters<typeof ctx.dvModels.register>[0]
+    ctx.dvModels.register(image('flux'))
+    ctx.dvModels.register(image('seedream'))
+    services.chats.open('anonymous', await ctx.dvProject.newProjectFolder('model-controls'))
+    const call = async (name: string, args: Record<string, unknown>) => ctx.tools.execute({
+      callId: ToolCallId(name), name, arguments: args, signal: new AbortController().signal,
+    })
+    const created = await call('dv_proj_create', { title: 'model-controls' })
+    if (created.isError) throw new Error(created.error.message)
+    const project = (created.value as { project_id: ProjectId }).project_id
+    const select = await call('dv_models_select', { modality: 'video', provider: 'fastvideo', model: 'pika', reason: 'Use Pika in this chat' })
+    expect(select.isError).toBeFalsy()
+    expect(ctx.dvProject.getState(project).components.models).toEqual({ conversations: { anonymous: { video: { provider: 'fastvideo', model: 'pika' } } } })
+    expect((await call('dv_models_select', { modality: 'image', provider: 'openrouter', model: 'flux', reason: 'Use FLUX' })).isError).toBeFalsy()
+    expect(ctx.dvProject.getState(project).components.models).toEqual({ conversations: { anonymous: {
+      video: { provider: 'fastvideo', model: 'pika' }, image: { provider: 'openrouter', model: 'flux' } } } })
+    const wrongImage = await call('dv_image_generate', { modality: 'image', task: 't2i', provider: 'openrouter', model: 'seedream',
+      prompt: 'A lake', reason: 'Image' })
+    expect(wrongImage.isError && wrongImage.error.message).toContain("This conversation's image model is openrouter/flux")
+    const missing = await call('dv_models_select', { modality: 'image', provider: 'openrouter', model: 'pika', reason: 'Wrong modality' })
+    expect(missing.isError && missing.error.message).toContain('image model openrouter/pika is not configured.')
+    const wrong = await call('dv_shot_render', { modality: 'video', task: 'ref2v', provider: 'uniserve', model: 'fasth3',
+      prompt: 'A lake', duration_sec: 1, reason: 'Render' })
+    expect(wrong.isError && wrong.error.message).toContain("This conversation's video model is fastvideo/pika")
+    const key = { modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'pika', reason: 'Preload for next shot' }
+    expect((await call('dv_models_load', { ...key, worker: 'gpu-2' })).isError).toBeFalsy()
+    expect(lifecycleTargets.at(-1)).toEqual({ worker: 'gpu-2' })
+    expect(loaded).toBe(true)
+    expect((await call('dv_models_unload', key)).isError).toBeFalsy()
+    expect(loaded).toBe(false)
+    expect((await call('dv_models_select', { modality: 'video', provider: '', model: '', reason: 'Let the operator choose' })).isError).toBeFalsy()
+    expect(ctx.dvProject.getState(project).components.models).toEqual({ conversations: { anonymous: { image: { provider: 'openrouter', model: 'flux' } } } })
+    const definitions = ctx.tools.schemas().filter(tool =>
+      ['dv_models_list', 'dv_models_select', 'dv_models_load', 'dv_models_unload', 'dv_models_status'].includes(tool.name))
+    await expect(`${JSON.stringify(definitions, null, 2)}\n`).toMatchFileSnapshot('./expected/tools/model-controls.json')
+  })
   it('mounts the reference nouns in the order character, location, style, on the host and in the browser', () => {
     const ids = insertRows().map(row => row.id)
     const nouns = ids.filter(id => /^dv-(ui-)?(character|location|style)$/.test(id))
     expect(nouns).toEqual(['dv-character', 'dv-location', 'dv-style', 'dv-ui-character', 'dv-ui-location', 'dv-ui-style'])
-    expect(ids.indexOf('dv-ui-style')).toBe(ids.indexOf('dv-ui-shot-plan') - 1)
+  })
+
+  it('configures compaction-basic headroom so 65,536-token local models keep a positive pressure budget', () => {
+    type PatchEntry = { id?: string; disabled?: unknown; config?: unknown; insert?: Row[] }
+    const patch = yaml.load(
+      readFileSync(fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)), 'utf8'),
+      { schema: entryListSchema },
+    ) as PatchEntry[]
+
+    const topLevelRow = patch.find(entry => entry.id === 'compaction-basic')
+    expect(topLevelRow).toBeDefined()
+    expect(topLevelRow?.disabled).toBeUndefined()
+
+    const presetRow = patch.flatMap(entry => entry.insert ?? []).find(row => row.id === 'preset-dreamverse')
+    const presetPlugins = (presetRow?.config as { plugins?: Row[] } | undefined)?.plugins ?? []
+    const compactionGroup = presetPlugins.find(row => row.id === 'compaction')
+    const presetCompactionRow = (compactionGroup?.config as Row[] | undefined)?.find(row => row.id === 'compaction-basic')
+    expect(presetCompactionRow).toBeDefined()
+
+    const target = { provider: 'deepseek-local', model: 'qwen3.8-27b' }
+    for (const row of [topLevelRow, presetCompactionRow]) {
+      const resolved = resolveCompactionConfig(row?.config as BasicCompactionConfig | undefined)
+      expect(resolved.headroomTokens).toBe(8192)
+      expect(resolved.maxTokens).toBe(4096)
+      const policy = resolveTargetPolicy(resolved, target)
+      for (const outputCap of [8192, 4096]) {
+        const spec = resolveCompactSpec(policy, 65_536, outputCap)
+        expect(spec.thresholdTokens).toBeGreaterThan(spec.retainTokens)
+        expect(spec.thresholdTokens).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  it('pins the definition of the shot render tool that the agent sees', async () => {
+    const { ctx, dispose } = await bootBundle()
+    disposers.push(dispose)
+    const tools = ctx.tools.schemas().filter(tool => tool.name === 'dv_shot_render')
+    await expect(`${JSON.stringify(tools, null, 2)}\n`).toMatchFileSnapshot('./expected/tools/shot-render.json')
+  })
+
+  it('pins the definitions of the text node tools that the agent sees', async () => {
+    const { ctx, dispose } = await bootBundle()
+    disposers.push(dispose)
+    const tools = ctx.tools.schemas().filter(tool => tool.name.startsWith('dv_textnode_'))
+    await expect(`${JSON.stringify(tools, null, 2)}\n`).toMatchFileSnapshot('./expected/tools/text-node.json')
   })
 
   it('boots the bundle rows through the Loader and turns a model tool call into a durable record', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'dv-composition-'))
-    disposers.push(() => { rmSync(dir, { recursive: true, force: true }) })
-    // The environment the bundle's `!!js` configuration reads.
-    vi.stubEnv('DV_STATE_ROOT', dir)
-    vi.stubEnv('DV_FFMPEG', FFMPEG)
-    vi.stubEnv('DV_FFPROBE', FFPROBE)
-    disposers.push(() => { vi.unstubAllEnvs() })
-    const globals = globalThis as typeof globalThis & { __dvComposition?: Record<string, object> }
-    globals.__dvComposition = PLUGINS
-    disposers.push(() => { delete globals.__dvComposition })
     const rows = bundleRows()
     expect(rows.map(row => row.id)).toEqual(expect.arrayContaining([
-      'dv-models', 'dv-fastvideo', 'dv-uniserve', 'dv-project', 'dv-shot-plan', 'dv-shot-render', 'dv-timeline', 'dv-workflow-story', 'dv-chat-references', 'dv-api',
-      'dv-sglang-diffusion', 'dv-image-generate', 'dv-sglang-omni', 'dv-audio-generate',
+      'dv-openrouter', 'dv-reactor', 'dv-models', 'dv-fastvideo', 'dv-uniserve', 'dv-project', 'dv-text-node', 'dv-shot-render', 'dv-timeline', 'dv-workflow-story', 'dv-chat-references', 'dv-api',
+      'dv-sglang-diffusion', 'dv-image-generate', 'dv-sglang-omni', 'dv-audio-generate', 'dv-vllm-omni',
     ]))
-    // Each row keeps its id and `!!js` config; its package name points at a module that re-exports the plugin class.
-    const entries = [
-      { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt' }, { id: 'tools', name: '@deepseek-ai/dsh-tools' }, ...rows,
-    ].map((row) => {
-      const plugin = PLUGINS[row.name]
-      if (plugin === undefined) throw new Error(`No plugin for bundle row ${row.id} (${row.name}).`)
-      const file = join(dir, `${row.id}.mjs`)
-      writeFileSync(file, `export default globalThis.__dvComposition[${JSON.stringify(row.name)}]\n`)
-      return { ...row, name: pathToFileURL(file).href }
-    })
-    writeFileSync(join(dir, 'cordis.yml'), yaml.dump(entries, { schema: entryListSchema }))
-
-    const ctx = new Context()
-    await ctx.plugin(Loader)
-    ctx.loader.builtins.include = Include
-    await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(join(dir, 'cordis.yml')).href } })
-    await ctx.loader.await()
-    disposers.push(async () => { await ctx.fiber.dispose() })
+    const { ctx, dir, services, dispose } = await bootBundle()
+    disposers.push(dispose)
 
     expect(ctx.get('dvChatReferences')).toBeDefined()
     expect(ctx.get('dvApi')).toBeDefined()
     expect(ctx.get('dvProject')?.listOperations().map(spec => spec.name))
       .toEqual(expect.arrayContaining([
-        'plan.create', 'shot.render', 'timeline.create', 'timeline.update', 'image.generate', 'audio.generate',
+        'shot.render', 'timeline.create', 'timeline.update', 'image.generate', 'audio.generate',
       ]))
     expect(ctx.get('tools')?.get('dv_shot_render')).toBeDefined()
     expect(ctx.get('tools')?.get('dv_audio_generate')).toBeDefined()
-    // The story workflow approves plans: the agent sees its preview and approve tools and no plan tool that approves.
-    expect(ctx.get('tools')?.get('dv_story_preview')).toBeDefined()
-    expect(ctx.get('tools')?.get('dv_story_approve')).toBeDefined()
-    expect(ctx.get('tools')?.get('dv_plan_approve')).toBeUndefined()
     expect(ctx.get('tools')?.get('dv_models_list')).toBeDefined()
     expect(ctx.get('tools')?.get('dv_models_get')).toBeDefined()
     expect(ctx.get('tools')?.get('dv_image_generate')).toBeDefined()
-    // The FastVideo row is disabled and keeps one server per task of fasth3 for a deployment that mounts it.
-    expect(fastVideoMounted).toBe(false)
-    expect(rows.find(row => row.id === 'dv-fastvideo')).toMatchObject({
+    // The FastVideo row is disabled and keeps one server per task of fasth3, with valid model facts, for a deployment
+    // that mounts it.
+    expect(rows.find(row => row.id === 'dv-reactor')?.config).toEqual({ models: {} })
+    expect(fastVideo.mounted).toBe(false)
+    const fastVideoRow = rows.find(row => row.id === 'dv-fastvideo')
+    expect(fastVideoRow).toMatchObject({
       disabled: true,
       config: { models: { fasth3: {
-        ref2v: { baseUrl: 'http://10.244.19.118:8029' },
-        t2v: { baseUrl: 'http://10.244.16.130:8031' },
+        ref2v: { baseUrl: 'http://127.0.0.1:8029', modelFacts: { modelId: 'fasth3', maxReferences: 12 } },
+        t2v: { baseUrl: 'http://127.0.0.1:8031', modelFacts: { modelId: 'fasth3', maxReferences: 0 } },
       } } },
     })
+    const fastVideoTasks = Object.values(FastVideoConfig(fastVideoRow?.config as Parameters<typeof FastVideoConfig>[0]).models['fasth3'] ?? {})
+    expect(fastVideoTasks.map(task => deriveModelFacts(task.modelFacts))).toMatchObject([
+      { aspectRatios: ['16:9', '9:16', '1:1'], resolutions: ['768p'], minDurationSec: 5, maxDurationSec: 15 },
+      { aspectRatios: ['16:9', '9:16', '1:1'], resolutions: ['768p'], minDurationSec: 5, maxDurationSec: 15 },
+    ])
     // The UniServe row names the server of fasth3 for task ref2v.
-    expect(uniserveConfig).toEqual({ baseUrl: 'http://10.244.8.35:8000' })
+    expect(uniserve.config).toEqual({ baseUrl: 'http://10.244.8.35:8000' })
     expect(rows.find(row => row.id === 'dv-sglang-diffusion')?.config).toEqual({
       models: { 'qwen-image-2.1-turbo': { baseUrl: 'http://127.0.0.1:30010' } },
     })
     expect(rows.find(row => row.id === 'dv-sglang-omni')?.config).toEqual({
       models: { 'fish-audio-drama-3': { baseUrl: 'http://127.0.0.1:8000' } },
+    })
+    // The vLLM-Omni row is disabled and keeps one server per model for a deployment that mounts it.
+    expect(rows.find(row => row.id === 'dv-vllm-omni')).toMatchObject({
+      disabled: true,
+      config: { models: {
+        'qwen-image-2.1-turbo': { baseUrl: 'http://127.0.0.1:8091' }, 'qwen3-tts-customvoice': { baseUrl: 'http://127.0.0.1:8092' },
+      } },
     })
     expect(ctx.dvModels.list().map(entry => formatModelKey(entry))).toEqual([
       'video/ref2v/uniserve/fasth3', 'image/t2i/sglang-diffusion/qwen-image-2.1-turbo', 'audio/t2a/sglang-omni/fish-audio-drama-3',
@@ -191,11 +230,13 @@ describe('DreamVerse bundle composition', () => {
       if (result.isError) throw new Error(result.error.message)
       return result
     }
+    // A tool call without an agent runs as chat `anonymous`, which makes its folder the project.
+    services.chats.open('anonymous', await ctx.dvProject.newProjectFolder('composed'))
     const created = await call('dv_proj_create', { title: 'composed' })
     const projectId = (created.value as { project_id: ProjectId }).project_id
     writeFileSync(join(dir, 'ref.png'), 'PNG-FAKE')
-    await call('dv_asset_import', { reason: 'reference', path: join(dir, 'ref.png'), mime: 'image/png' })
-    const reference = ctx.dvAssetPool.list().map(asset => asset.id)
+    const imported = await call('dv_asset_import', { reason: 'reference', path: join(dir, 'ref.png'), mime: 'image/png' })
+    const reference = (imported.value as OperationToolValue).outputs.map(output => output.asset_id)
     await call('dv_character_create', { reason: 'lead', character: 'c1', name: 'Lead', inputs: { reference } })
     const shot = await call('dv_shot_render', {
       modality: 'video', task: 'ref2v', provider: 'uniserve', model: 'fasth3', reason: 'the opening shot', prompt: 'Picture 1 looks up', duration_sec: 1, inputs: { reference: 'c1@1' },
@@ -217,7 +258,8 @@ describe('DreamVerse bundle composition', () => {
     const clips = ctx.dvProject.getState(projectId).components.timeline.timelines[0]?.clips
     expect(clips?.map(clip => [clip.id, clip.asset])).toEqual([['cl1', video]])
     expect(Object.keys(ctx.dvProject.getState(projectId).components.proj.created_by)).toHaveLength(3)
-    // The bundle's `!!js` configuration put the project records under the state root the test set.
-    expect(readFileSync(join(dir, 'projects', projectId, 'records.jsonl'), 'utf8')).toContain('"shot.render"')
+    // The bundle's `!!js` configuration put the project folder in the DreamVerse folder the test set.
+    expect(readFileSync(join(dir, 'projects', 'composed', '.dreamverse', 'records.jsonl'), 'utf8')).toContain('"shot.render"')
+    expect(ctx.dvAssetPool.path(video as AssetId)).toBe(join(realpathSync(dir), 'projects', 'composed', '.dreamverse', 'assets', 'objects', video as string))
   })
 })

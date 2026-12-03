@@ -9,16 +9,14 @@
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
-import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { pickText } from '@dv/ui-kit/locale.ts'
-import type { WireSession } from '@dv/ui-kit/types.ts'
 import { createSidebarFold } from './sidebar.ts'
-import { getShell, markSessionChoice, refreshLinks, setShell, shellClient } from './store.ts'
+import { getShell, markSessionChoice, refreshProjects, setShell, shellClient } from './store.ts'
 
 /** The right-panel kind of the asset pool tab that `@dv/ui-asset-pool` registers. */
 export const ASSET_POOL_KIND = 'dv-asset-pool'
@@ -32,12 +30,12 @@ const LIST_READY_TIMEOUT_MS = 5000
 /** The `sessionStorage` key prefix of the blank session this tab created in a Workspace. */
 const TAB_BLANK_KEY = 'dv-shell.tab-blank'
 
-/** A session log smaller than this many bytes holds no turn; used for sessions the client list has not loaded. */
-const BLANK_LOG_BYTES = 1024
+/** The {@link TAB_BLANK_KEY} suffix of this tab's blank entry chat, whose folder belongs to no Workspace yet. */
+const UNTITLED_KEY = 'untitled'
 
 /** The actions the shell components receive through their DSH UI slot registrations. */
 export interface ShellActions {
-  /** Create a project and its Workspace, then open a chat session in it. */
+  /** Create a project (the host registers its Workspace), then open a chat session in it. */
   newProject(): Promise<void>
   /**
    * Open a project and move the main session into it: `sessionId` when it belongs to the project, else the main session
@@ -49,15 +47,15 @@ export interface ShellActions {
   /** Start a chat session in the project's Workspace. */
   newSession(projectId: string): Promise<void>
   /**
-   * Show the entry page: `sessionId` when it is a started, unbound chat of the entry Workspace (a URL restore or a row of
-   * the navigator's 对话 section), else this browser tab's blank chat session in the entry Workspace.
+   * Show the entry page: this browser tab's blank entry chat while it is still blank and in no Workspace, else a new
+   * chat in a fresh folder of the DreamVerse folder.
    */
-  goHome(sessionId?: string): Promise<void>
+  goHome(): Promise<void>
   /** Open a DSH sidebar page (Plugins, MCP, or another `sidebar.panellist` entry) in the main column. */
   openPage(panelId: string): void
-  /** Store a unique project title and rename the project's Workspace to match. */
+  /** Store a unique project title; the host sets it as the project's Workspace title. */
   renameProject(projectId: string, title: string): Promise<void>
-  /** Move a project to the trash, drop its Workspace registration, and leave it when it is open. */
+  /** Remove a project (the host unregisters its Workspace and keeps its folder), and leave it when it is open. */
   deleteProject(projectId: string): Promise<void>
   /** Rename a chat session. */
   renameSession(sessionId: string, title: string): Promise<void>
@@ -66,11 +64,6 @@ export interface ShellActions {
    * tab's blank entry chat when no project is open.
    */
   deleteSession(sessionId: string): Promise<void>
-  /**
-   * The entry Workspace (the directory that holds chats started before a project exists), created and titled
-   * DreamVerse when missing. DSH's first-use default Workspace is replaced by it.
-   */
-  entryWorkspace(): Promise<WorkspaceView>
   /** Expand the right panel and open 对话, 素材库, and 历史, with 对话 in front. Throws while no session seat is mounted. */
   showPanels(): void
   /** Collapse the right panel of the mounted session. */
@@ -83,9 +76,9 @@ export interface ShellActions {
   /** Expand DSH's left sidebar when the shell collapsed it and the user has not folded or unfolded it from DSH's rail since. */
   restoreSidebar(): void
   /** The session whose right-panel seat is mounted, observed by the center. */
-  mountedSeat: { getSnapshot(): SessionId | undefined; subscribe(fn: () => void): () => void }
+  mountedSeat: { getSnapshot(this: void): SessionId | undefined; subscribe(this: void, fn: () => void): () => void }
   /** Whether the right panel is expanded, observed by the center to show its open button only while it is hidden. */
-  panelExpanded: { getSnapshot(): boolean; subscribe(fn: () => void): () => void }
+  panelExpanded: { getSnapshot(this: void): boolean; subscribe(this: void, fn: () => void): () => void }
 }
 
 /**
@@ -110,107 +103,29 @@ function whenReady(source: { getSnapshot(): { phase: string }; subscribe(listene
  */
 export function createActions(ctx: ClientContext): ShellActions {
   /**
-   * Rename a Workspace to `title`, or to `title N` when another Workspace already has the name.
-   * @param workspaceId - the Workspace.
-   * @param title - the wanted title.
-   */
-  const renameWorkspace = async (workspaceId: WorkspaceId, title: string): Promise<void> => {
-    const taken = new Set(ctx.workspaces.list.getSnapshot().items.filter(item => item.workspaceId !== workspaceId).map(item => item.title))
-    let failure: unknown = null
-    for (let n = 1; n <= 20; n += 1) {
-      const candidate = n === 1 ? title : `${title} ${String(n)}`
-      if (taken.has(candidate)) continue
-      try {
-        await ctx.workspaces.rename(workspaceId, candidate)
-        return
-      } catch (error) {
-        // `workspace/name-conflict` from a Workspace the list has not shown yet: try the next suffix.
-        failure = error
-      }
-    }
-    console.warn('ui-shell: Workspace rename failed', failure)
-  }
-
-  /**
-   * The Workspace whose directory is `path`, created and titled when missing.
-   * @param path - the directory.
-   * @param title - the title of a created Workspace.
-   * @returns the Workspace ID.
-   */
-  const workspaceAt = async (path: string, title: string): Promise<WorkspaceId> => {
-    const existing = ctx.workspaces.list.getSnapshot().items.find(item => item.path === path)
-    if (existing !== undefined) return existing.workspaceId
-    const created = await ctx.workspaces.create({ path })
-    await renameWorkspace(created.workspaceId, title)
-    return created.workspaceId
-  }
-
-  /**
-   * The project's Workspace, created and recorded when missing.
-   * @param projectId - the project.
-   * @returns the Workspace ID.
-   */
-  const projectWorkspace = async (projectId: string): Promise<WorkspaceId> => {
-    await whenReady(ctx.workspaces.list)
-    const links = getShell().links ?? await refreshLinks()
-    let project = links.projects.find(p => p.id === projectId)
-    if (project === undefined) project = (await refreshLinks()).projects.find(p => p.id === projectId)
-    if (project === undefined) throw new Error(`ui-shell: unknown project ${projectId}`)
-    const known = ctx.workspaces.list.getSnapshot().items
-    if (project.workspace_id !== null && known.some(item => item.workspaceId === project.workspace_id)) {
-      return project.workspace_id as WorkspaceId
-    }
-    const workspaceId = await workspaceAt(project.path, project.title)
-    await shellClient.linkWorkspace(projectId, workspaceId)
-    await refreshLinks()
-    return workspaceId
-  }
-
-  /**
-   * The project's chat sessions that are not archived, newest first: the sessions of its Workspace, the sessions bound
-   * to it, and the sessions the server stores under its directory, which covers sessions the client list lacks.
-   * @param projectId - the project.
+   * The project's chat sessions that are not archived, newest first: the sessions of its Workspace.
    * @param workspaceId - the project's Workspace.
    * @returns each session with whether it is blank.
    */
-  const projectSessions = async (
-    projectId: string,
-    workspaceId: WorkspaceId,
-  ): Promise<Array<{ id: string; updatedAt: number; blank: boolean }>> => {
+  const projectSessions = async (workspaceId: WorkspaceId): Promise<Array<{ id: string; updatedAt: number; blank: boolean }>> => {
     await Promise.all([whenReady(ctx.sessions.list), whenReady(ctx.workspaces.list)])
-    const stored = await shellClient.listSessions(projectId).catch((error: unknown): WireSession[] => {
-      console.warn('ui-shell: stored sessions read failed', error)
-      return []
-    })
     const workspace = ctx.workspaces.list.getSnapshot()
     const sessions = ctx.sessions.list.getSnapshot()
     const archived = new Set<string>(workspace.archivedSessionIds)
-    const rows = new Map<string, { id: string; updatedAt: number; blank: boolean }>()
-    const ids = [
-      ...workspace.items.find(item => item.workspaceId === workspaceId)?.sessionIds ?? [],
-      ...Object.entries(getShell().links?.bindings ?? {}).filter(([, project]) => project === projectId).map(([id]) => id),
-    ]
-    for (const id of ids) {
-      const summary = sessions.byId[id as SessionId]
-      if (summary !== undefined) rows.set(id, { id, updatedAt: summary.updatedAt, blank: summary.blank })
-    }
-    for (const row of stored) {
-      if (rows.has(row.session)) continue
-      const summary = sessions.byId[row.session as SessionId]
-      rows.set(row.session, summary === undefined
-        ? { id: row.session, updatedAt: Date.parse(row.updated_at), blank: row.bytes < BLANK_LOG_BYTES }
-        : { id: row.session, updatedAt: summary.updatedAt, blank: summary.blank })
-    }
-    // A session bound to another project belongs to that project, even when this project's Workspace holds it.
-    const bindings = getShell().links?.bindings ?? {}
-    return [...rows.values()]
-      .filter(row => !archived.has(row.id) && (bindings[row.id] ?? projectId) === projectId)
+    return (workspace.items.find(item => item.workspaceId === workspaceId)?.sessionIds ?? [])
+      .flatMap((id) => {
+        const summary = sessions.byId[id]
+        return summary === undefined || archived.has(id) ? [] : [{ id, updatedAt: summary.updatedAt, blank: summary.blank }]
+      })
       .sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
-  /** Blank sessions this browser tab created, by Workspace, kept in `sessionStorage` so a reload reuses them. */
+  /**
+   * Blank sessions this browser tab created, by Workspace or {@link UNTITLED_KEY}, kept in `sessionStorage` so a reload
+   * reuses them.
+   */
   const tabBlanks = {
-    get(workspaceId: WorkspaceId): SessionId | undefined {
+    get(workspaceId: string): SessionId | undefined {
       try {
         return (window.sessionStorage.getItem(`${TAB_BLANK_KEY}:${workspaceId}`) ?? undefined) as SessionId | undefined
       } catch (_error: unknown) {
@@ -218,7 +133,7 @@ export function createActions(ctx: ClientContext): ShellActions {
         return undefined
       }
     },
-    set(workspaceId: WorkspaceId, sessionId: SessionId): void {
+    set(workspaceId: string, sessionId: SessionId): void {
       try {
         window.sessionStorage.setItem(`${TAB_BLANK_KEY}:${workspaceId}`, sessionId)
       } catch (_error: unknown) {
@@ -268,30 +183,58 @@ export function createActions(ctx: ClientContext): ShellActions {
     showSession(sessionId as SessionId)
   }
 
-  const goHome = async (sessionId?: string): Promise<void> => {
+  // Concurrent 首页 calls (DSH's first-use start and the URL restore) share one entry chat, so they make one folder.
+  let entryChat: Promise<void> | undefined
+  const goHome = async (): Promise<void> => {
     leavePage()
     setShell({ projectId: null })
-    const links = getShell().links ?? await refreshLinks()
-    await Promise.all([whenReady(ctx.sessions.list), whenReady(ctx.workspaces.list)])
-    const workspaceId = await workspaceAt(links.entry_path, 'DreamVerse')
-    if (getShell().projectId !== null) return
-    const entry = ctx.workspaces.list.getSnapshot().items.find(item => item.workspaceId === workspaceId)
-    const summary = sessionId === undefined ? undefined : ctx.sessions.list.getSnapshot().byId[sessionId as SessionId]
-    if (
-      summary !== undefined && !summary.blank && entry?.sessionIds.includes(summary.id) === true
-      && links.bindings[summary.id] === undefined
-    ) {
-      if (summary.id !== getShell().sessionId) showSession(summary.id)
-      return
-    }
-    await openBlank(workspaceId, () => getShell().projectId === null)
+    entryChat ??= openEntryChat().finally(() => { entryChat = undefined })
+    await entryChat
   }
+
+  /** Show this tab's blank entry chat, made in a fresh folder of the DreamVerse folder when it has none. */
+  const openEntryChat = async (): Promise<void> => {
+    await Promise.all([whenReady(ctx.sessions.list), whenReady(ctx.workspaces.list)])
+    if (getShell().projectId !== null) return
+    const sessions = ctx.sessions.list.getSnapshot()
+    const workspaces = ctx.workspaces.list.getSnapshot().items
+    const reused = tabBlanks.get(UNTITLED_KEY)
+    const reusable = reused !== undefined && sessions.byId[reused]?.blank === true
+      && !workspaces.some(item => item.sessionIds.includes(reused))
+    let entry = reusable ? reused : undefined
+    if (entry === undefined) {
+      const { path } = await shellClient.untitledFolder(pickText('未命名项目', 'Untitled project'))
+      entry = await ctx.sessions.create({ cwd: path })
+      tabBlanks.set(UNTITLED_KEY, entry)
+    }
+    if (getShell().projectId === null && entry !== getShell().sessionId) showSession(entry)
+  }
+
+  // This tab's entry chat makes its folder a project before its first message reaches the host, so the first prompt and
+  // the first tool call already see the project. A send during the creation waits for it; a failed creation fails the
+  // send, and the next send tries again.
+  const chatProjects = new Map<SessionId, Promise<void>>()
+  ctx.on('conversation/before-send', (sessionId) => {
+    const folder = ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd
+    const attached = ctx.workspaces.list.getSnapshot().items.some(item => item.sessionIds.includes(sessionId))
+    if (sessionId !== tabBlanks.get(UNTITLED_KEY) || folder === undefined || attached) return Promise.resolve()
+    const creating = chatProjects.get(sessionId) ?? shellClient.createChatProject(folder, sessionId).then(
+      () => undefined,
+      (error: unknown) => {
+        chatProjects.delete(sessionId)
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new Error(pickText(`项目创建失败，消息未发送：${reason}`, `The project could not be created, so the message was not sent: ${reason}`))
+      },
+    )
+    chatProjects.set(sessionId, creating)
+    return creating
+  })
 
   const openProject = async (projectId: string, sessionId?: string): Promise<void> => {
     leavePage()
     setShell({ projectId })
-    const workspaceId = await projectWorkspace(projectId)
-    const sessions = await projectSessions(projectId, workspaceId)
+    const workspaceId = projectId as WorkspaceId
+    const sessions = await projectSessions(workspaceId)
     // A later navigation superseded this one while the lists loaded.
     if (getShell().projectId !== projectId) return
     const current = getShell().sessionId
@@ -325,47 +268,30 @@ export function createActions(ctx: ClientContext): ShellActions {
   return {
     async newProject() {
       leavePage()
-      const links = getShell().links ?? await refreshLinks()
-      const base = pickText('未命名项目', 'Untitled project')
-      const titles = new Set(links.projects.map(p => p.title))
-      let title = base
-      for (let n = 2; titles.has(title); n += 1) title = `${base} ${String(n)}`
-      const created = await shellClient.createProject(title, 'canvas')
-      await refreshLinks()
+      const created = await shellClient.createProject(pickText('未命名项目', 'Untitled project'), 'canvas')
+      await refreshProjects()
       setShell({ projectId: created.id, view: 'canvas' })
-      const workspaceId = await projectWorkspace(created.id)
-      if (getShell().projectId !== created.id) return
-      await openBlank(workspaceId, () => getShell().projectId === created.id)
+      await openBlank(created.id as WorkspaceId, () => getShell().projectId === created.id)
     },
     openProject,
     openSession,
     async newSession(projectId) {
       leavePage()
       setShell({ projectId })
-      const workspaceId = await projectWorkspace(projectId)
-      if (getShell().projectId !== projectId) return
       markSessionChoice()
-      await openBlank(workspaceId, () => getShell().projectId === projectId)
+      await openBlank(projectId as WorkspaceId, () => getShell().projectId === projectId)
     },
     goHome,
     openPage(panelId) {
       ctx.get('layout')?.selectPanel(panelId as MainPanelId)
     },
     async renameProject(projectId, title) {
-      const renamed = await shellClient.renameProject(projectId, title)
-      const links = await refreshLinks()
-      const workspaceId = links.projects.find(p => p.id === projectId)?.workspace_id ?? null
-      if (workspaceId !== null && ctx.workspaces.list.getSnapshot().items.some(item => item.workspaceId === workspaceId)) {
-        await renameWorkspace(workspaceId as WorkspaceId, renamed.title)
-      }
+      await shellClient.renameProject(projectId, title)
+      await refreshProjects()
     },
     async deleteProject(projectId) {
-      const removed = await shellClient.deleteProject(projectId)
-      const linked = removed.workspace_id
-      if (linked !== null && ctx.workspaces.list.getSnapshot().items.some(item => item.workspaceId === linked)) {
-        await ctx.workspaces.delete(linked as WorkspaceId).catch((error: unknown) => { console.warn('ui-shell: Workspace delete failed', error) })
-      }
-      await refreshLinks()
+      await shellClient.deleteProject(projectId)
+      await refreshProjects()
       if (getShell().projectId === projectId) await goHome()
     },
     async renameSession(sessionId, title) {
@@ -381,14 +307,6 @@ export function createActions(ctx: ClientContext): ShellActions {
       const open = getShell().sessionId === sessionId
       await ctx.uiWorkspace.archiveSession(sessionId as SessionId, { stopActivity: true })
       if (open) await (projectId === null ? goHome() : openProject(projectId))
-    },
-    async entryWorkspace() {
-      const links = getShell().links ?? await refreshLinks()
-      const existing = ctx.workspaces.list.getSnapshot().items.find(item => item.path === links.entry_path)
-      if (existing !== undefined) return existing
-      const created = await ctx.workspaces.create({ path: links.entry_path })
-      await renameWorkspace(created.workspaceId, 'DreamVerse')
-      return created
     },
     showPanels,
     hidePanels() {

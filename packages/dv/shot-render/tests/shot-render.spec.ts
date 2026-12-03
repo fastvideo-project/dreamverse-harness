@@ -22,10 +22,11 @@ import DvAssetPool from '@dv/asset-pool'
 import DvFfmpeg from '@dv/ffmpeg'
 import DvProject, {
   type AssetId, type OperationSpec, type OperationToolValue, type ProjectId, type ProjectRecord, type RecordId,
-  type Reducer, type ReferenceKindSpec, type RunRequest, type SessionId,
+  type Reducer, type ReferenceKindSpec, type RunRequest,
 } from '@dv/project'
 import DvModels, { type ModelEntry, type RenderModelFacts, type RenderRequest, type RenderStreamEvent, type TaskOfPrimitive } from '@dv/models'
 import { afterEach, describe, expect, it } from 'vitest'
+import { chatProject, provideChatServices } from '../../project/tests/workspaces.ts'
 import DvShotRender from '../src/index.ts'
 import { shotGeometry } from '../src/render.ts'
 
@@ -98,6 +99,9 @@ class FakeLane {
   constructor(public facts: RenderModelFacts) {}
 
   async *render(request: RenderRequest): AsyncIterable<RenderStreamEvent> {
+    if (request.frameWidth === undefined || request.frameHeight === undefined || request.numFrames === undefined) {
+      throw new Error('This fixture renders native frame geometry only.')
+    }
     this.requests.push(request)
     if (this.failure !== null) throw this.failure
     if (this.hold !== null) await this.hold
@@ -126,7 +130,7 @@ class FakeLane {
  */
 function fakeEntry(task: VideoTask, lane: FakeLane, model = 'fake'): ModelEntry<VideoTask> {
   return {
-    modality: 'video', task, provider: 'test', model, description: 'Solid-color clips',
+    modality: 'video', task, provider: 'test', hosting: 'self-hosted', model, description: 'Solid-color clips',
     facts: () => lane.unreachable === null ? Promise.resolve(lane.facts) : Promise.reject(lane.unreachable),
     schema: () => Promise.resolve({}),
     validateGenerationRequest: request => lane.validate(request),
@@ -165,7 +169,7 @@ const characterCreate: OperationSpec = {
   name: 'bible.character_create', component: 'bible', version: '1', description: 'Register a character.',
   params: { character: { type: 'string', required: true, description: 'The character ID.' } },
   inputs: { reference: { type: 'image', many: true, description: 'Reference images.' } },
-  outputs: [], deterministic: true, resource: 'none', confirm: 'never', summarize: () => 'character',
+  outputs: [], deterministic: true, resource: 'none', summarize: () => 'character',
   execute: () => Promise.resolve({ outputs: [] }),
 }
 
@@ -211,7 +215,7 @@ interface Fixture {
   put(bytes: Uint8Array, mime: string, name: string): AssetId
   /** Run one operation as the human, on `main`. */
   record(operation: string, params: Record<string, unknown>, inputs?: RunRequest['inputs'], extra?: Partial<RunRequest>): Promise<ProjectRecord>
-  /** Run one tool as the agent of chat session `s1`, which is bound to `project`. */
+  /** Run one tool as the agent of chat session `s1`, which runs in the folder of `project`. */
   call(name: string, args: Record<string, unknown>): Promise<ToolExecutionResult>
 }
 
@@ -225,7 +229,7 @@ afterEach(async () => {
  * Boot the composition from a test-only `cordis.yml`.
  * @param options - the tasks the fake model is registered in (both by default; none registers no model), and whether a live
  *   stream service is provided.
- * @returns the fixture, with a project bound to chat session `s1` and the test-only character operation.
+ * @returns the fixture, with a project whose folder chat session `s1` runs in and the test-only character operation.
  */
 async function start(options: { tasks?: VideoTask[]; live?: FakeLiveStream } = {}): Promise<Fixture> {
   const dir = mkdtempSync(join(tmpdir(), 'dv-shot-render-'))
@@ -240,15 +244,16 @@ async function start(options: { tasks?: VideoTask[]; live?: FakeLiveStream } = {
   row('system-prompt', 'SystemPrompt', [])
   row('tools', 'ToolRuntime', [])
   row('dv-project', 'DvProject', [
-    `root: ${join(dir, 'projects')}`, `sessionRoot: ${join(dir, 'sessions')}`,
+    `projectsFolder: ${join(dir, 'projects')}`,
   ])
   row('dv-ffmpeg', 'DvFfmpeg', [`ffmpegPath: ${FFMPEG}`, `ffprobePath: ${FFPROBE}`])
-  row('dv-asset-pool', 'DvAssetPool', [`root: ${join(dir, 'assets')}`])
+  row('dv-asset-pool', 'DvAssetPool', [])
   row('dv-models', 'DvModels', [])
   row('dv-shot-render', 'DvShotRender', [])
   writeFileSync(join(dir, 'cordis.yml'), `${rows.join('\n')}\n`)
 
   const ctx = new Context()
+  const services = provideChatServices(ctx)
   const reference = new FakeLane(testFacts('ref2v'))
   const text = new FakeLane(testFacts('t2v'))
   if (options.live !== undefined) ctx.provide('vhStream', options.live) // names:allow (the live stream service keeps its name)
@@ -256,7 +261,9 @@ async function start(options: { tasks?: VideoTask[]; live?: FakeLiveStream } = {
   ctx.loader.builtins.include = Include
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(join(dir, 'cordis.yml')).href } })
   await ctx.loader.await()
-  const lanes: Record<VideoTask, FakeLane> = { ref2v: reference, t2v: text }
+  const lanes: Record<VideoTask, FakeLane> = {
+    ref2v: reference, t2v: text, fl2v: reference, i2v: reference, l2v: reference, v2v: reference,
+  }
   for (const task of tasks) ctx.effect(() => ctx.dvModels.register(fakeEntry(task, lanes[task])))
   disposers.push(async () => {
     await ctx.fiber.dispose()
@@ -267,12 +274,11 @@ async function start(options: { tasks?: VideoTask[]; live?: FakeLiveStream } = {
   ctx.effect(() => ctx.dvProject.registerReferenceKind(characterKind))
   ctx.effect(() => ctx.dvProject.registerOperation(characterCreate))
   const origin = { actor: 'user' as const, surface: 'api' as const, session: null, turn: null, tool_call: null }
-  const project = (await ctx.dvProject.createProject('shots', { ...origin, intent: 'create' })).id
-  ctx.dvProject.bindSession(brandString<SessionId>('s1'), project)
+  const project = await chatProject(ctx.dvProject, services, 'shots', { ...origin, intent: 'create' })
   let calls = 0
   return {
     ctx, dir, reference, text, project,
-    put: (bytes, mime, name) => ctx.dvAssetPool.importAsset(bytes, { mime, name }, null),
+    put: (bytes, mime, name) => ctx.dvAssetPool.importAsset(project, bytes, { mime, name }, null),
     async record(operation, params, inputs = [], extra = {}) {
       const result = await ctx.dvProject.run({ ...origin, project, operation, params, inputs, intent: operation, ...extra })
       if (result.record === null) throw new Error(`${operation} wrote no record`)
@@ -314,15 +320,113 @@ function renderSpec(fixture: Fixture, name = 'shot.render'): OperationSpec | und
 }
 
 describe.skipIf(!existsSync(FFMPEG))('dvShotRender', () => {
+  it('renders generic i2v from one first frame and refuses other role combinations', async () => {
+    const fixture = await start({ tasks: ['i2v'] })
+    const image = fixture.put(Buffer.from('FIRST'), 'image/png', 'first.png')
+    const params = { ...TXT, task: 'i2v', prompt: 'A door opens' }
+    await expect(fixture.record('shot.render', params)).rejects.toThrow('i2v needs one first_frame')
+    const first = { role: 'first_frame', ref: { asset: image } }
+    await expect(fixture.record('shot.render', params, [first, { ...first, role: 'last_frame' }])).rejects.toThrow('no reference or last_frame')
+    const record = await fixture.record('shot.render', params, [first])
+    expect(record.status).toBe('done')
+    expect(fixture.reference.requests[0]).toMatchObject({ references: [], firstFrame: image, lastFrame: null })
+  })
+
+  it('renders generic l2v toward one last frame and refuses other role combinations', async () => {
+    const fixture = await start({ tasks: ['l2v'] })
+    const image = fixture.put(Buffer.from('LAST'), 'image/png', 'last.png')
+    const params = { ...TXT, task: 'l2v', prompt: 'A door closes' }
+    await expect(fixture.record('shot.render', params)).rejects.toThrow('l2v needs one last_frame')
+    const last = { role: 'last_frame', ref: { asset: image } }
+    await expect(fixture.record('shot.render', params, [last, { ...last, role: 'first_frame' }])).rejects.toThrow('no reference or first_frame')
+    const record = await fixture.record('shot.render', params, [last])
+    expect(record.status).toBe('done')
+    expect(fixture.reference.requests[0]).toMatchObject({ references: [], firstFrame: null, lastFrame: image })
+  })
+
+  it('renders generic fl2v with distinct durable endpoints regardless of input order', async () => {
+    const fixture = await start({ tasks: ['fl2v'] })
+    const first = fixture.put(Buffer.from('FIRST'), 'image/png', 'first.png')
+    const last = fixture.put(Buffer.from('LAST'), 'image/png', 'last.png')
+    const params = { ...TXT, task: 'fl2v', prompt: 'A door opens', seed: 2 }
+    const inputs = [{ role: 'last_frame', ref: { asset: last } }, { role: 'first_frame', ref: { asset: first } }]
+    const record = await fixture.record('shot.render', params, inputs)
+    expect(record.status).toBe('done')
+    expect(record.inputs).toEqual([
+      { role: 'last_frame', ref: { asset: last }, resolved_asset: last },
+      { role: 'first_frame', ref: { asset: first }, resolved_asset: first },
+    ])
+    expect(fixture.reference.requests[0]).toMatchObject({ references: [], firstFrame: first, lastFrame: last, prompt: params.prompt })
+    expect(fixture.ctx.dvProject.getState(fixture.project).components.proj.records.find(item => item.id === record.id)?.inputs)
+      .toEqual(record.inputs)
+  })
+
+  it('refuses generic fl2v missing or duplicate endpoints and reference media before recording', async () => {
+    const fixture = await start({ tasks: ['fl2v'] })
+    const image = fixture.put(Buffer.from('IMAGE'), 'image/png', 'frame.png')
+    const params = { ...TXT, task: 'fl2v', prompt: 'A door opens' }
+    const first = { role: 'first_frame', ref: { asset: image } }
+    const last = { role: 'last_frame', ref: { asset: image } }
+    const count = () => fixture.ctx.dvProject.getState(fixture.project).components.proj.records.length
+    const before = count()
+    await expect(fixture.record('shot.render', params, [last])).rejects.toThrow('fl2v needs one first_frame')
+    await expect(fixture.record('shot.render', params, [first])).rejects.toThrow('fl2v needs one last_frame')
+    await expect(fixture.record('shot.render', params, [first, { role: 'last_frame', ref: { asset: 'missing-image' as AssetId } }])).rejects.toThrow("Input 'last_frame' names an unknown asset missing-image.")
+    await expect(fixture.record('shot.render', params, [first, last, last])).rejects.toThrow('takes one last_frame')
+    await expect(fixture.record('shot.render', params, [first, last, { role: 'reference', ref: { asset: image } }])).rejects.toThrow('no reference input')
+    expect(count()).toBe(before)
+    expect(fixture.reference.requests).toEqual([])
+  })
+
+  it('refuses a v2v call that is not exactly one reference input before recording', async () => {
+    const fixture = await start({ tasks: ['v2v'] })
+    const take = fixture.put(Buffer.from('TAKE'), 'video/mp4', 'take.mp4')
+    const params = { ...TXT, task: 'v2v', prompt: 'A door opens' }
+    const reference = { role: 'reference', ref: { asset: take } }
+    const count = () => fixture.ctx.dvProject.getState(fixture.project).components.proj.records.length
+    const before = count()
+    await expect(fixture.record('shot.render', params, [])).rejects.toThrow('Task v2v regenerates one reference video')
+    await expect(fixture.record('shot.render', params, [reference, reference])).rejects.toThrow('one reference input')
+    await expect(fixture.record('shot.render', params, [reference, { role: 'first_frame', ref: { asset: take } }]))
+      .rejects.toThrow('with no first_frame or last_frame')
+    expect(count()).toBe(before)
+    expect(fixture.reference.requests).toEqual([])
+  })
+
+  it('regenerates a take in task v2v from the take reference that the tool description names', async () => {
+    const fixture = await start({ tasks: ['t2v', 'v2v'] })
+    const description = fixture.ctx.tools.schemas().find(schema => schema.name === 'dv_shot_render')?.description ?? ''
+    expect(description).toContain('Task v2v regenerates one existing take, passed as its one reference input (<record>#0, ')
+    const take = value(await fixture.call('dv_shot_render', { ...TXT, reason: 'draft', prompt: 'A door opens', duration_sec: 1 }))
+    const upscaled = value(await fixture.call('dv_shot_render', {
+      ...TXT, task: 'v2v', reason: 'upscale', prompt: 'A door opens', inputs: { reference: `${take.record}#0` },
+    }))
+    expect(upscaled.status).toBe('done')
+    expect(fixture.reference.requests.map(request => request.references)).toEqual([[take.outputs[0]?.asset_id]])
+  })
+
+  it('lets an agent v2v render use a model other than the conversation choice and refuses other tasks', async () => {
+    const fixture = await start({ tasks: ['t2v'] })
+    fixture.ctx.effect(() => fixture.ctx.dvModels.register(fakeEntry('v2v', fixture.reference, 'upscaler')))
+    value(await fixture.call('dv_models_select', { modality: 'video', provider: 'test', model: 'fake', reason: 'Draft with fake' }))
+    const take = value(await fixture.call('dv_shot_render', { ...TXT, reason: 'draft', prompt: 'A door opens', duration_sec: 1 }))
+    const upscaled = value(await fixture.call('dv_shot_render', {
+      ...TXT, task: 'v2v', model: 'upscaler', reason: 'upscale', prompt: 'A door opens', inputs: { reference: `${take.record}#0` },
+    }))
+    expect(upscaled.status).toBe('done')
+    expect(failure(await fixture.call('dv_shot_render', { ...TXT, model: 'upscaler', reason: 'draft', prompt: 'A door opens', duration_sec: 1 })))
+      .toContain("This conversation's video model is test/fake.")
+  })
+
   it('registers shot.render while the catalog holds a model, and removes it on disposal', async () => {
     const fixture = await start()
     expect(renderSpec(fixture)).toMatchObject({
-      component: 'shot', label: { zh: '渲染镜头', en: 'Render shot' }, resource: 'gpu', confirm: 'never', deterministic: false,
+      component: 'shot', label: { zh: '渲染镜头', en: 'Render shot' }, resource: 'gpu', deterministic: false,
     })
-    // The key and the prompt, the shot's geometry, then `seed` and `extra`; a render carries no plan params.
+    // The key, the prompt and the optional worker, the shot's geometry, then `seed` and `extra`; a render carries no plan params.
     const params = renderSpec(fixture)?.params ?? {}
     expect(Object.keys(params)).toEqual([
-      'modality', 'task', 'provider', 'model', 'prompt', 'duration_sec', 'aspect_ratio', 'resolution', 'seed', 'extra',
+      'modality', 'task', 'provider', 'model', 'prompt', 'worker', 'duration_sec', 'aspect_ratio', 'resolution', 'seed', 'extra',
     ])
     // The key fields are free strings: dv_models_list lists their values and the precondition refuses an unknown key.
     for (const field of ['modality', 'task', 'provider', 'model']) {
@@ -332,9 +436,10 @@ describe.skipIf(!existsSync(FFMPEG))('dvShotRender', () => {
     const tool = fixture.ctx.tools.schemas().find(schema => schema.name === 'dv_shot_render')
     expect(tool?.description).toContain('modality, task, provider and model name it and are required')
     expect(tool?.description).toContain('Uses the GPU.')
+    expect(tool?.description).toContain('hosting: managed runs on the provider\'s servers and uses no local GPU')
     expect(JSON.stringify(tool?.parameters)).toContain('continue_from')
     // The catalog serves the labels of both tasks while the service lives.
-    const labels = { t2v: { zh: '文字生成', en: 'From text' }, ref2v: { zh: '参考图生成', en: 'From references' } }
+    const labels = { t2v: { zh: '文字生成', en: 'From text' }, ref2v: { zh: '参考图生成', en: 'From references' }, fl2v: { zh: '首尾帧生成', en: 'From first and last frames' }, i2v: { zh: '首帧生成', en: 'From first frame' }, l2v: { zh: '尾帧生成', en: 'From last frame' }, v2v: { zh: '视频重生成（如 2K 超分）', en: 'Regenerate a video (e.g. 2K)' } }
     expect(fixture.ctx.dvModels.taskLabels()).toEqual(labels)
     const entry = [...fixture.ctx.loader.entries()].find(candidate => candidate.options.name.endsWith('/dv-shot-render.mjs'))
     await entry?.fiber?.dispose()
@@ -433,7 +538,7 @@ describe.skipIf(!existsSync(FFMPEG))('dvShotRender', () => {
     const shot = await fixture.record('shot.render', { ...TXT, prompt: 'A baker opens the shutters', duration_sec: 3, seed: 5, aspect_ratio: '9:16' })
     expect(shot).toMatchObject({ status: 'done', component: 'shot', operation: 'shot.render', inputs: [] })
     expect(fixture.text.requests).toEqual([{
-      prompt: 'A baker opens the shutters', references: [], firstFrame: null, frameWidth: 112, frameHeight: 192, numFrames: 73, seed: 5, extra: {},
+      prompt: 'A baker opens the shutters', references: [], firstFrame: null, lastFrame: null, frameWidth: 112, frameHeight: 192, numFrames: 73, seed: 5, extra: {},
     }])
     expect(fixture.reference.requests).toHaveLength(0)
     expect(shot.report).toMatchObject({ seed: 5, ...TXT, model_id: 'test-t2v', aspect_ratio: '9:16', resolution: '720p', duration_sec: 3, frame_width: 112 })
@@ -622,8 +727,6 @@ describe.skipIf(!existsSync(FFMPEG))('dvShotRender', () => {
     const id = await fixture.ctx.dvShotRender.render({ ...call, ...take, started_by })
     expect(fixture.ctx.dvProject.getRecord(fixture.project, id)).toMatchObject({ status: 'done', started_by, report: { seed: 3 } })
     expect(fixture.reference.requests[0]?.references).toEqual([face])
-    expect(fixture.ctx.dvShotRender.findTake(state(), take, record => record.started_by?.slot === 2)).toBe(id)
-    expect(fixture.ctx.dvShotRender.findTake(state(), take, () => false)).toBeNull()
   })
 
   it('refuses requests outside the model\'s facts before recording, and records stream failures', async () => {

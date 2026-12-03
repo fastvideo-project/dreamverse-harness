@@ -9,7 +9,8 @@ import type { FactoryComponentPropsOf, HostObservable } from '@deepseek-ai/dsh-c
 import type { DvClient } from '@dv/ui-kit/api.ts'
 import type { Asset } from '@dv/ui-kit/types.ts'
 import type { VersionKind } from '@dv/ui-kit/registries.ts'
-import type { ChainAnchor, NodeAction, NodeType, RecordsInUse } from './contract/index.ts'
+import type { CanvasViews } from './agent-canvas.ts'
+import type { AddMenuSection, NodeAction, NodeType, RecordsInUse } from './contract/index.ts'
 import { CanvasView } from './CanvasView.tsx'
 import type { CanvasFocus } from './CanvasView.tsx'
 import type {} from './locales.ts'
@@ -17,14 +18,16 @@ import type {} from './locales.ts'
 /** What the canvas plugin injects into the Factory definition. */
 export interface CanvasFactoryInjected {
   client: DvClient
+  /** The mounted canvases that answer the canvas tools' reads and draw their stored moves. */
+  views: CanvasViews
   /** Open the `dvMedia` preview of an asset; nothing opens while no media plugin is loaded. */
   preview(projectId: string, asset: Asset, opener: Element | null): void
   hooks: {
     nodeTypes: HostObservable<readonly NodeType[]>
-    chainAnchors: HostObservable<readonly ChainAnchor[]>
     recordsInUse: HostObservable<readonly RecordsInUse[]>
     versionKinds: HostObservable<readonly VersionKind[]>
     actions: HostObservable<readonly NodeAction[]>
+    addMenu: HostObservable<readonly AddMenuSection[]>
   }
 }
 
@@ -37,7 +40,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       children: {
         'dv.canvas.card': { kind: 'keyed'; scope: 'root' }
         'dv.canvas.editor': { kind: 'keyed'; scope: 'root' }
-        'dv.canvas.editor.claimed': { kind: 'keyed'; scope: 'root' }
         'dv.canvas.picker': { kind: 'keyed'; scope: 'root' }
       }
       inject: CanvasFactoryInjected
@@ -53,18 +55,19 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
  */
 export function CanvasFactory(props: FactoryComponentPropsOf<'dv.canvas'>): ReactNode {
   const nodeTypes = props.useNodeTypes(value => value)
-  const chainAnchors = props.useChainAnchors(value => value)
   const recordsInUse = props.useRecordsInUse(value => value)
   const versionKinds = props.useVersionKinds(value => value)
   const actions = props.useActions(value => value)
+  const addMenu = props.useAddMenu(value => value)
   const descriptors = useMemo(
-    () => ({ nodeTypes, chainAnchors, recordsInUse, versionKinds, actions }),
-    [nodeTypes, chainAnchors, recordsInUse, versionKinds, actions],
+    () => ({ nodeTypes, recordsInUse, versionKinds, actions, addMenu }),
+    [nodeTypes, recordsInUse, versionKinds, actions, addMenu],
   )
   return (
     <CanvasView
-      projectId={props.projectId} session={props.session} client={props.client} t={props.t} descriptors={descriptors}
-      renderSlot={props.renderSlot} renderFactorySlot={props.renderFactorySlot} preview={props.preview} focus={props.focus}
+      projectId={props.projectId} session={props.session} client={props.client} views={props.views} t={props.t}
+      descriptors={descriptors} renderSlot={props.renderSlot} renderFactorySlot={props.renderFactorySlot}
+      preview={props.preview} focus={props.focus}
     />
   )
 }

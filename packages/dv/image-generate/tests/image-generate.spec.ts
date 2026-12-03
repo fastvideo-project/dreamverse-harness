@@ -16,8 +16,9 @@ import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import DvAssetPool from '@dv/asset-pool'
 import DvFfmpeg from '@dv/ffmpeg'
 import DvModels, { type ModelEntry } from '@dv/models'
-import DvProject, { type AssetId, type OperationSpec, type OperationToolValue, type ProjectId, type RecordId, type SessionId } from '@dv/project'
+import DvProject, { type AssetId, type OperationSpec, type OperationToolValue, type ProjectId, type RecordId } from '@dv/project'
 import { afterEach, describe, expect, it } from 'vitest'
+import { chatProject, provideChatServices } from '../../project/tests/workspaces.ts'
 import DvImageGenerate, { type GeneratedImage, type ImageModelFacts, type ImageRequest } from '../src/index.ts'
 
 const KEY = { modality: 'image', task: 't2i', provider: 'test', model: 'fake' }
@@ -34,7 +35,7 @@ class FakeImageModel {
 
   entry(): ModelEntry<'t2i'> {
     return {
-      modality: 'image', task: 't2i', provider: 'test', model: 'fake', description: 'Fake images',
+      modality: 'image', task: 't2i', provider: 'test', hosting: 'self-hosted', model: 'fake', description: 'Fake images',
       facts: () => this.facts(),
       schema: () => Promise.resolve({}),
       validateGenerationRequest: request => Promise.resolve(this.problems(request)),
@@ -80,7 +81,7 @@ afterEach(async () => {
 
 /**
  * Boot the composition from a test-only `cordis.yml`, with the fake model registered unless `serve` is false.
- * @returns the fixture, with a project bound to chat session `s1`.
+ * @returns the fixture, with a project whose folder chat session `s1` runs in.
  */
 async function start(serve = true): Promise<Fixture> {
   const dir = mkdtempSync(join(tmpdir(), 'dv-image-generate-'))
@@ -93,13 +94,14 @@ async function start(serve = true): Promise<Fixture> {
   }
   row('system-prompt', 'SystemPrompt')
   row('tools', 'ToolRuntime')
-  row('dv-project', 'DvProject', [`root: ${join(dir, 'projects')}`, `sessionRoot: ${join(dir, 'sessions')}`])
+  row('dv-project', 'DvProject', [`projectsFolder: ${join(dir, 'projects')}`])
   row('dv-ffmpeg', 'DvFfmpeg', ['ffmpegPath: ffmpeg', 'ffprobePath: ffprobe'])
-  row('dv-asset-pool', 'DvAssetPool', [`root: ${join(dir, 'assets')}`])
+  row('dv-asset-pool', 'DvAssetPool', [])
   row('dv-models', 'DvModels')
   row('dv-image-generate', 'DvImageGenerate')
   writeFileSync(join(dir, 'cordis.yml'), `${rows.join('\n')}\n`)
   const ctx = new Context()
+  const services = provideChatServices(ctx)
   const attachments = new FakeAttachments()
   ctx.provide('attachments', attachments)
   await ctx.plugin(Loader)
@@ -113,8 +115,7 @@ async function start(serve = true): Promise<Fixture> {
   const model = new FakeImageModel()
   if (serve) ctx.effect(() => ctx.dvModels.register(model.entry()))
   const origin = { actor: 'user' as const, surface: 'api' as const, session: null, turn: null, tool_call: null, intent: 'create' }
-  const project = (await ctx.dvProject.createProject('posters', origin)).id
-  ctx.dvProject.bindSession(brandString<SessionId>('s1'), project)
+  const project = await chatProject(ctx.dvProject, services, 'posters', origin)
   let calls = 0
   return {
     ctx, model, attachments, project,
@@ -145,7 +146,7 @@ describe('dvImageGenerate', () => {
     const remove = ctx.dvModels.register(fixture.model.entry())
     expect(fixture.spec()).toMatchObject({
       component: 'image', label: { zh: '生成图片', en: 'Generate image' }, outputs: [{ role: 'image', type: 'image' }], inputs: {},
-      deterministic: false, resource: 'gpu', confirm: 'never',
+      deterministic: false, resource: 'gpu',
     })
     const tool = ctx.tools.schemas().find(schema => schema.name === 'dv_image_generate')
     expect(tool?.description).toBe('Generate one image from the prompt with a t2i model from dv_models_list; modality, task, provider '
