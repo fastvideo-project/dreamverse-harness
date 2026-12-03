@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/dv/fastvideo/README.md
-README.md: d50109b39a5128d9f2c282c22609b1b07ee783f7
-README.zh.md: 6243b6a249fcd87b9c9d3d08fe924988edfaee35
+README.md: 35102a63b297cee82be335c95093ba9a768ef5aa
+README.zh.md: c2c4c1047123b1cfeb895611b5aebbd3d6c89016
