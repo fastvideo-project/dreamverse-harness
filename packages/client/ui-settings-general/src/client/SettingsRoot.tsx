@@ -1,10 +1,10 @@
 /**
- * Settings shell root: the sidebar-foot trigger row plus the centered modal
- * panel (figma 2552:26025, 760x500) with the section nav rail. The shell is
+ * Settings shell root: the sidebar-foot trigger row plus the full-screen
+ * panel with the section nav rail. The shell is
  * a pure composition face — slot-owned text (trigger label, panel title,
  * close label, sections) arrives from registrants through slots; accessible
  * names resolve from localized content (trigger: shell locale; dialog:
- * aria-labelledby the title node; close: visually-hidden slot text). Modal
+ * aria-labelledby the title node; close: visually-hidden slot text). Panel
  * open state and the active section id are component-local viewing state;
  * the onboarding coordinator mounts exactly one ordered registrant while the
  * sessions-derived empty-Hero fact is active. Visible dialog chrome belongs
@@ -27,6 +27,82 @@ const RECOVERY_CONFIRMATION_MS = 2_000
 /** Minimum visible time for the connecting pill; shorter attempts read as flicker. */
 const CONNECTING_MIN_VISIBLE_MS = 800
 
+/**
+ * Elements that take sequential keyboard focus when enabled and not removed with tabindex="-1".
+ * A `<details>` without a `<summary>` child takes focus through its built-in summary.
+ */
+const TABBABLE = 'a[href], button, input:not([type="hidden"]), select, textarea, iframe, audio[controls], video[controls], '
+  + 'details > summary:first-of-type, details:not(:has(> summary)), [tabindex], [contenteditable="true"]'
+
+/**
+ * Whether sequential focus navigation stops on a `TABBABLE` match. `audio`,
+ * `video`, and `details` report tabIndex -1 while still focusable, so only an
+ * explicit tabindex removes a match. Controls under a disabled fieldset, a
+ * hidden, inert, or unrendered ancestor, or inside a closed `details` other
+ * than its summary are skipped by the browser.
+ * @param element - a `TABBABLE` match inside the panel.
+ * @returns true when Tab can land on the element.
+ */
+function reachable(element: HTMLElement): boolean {
+  if ((element.hasAttribute('tabindex') && element.tabIndex < 0) || element.matches(':disabled') || element.closest('[hidden], [inert]') !== null) return false
+  for (let node: Element = element; node.parentElement !== null; node = node.parentElement) {
+    const parent = node.parentElement
+    if (parent instanceof HTMLDetailsElement && !parent.open && node !== parent.querySelector(':scope > summary')) return false
+  }
+  return rendered(element)
+}
+
+/**
+ * Whether the element renders: `checkVisibility` where the engine has it, else
+ * a computed-style walk for engines without it, such as jsdom.
+ * @param element - the element to check.
+ * @returns false under a `display: none` ancestor or with `visibility` other than visible.
+ */
+function rendered(element: HTMLElement): boolean {
+  // oxlint-disable-next-line typescript/no-unnecessary-condition -- jsdom has no checkVisibility.
+  if (element.checkVisibility !== undefined) return element.checkVisibility({ visibilityProperty: true })
+  if (getComputedStyle(element).visibility !== 'visible') return false
+  for (let node: Element | null = element; node !== null; node = node.parentElement) {
+    if (getComputedStyle(node).display === 'none') return false
+  }
+  return true
+}
+
+/**
+ * Keep Tab and Shift+Tab inside the open panel: `aria-modal` does not change
+ * the browser's focus order, and the panel covers the app controls that would
+ * otherwise receive focus. Tab wraps at the panel's first and last controls,
+ * and Tab from the page body or from an app control the panel covers enters
+ * it. Focus in an element another body child holds, such as a body-portaled
+ * menu, hover card, or modal dialog a section opened, and focus inside another
+ * modal dialog keep their own Tab handling, as does a Tab another handler
+ * already consumed.
+ * @param event - the document keydown event.
+ * @param panel - the open panel element.
+ */
+function containTab(event: KeyboardEvent, panel: HTMLElement) {
+  if (event.key !== 'Tab' || event.defaultPrevented) return
+  const focused = document.activeElement
+  const inside = focused !== null && panel.contains(focused)
+  if (!inside && focused !== null && focused !== document.body) {
+    // The body child that holds the panel is the app tree the panel covers.
+    let appRoot: HTMLElement = panel
+    while (appRoot.parentElement !== null && appRoot.parentElement !== document.body) appRoot = appRoot.parentElement
+    if (!appRoot.contains(focused) || focused.closest('[aria-modal="true"]') !== null) return
+  }
+  const controls = [...panel.querySelectorAll<HTMLElement>(TABBABLE)].filter(reachable)
+  const first = controls[0]
+  const last = controls.at(-1)
+  if (first === undefined || last === undefined) return
+  const target = !inside ? (event.shiftKey ? last : first)
+    : event.shiftKey && focused === first ? last
+      : !event.shiftKey && focused === last ? first
+        : undefined
+  if (target === undefined) return
+  event.preventDefault()
+  target.focus()
+}
+
 /** Nav glyph by section id; unknown ids fall back to the settings gear. */
 function navIcon(id: string) {
   if (id === 'account') return <IconUserOutlineMedium className={css.navIcon} size={16} />
@@ -46,9 +122,16 @@ type PanelProps = {
 }
 
 /**
- * The modal layer: full-viewport mask + centered panel. Close paths: the
- * header button, a mask click, and document-level Escape (mounted only while
- * open, so the listener lifetime is the panel's).
+ * The full-screen settings layer: a fixed panel covering the viewport, with the
+ * section nav on the left and the header plus active section on the right.
+ * There is no mask, so the only close paths are the header close control and
+ * document-level Escape (mounted only while open, so the listener lifetime is
+ * the panel's). The same listener keeps Tab focus inside the panel. The panel pads its top by the frame's published
+ * `--dsh-frame-top-clearance` so the nav and close control stay out of the
+ * macOS window drag strip, and by `--dsh-windows-titlebar-height` below the
+ * Windows Desktop caption strip.
+ * @param props - section rows, the slot renderer, the active section id, and the select and close callbacks.
+ * @returns the dialog panel.
  */
 function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose }: PanelProps) {
   // Entries can unmount underneath the requested id, so the render-time
@@ -56,9 +139,11 @@ function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose }: PanelP
   const active = rows.find(r => r.id === activeId)?.id ?? rows[0]?.id
   const titleId = useId()
 
+  const panel = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
+      if (panel.current !== null) containTab(e, panel.current)
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown) }
@@ -69,35 +154,34 @@ function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose }: PanelP
   useEffect(() => { closeButton.current?.focus() }, [])
 
   return (
-    <div className={css.overlay} role="presentation">
-      <div className={css.mask} aria-hidden="true" onClick={onClose} />
-      <div className={css.panel} role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <nav className={css.nav}>
-          <div className={css.navTitle} id={titleId}>{renderSlot('settings.header', {})}</div>
-          <div className={css.navList}>
-            {rows.map(row => (
-              <button
-                key={row.id}
-                type="button"
-                className={clsx(css.navCell, row.id === active && css.active)}
-                aria-current={row.id === active ? 'true' : undefined}
-                onClick={() => { onSelect(row.id) }}
-              >
-                {navIcon(row.id)}
-                <span className={css.navLabel}>{row.label}</span>
-              </button>
-            ))}
-          </div>
-        </nav>
-        <div className={css.content}>
-          <div className={css.header}>
-            <div className={css.actions}>{renderSlot('settings.action', {})}</div>
-            <button ref={closeButton} type="button" className={css.close} onClick={onClose}>
-              <IconCloseOutlineRegular size={14} />
-              <span className={css.hiddenLabel}>{renderSlot('settings.close', {})}</span>
+    <div ref={panel} className={css.panel} role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <nav className={css.nav}>
+        <div className={css.navTitle} id={titleId}>{renderSlot('settings.header', {})}</div>
+        <div className={css.navList}>
+          {rows.map(row => (
+            <button
+              key={row.id}
+              type="button"
+              className={clsx(css.navCell, row.id === active && css.active)}
+              aria-current={row.id === active ? 'true' : undefined}
+              onClick={() => { onSelect(row.id) }}
+            >
+              {navIcon(row.id)}
+              <span className={css.navLabel}>{row.label}</span>
             </button>
-          </div>
-          <div className={css.options}>
+          ))}
+        </div>
+      </nav>
+      <div className={css.content}>
+        <div className={css.header}>
+          <div className={css.actions}>{renderSlot('settings.action', {})}</div>
+          <button ref={closeButton} type="button" className={css.close} onClick={onClose}>
+            <IconCloseOutlineRegular size={14} />
+            <span className={css.hiddenLabel}>{renderSlot('settings.close', {})}</span>
+          </button>
+        </div>
+        <div className={css.options}>
+          <div className={css.page}>
             {active !== undefined && renderSlot('settings.section', { close: onClose }, { only: active })}
           </div>
         </div>
