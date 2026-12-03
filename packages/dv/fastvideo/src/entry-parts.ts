@@ -40,5 +40,5 @@ export function extraProblems(model: string, task: TaskId, schema: ParameterSche
     return [`${model} has no extra parameter ${unknown.map(name => `\`${name}\``).join(', ')} for task ${task}; `
       + `its extra parameters: ${known.join(', ') || 'none'}.`]
   }
-  return validateArgs(schema, extra).map(message => `extra${message.startsWith('.') ? '' : '.'}${message}.`)
+  return validateArgs(schema, extra).map(message => `extra.${message}.`)
 }

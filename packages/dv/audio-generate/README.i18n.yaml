@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/dv/audio-generate/README.md
-README.md: 45a475e5483d672fff7d59e828319ead0f8daf9a
-README.zh.md: 010583ef8004372e6394888e35f5cb48797d1912
+README.md: 4267fa929d032c260d8ebc7f84bf92e952413188
+README.zh.md: c52e9a9c3dca408ecfb4ec7b443ac372781cdea0

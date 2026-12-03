@@ -16,7 +16,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { validateArgs, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import z from '@deepseek-ai/schemastery'
-import { wavDurationSec, type AudioModelFacts, type AudioRequest, type GeneratedAudio } from '@dv/audio-generate'
+import type { AudioModelFacts, AudioRequest, GeneratedAudio } from '@dv/audio-generate'
+import { wavDurationSec } from '@dv/ffmpeg'
 import type { ModelEntry } from '@dv/models'
 
 /** The server of one model. */

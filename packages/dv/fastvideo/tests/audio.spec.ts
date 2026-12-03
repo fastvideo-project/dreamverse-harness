@@ -224,7 +224,7 @@ describe('dv-fastvideo audio models', () => {
   it('registers one t2a entry per configured audio model with its prompt skill, and removes both on disposal', async () => {
     const { fixture } = await boot()
     expect(value(await fixture.tool('dv_models_list', { provider: 'fastvideo' }))).toEqual([{
-      ...KEY, description: 'Stable Audio Open 1.0: sound effects, ambience, field recordings and instrumental music from an '
+      ...KEY, hosting: 'self-hosted', description: 'Stable Audio Open 1.0: sound effects, ambience, field recordings and instrumental music from an '
         + 'English description of the sound, in 44.1 kHz stereo. Better at sound effects and ambience than at music. It '
         + 'cannot speak or sing; use a speech model for voices. It takes a seed: the same prompt, seed and extra give the same clip.',
       prompt_skill: 'stable-audio-open-prompting',

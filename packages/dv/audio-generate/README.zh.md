@@ -44,11 +44,11 @@ kind: "package-reference"
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
-本包通过声明合并声明 `PrimitiveTypes` 的原语行 `audio`：事实 `AudioModelFacts`（`modelId`），请求 `AudioRequest`（`prompt`、`seed` 和 `extra`），结果 `Promise<GeneratedAudio>`（字节、`mime: 'audio/wav'` 和 `durationSec`），没有条目字段。它在 `TaskMap` 中把任务 `t2a` 映射到该行。`@dv/generation` 的 `defineGeneration` 根据 `audio.generate` 的声明构建服务。一次调用用 `dvModels.resolve` 查找指定键的模型目录条目，读取它的事实，并用去掉首尾空白的提示词和 `extra` 值构建请求；空提示词以“The prompt is empty; write the text to speak or the sound to make.”被拒绝。条目的 `validateGenerationRequest(request)` 在写任何记录之前判断提示词和 `extra`，并在条目的 `render(request, signal)` 之前再判断一次。声明的 `toOutputs` 通过 `importOne` 连同时长导入片段，所以素材库从不探测该片段。`wavDurationSec(bytes)` 为提供方插件从 PCM WAV 片段的头部读取时长：`data` 块的大小除以 `fmt ` 块的字节率，其他块按大小跳过；字节中没有位于至少 16 字节的 `fmt ` 块之后的完整 `data` 块时返回 null。
+本包通过声明合并声明 `PrimitiveTypes` 的原语行 `audio`：事实 `AudioModelFacts`（`modelId`），请求 `AudioRequest`（`prompt`、`seed` 和 `extra`），结果 `Promise<GeneratedAudio>`（字节、`mime: 'audio/wav'` 和 `durationSec`），没有条目字段。它在 `TaskMap` 中把任务 `t2a` 映射到该行。`@dv/generation` 的 `defineGeneration` 根据 `audio.generate` 的声明构建服务。一次调用用 `dvModels.resolve` 查找指定键的模型目录条目，读取它的事实，并用去掉首尾空白的提示词和 `extra` 值构建请求；空提示词以“The prompt is empty; write the text to speak or the sound to make.”被拒绝。条目的 `validateGenerationRequest(request)` 在写任何记录之前判断提示词和 `extra`，并在条目的 `render(request, signal)` 之前再判断一次。声明的 `toOutputs` 通过 `importOne` 连同时长导入片段，所以素材库从不探测该片段。
 
 | 文件 | 内容 |
 | --- | --- |
-| [`src/index.ts`](src/index.ts) | `dvAudioGenerate`：原语行 `audio` 和任务 `t2a`，类型 `AudioModelFacts`、`AudioRequest` 和 `GeneratedAudio`，`wavDurationSec`，以及 `audio.generate` 的声明（请求、存储的输出和摘要） |
+| [`src/index.ts`](src/index.ts) | `dvAudioGenerate`：原语行 `audio` 和任务 `t2a`，类型 `AudioModelFacts`、`AudioRequest` 和 `GeneratedAudio`，以及 `audio.generate` 的声明（请求、存储的输出和摘要） |
 | [`tests/audio-generate.spec.ts`](tests/audio-generate.spec.ts) | 一个 Loader 组合，含工具注册表、Project、ffmpeg、素材库、模型目录和本服务，对接一个假的 `t2a` 模型；它固定智能体读到的文字以及销毁时的移除 |
 
 -----

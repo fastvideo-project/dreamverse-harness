@@ -8,8 +8,9 @@
  */
 import type { ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
-import { wavDurationSec, type AudioModelFacts, type AudioRequest, type GeneratedAudio } from '@dv/audio-generate'
+import type { AudioModelFacts, AudioRequest, GeneratedAudio } from '@dv/audio-generate'
 import { backendErrorText, fetchUntimed } from '@dv/fastvideo-generation-client'
+import { wavDurationSec } from '@dv/ffmpeg'
 import type { ModelEntry } from '@dv/models'
 import { extraProblems, promptSkill, type SkillFile } from './entry-parts.ts'
 
@@ -153,7 +154,7 @@ async function generate(server: AudioServer, request: AudioRequest, signal?: Abo
  */
 export function audioEntry(model: string, served: ServedAudio, server: AudioServer): ModelEntry<'t2a'> {
   return {
-    modality: 'audio', task: 't2a', provider: 'fastvideo', model, description: served.description,
+    modality: 'audio', task: 't2a', provider: 'fastvideo', hosting: 'self-hosted', model, description: served.description,
     promptSkill: promptSkill(served.skill),
     async facts(): Promise<AudioModelFacts> {
       await checkServed(server)

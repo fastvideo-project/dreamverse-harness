@@ -24,6 +24,9 @@
       "path": "../audio-generate"
     },
     {
+      "path": "../ffmpeg"
+    },
+    {
       "path": "../models"
     }
   ]
