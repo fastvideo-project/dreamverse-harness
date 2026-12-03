@@ -378,3 +378,14 @@
               command: uvx
               args: [comfy-mcp@0.10.0]
               env: { COMFYUI_URL: http://127.0.0.1:8188 }
+
+# ChatGPT (Codex) sign-in in Settings. llm-pi-ai already registers the flow and route; this row lets the browser
+# reach that one flow and prefers the device-code method, which works from any browser.
+- insert:
+    - id: authorization-controller
+      name: '@deepseek-ai/dsh-api-authorization-controller'
+      config:
+        flows:
+          - llm-pi-ai/openai-codex
+        preferredOptions:
+          llm-pi-ai/openai-codex: device_code

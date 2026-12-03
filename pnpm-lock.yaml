@@ -2180,6 +2180,9 @@ importers:
 
   packages/bundle/dv:
     dependencies:
+      '@deepseek-ai/dsh-api-authorization-controller':
+        specifier: workspace:*
+        version: link:../../api/authorization-controller
       '@dv/api':
         specifier: workspace:*
         version: link:../../dv/api

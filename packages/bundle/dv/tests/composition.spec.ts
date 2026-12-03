@@ -117,6 +117,22 @@ describe('DreamVerse bundle composition', () => {
       ['dv_models_list', 'dv_models_select', 'dv_models_load', 'dv_models_unload', 'dv_models_status'].includes(tool.name))
     await expect(`${JSON.stringify(definitions, null, 2)}\n`).toMatchFileSnapshot('./expected/tools/model-controls.json')
   })
+  it('mounts the OpenAI Codex authorization controller by default with device-code preference', () => {
+    const patch = yaml.load(
+      readFileSync(fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)), 'utf8'),
+      { schema: entryListSchema },
+    ) as Array<{ insert?: Row[] }>
+    const row = patch.flatMap(entry => entry.insert ?? []).find(candidate => candidate.id === 'authorization-controller')
+    expect(row).toEqual({
+      id: 'authorization-controller',
+      name: '@deepseek-ai/dsh-api-authorization-controller',
+      config: {
+        flows: ['llm-pi-ai/openai-codex'],
+        preferredOptions: { 'llm-pi-ai/openai-codex': 'device_code' },
+      },
+    })
+  })
+
   it('mounts the reference nouns in the order character, location, style, on the host and in the browser', () => {
     const ids = insertRows().map(row => row.id)
     const nouns = ids.filter(id => /^dv-(ui-)?(character|location|style)$/.test(id))
