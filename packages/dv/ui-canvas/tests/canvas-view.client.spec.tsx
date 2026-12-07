@@ -739,17 +739,15 @@ describe('removing a node', () => {
     await runtime.dispose()
   })
 
-  it('opens the canvas menu on the empty canvas, whose Add node page makes a blank node of a creator at the click point', async () => {
+  it('opens the canvas menu on the empty canvas with Upload above the node creators, which make a blank node at the click point', async () => {
     const { runtime, view, node, server, canvasOf } = await mountCanvas()
     await waitFor(() => { node('g1') })
     const empty = createEvent.contextMenu(canvasOf(), { clientX: 700, clientY: 500 })
     fireEvent(canvasOf(), empty)
     const labels = (): Array<string | null> => within(menuOf(view)).getAllByRole('menuitem').map(item => item.textContent)
+    // The asset pool UI registers its empty image, video and audio nodes, listed right under Upload.
     expect([empty.defaultPrevented, menuOf(view).getAttribute('aria-label'), labels()])
-      .toEqual([true, zh['canvasMenu.label'], [zh['canvasMenu.upload'], `${zh['canvasMenu.addNode']}›`]])
-    fireEvent.click(within(menuOf(view)).getByRole('menuitem', { name: zh['canvasMenu.addNode'] }))
-    // The asset pool UI registers its empty image, video and audio nodes.
-    expect([menuOf(view).getAttribute('aria-label'), labels()]).toEqual([zh['canvasMenu.addLabel'], ['图片', '视频', '音频']])
+      .toEqual([true, zh['canvasMenu.label'], [zh['canvasMenu.upload'], '图片', '视频', '音频']])
     fireEvent.click(within(menuOf(view)).getByRole('menuitem', { name: '视频' }))
     expect(view.queryByRole('menu')).toBeNull()
     await waitFor(() => { expect(server.positionWrites.length).toBe(1) })

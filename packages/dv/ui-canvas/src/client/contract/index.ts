@@ -241,7 +241,7 @@ export interface NodeAction<N extends NodeView = NodeView> {
 }
 
 /**
- * One entry of the Add node page of the canvas's right-click menu: a write that makes a blank node, which the user fills
+ * One node entry of the canvas's right-click menu, under Upload: a write that makes a blank node, which the user fills
  * afterwards. The canvas runs the write as a canvas write and moves the new node to the point of the right click.
  * Registry `dvCanvas.creators`, keyed by `id`; the menu lists the entries by `order`.
  */

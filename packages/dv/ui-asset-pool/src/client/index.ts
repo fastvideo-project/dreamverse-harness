@@ -1,7 +1,7 @@
 /**
  * Browser half: register `dv-asset-pool` as a right-Sidebar tab type and its body; fill the canvas's picker slot at key
  * `assets` with the asset pool panel, whose tiles open the `dvMedia` preview; register the canvas node types of assets
- * and of blank nodes with their cards and editors, and the Add node entries of blank image, video and audio nodes;
+ * and of blank nodes with their cards and editors, and the canvas menu entries of blank image, video and audio nodes;
  * register the image, video and audio media types and their `dv.media.view` entries, because every asset enters a
  * project through `asset.import`; and export the asset pool panel for the workspace shell to render directly.
  *

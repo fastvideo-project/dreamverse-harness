@@ -163,16 +163,15 @@ describe('textCreator', () => {
     expect(creator.request(state(['未命名.md', '未命名-2.md'])).params).toMatchObject({ path: '未命名-3.md' })
   })
 
-  it('comes first on the canvas menu\'s Add node page, and writes the empty text node it names', async () => {
+  it('comes first among the canvas menu\'s node entries under Upload, and writes the empty text node it names', async () => {
     const { view, server, canvasOf, node } = await mountTexts()
     // The asset pool's entries read the page language, which the shell keeps in step with the locale.
     document.documentElement.lang = 'en-US'
     await waitFor(() => { node('tw1') })
     fireEvent.contextMenu(canvasOf(), { clientX: 600, clientY: 500 })
-    fireEvent.click(within(view.getByRole('menu')).getByRole('menuitem', { name: 'Add node' }))
     const items = within(view.getByRole('menu')).getAllByRole('menuitem')
-    expect(items.map(item => item.textContent)).toEqual(['Text', 'Image', 'Video', 'Audio'])
-    fireEvent.click(items[0] as HTMLElement)
+    expect(items.map(item => item.textContent)).toEqual(['Upload…', 'Text', 'Image', 'Video', 'Audio'])
+    fireEvent.click(items[1] as HTMLElement)
     await waitFor(() => {
       expect(server.writes.map(each => each.body)).toContainEqual(expect.objectContaining({
         operation: 'textnode.write', surface: 'canvas', params: { path: 'untitled.md', body: '', base_version: 0 },

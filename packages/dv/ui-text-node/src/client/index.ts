@@ -1,6 +1,6 @@
 /**
  * Browser half of the text node: the canvas node type `text`, whose nodes the host makes from `textnode.write` records,
- * with its card and editor, the Add node entry of an empty text node, the `@` mention kind `textnode`, and the History
+ * with its card and editor, the canvas menu entry of an empty text node, the `@` mention kind `textnode`, and the History
  * row of `textnode.` records.
  *
  * @module @dv/ui-text-node/client
@@ -50,7 +50,7 @@ export function untitledPath(state: WireState, base: string): string {
 }
 
 /**
- * The Add node entry of an empty text node: version 1 of a new path with an empty body, which the user writes in the
+ * The canvas menu entry of an empty text node: version 1 of a new path with an empty body, which the user writes in the
  * node's editor.
  * @param t - the dictionary of the namespace.
  * @returns the creator.

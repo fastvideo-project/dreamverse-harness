@@ -7,18 +7,17 @@
  * the canvas draws the new box at once and drops it again when the write is refused. A node's right-click menu, the
  * trash button of its editor, and Delete or Backspace on the selected node remove it from the canvas with one
  * `canvas.node_remove` record after the user confirms. A right click on the empty canvas opens the canvas's menu:
- * Upload imports local files as canvas imports with their nodes at the click point, and Add node opens a page of the
- * registered node creators (`dvCanvas.creators`), whose write makes a blank node that the canvas moves to the click
- * point. F2 on the selected node, its menu's Rename item, or a click on
- * the editor's title renames the node with one `canvas.node_rename` record, drawn at once the same way; a node whose
- * type has `rename` writes that type's request instead, which renames the item the node shows. A double click
- * on a node whose type has `open` runs it instead of opening the editor, and while a node whose entry declares `uses`
- * is selected, the nodes it uses wear an accent outline with a glow and the other nodes and edges fade. The toolbar's
- * add button opens the menu of the registered `AddMenuSection`s, whose picked item selects the node that shows it or
- * writes the item's request and selects the new node. The viewport is view state, stored per project through
- * `/api/dv/canvas/layout`. The opened versions are kept per project in `localStorage` for the unseen dot. Colors come
- * from the `--dv-*` theme variables that `@dv/ui-shell` defines and from each type's `color`. The canvas names no node
- * type.
+ * Upload imports local files as canvas imports with their nodes at the click point, and under it each registered node
+ * creator (`dvCanvas.creators`) makes a blank node with its write, which the canvas moves to the click point. F2 on the
+ * selected node, its menu's Rename item, or a click on the editor's title renames the node with one
+ * `canvas.node_rename` record, drawn at once the same way; a node whose type has `rename` writes that type's request
+ * instead, which renames the item the node shows. A double click on a node whose type has `open` runs it instead of
+ * opening the editor, and while a node whose entry declares `uses` is selected, the nodes it uses wear an accent
+ * outline with a glow and the other nodes and edges fade. The toolbar's add button opens the menu of the registered
+ * `AddMenuSection`s, whose picked item selects the node that shows it or writes the item's request and selects the new
+ * node. The viewport is view state, stored per project through `/api/dv/canvas/layout`. The opened versions are kept
+ * per project in `localStorage` for the unseen dot. Colors come from the `--dv-*` theme variables that `@dv/ui-shell`
+ * defines and from each type's `color`. The canvas names no node type.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
@@ -321,7 +320,7 @@ export function CanvasView(
   // The node whose right-click menu is open, at the click point in px from the canvas's top-left corner.
   const [menu, setMenu] = useState<{ node: string; x: number; y: number } | null>(null)
   // The empty canvas's right-click menu: the click point in px, the canvas point under it, and the page it shows.
-  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number; point: NodeSpot; page: 'root' | 'add' } | null>(null)
+  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number; point: NodeSpot } | null>(null)
   // The file chooser of the menu's Upload item, and the canvas point its files go to.
   const uploadInput = useRef<HTMLInputElement | null>(null)
   const uploadPoint = useRef<NodeSpot | null>(null)
@@ -350,7 +349,7 @@ export function CanvasView(
   const autoFit = useRef(false)
   // Imported or dropped assets waiting for their node to appear, with the canvas point they were dropped at.
   const pendingDrops = useRef(new Map<string, NodeSpot>())
-  // Nodes that the menu's Add node created, by node ID, waiting to appear, with the canvas point of the right click.
+  // Nodes that the menu's node entries created, by node ID, waiting to appear, with the canvas point of the right click.
   const pendingNodes = useRef(new Map<string, NodeSpot>())
   const [dragOver, setDragOver] = useState(false)
   // The node the user last dragged or dropped is drawn above the others.
@@ -928,7 +927,7 @@ export function CanvasView(
     if (target.closest('[role="toolbar"], [role="menu"], [role="alert"]') !== null) return
     event.preventDefault()
     setMenu(null)
-    setCanvasMenu({ ...at, point: pointAt(event, event.currentTarget), page: 'root' })
+    setCanvasMenu({ ...at, point: pointAt(event, event.currentTarget) })
   }
   /**
    * Import local files as canvas imports, which put each asset on the canvas, and move each new node to a point that
@@ -1196,22 +1195,16 @@ export function CanvasView(
   }
   const menuNode = menu === null ? undefined : graph?.nodes.find(node => node.id === menu.node)
   /**
-   * The items of the empty canvas's menu: Upload and Add node on its first page, the node creators by `order` on the
-   * Add node page.
+   * The items of the empty canvas's menu: Upload, then the node creators by `order`.
    * @param open - the open menu.
    * @returns the items, top first.
    */
-  const canvasMenuItems = (open: NonNullable<typeof canvasMenu>): NodeMenuItem[] => {
-    if (open.page === 'add') {
-      return descriptors.creators.toSorted((a, b) => a.order - b.order).map(creator => ({
-        id: creator.id, label: creator.label(), run: () => { setCanvasMenu(null); createNode(creator, open.point) },
-      }))
-    }
-    return [
-      { id: 'upload', label: t('canvasMenu.upload'), run: () => { setCanvasMenu(null); uploadPoint.current = open.point; uploadInput.current?.click() } },
-      { id: 'add', label: t('canvasMenu.addNode'), opensPage: true, disabled: descriptors.creators.length === 0, run: () => { setCanvasMenu({ ...open, page: 'add' }) } },
-    ]
-  }
+  const canvasMenuItems = (open: NonNullable<typeof canvasMenu>): NodeMenuItem[] => [
+    { id: 'upload', label: t('canvasMenu.upload'), run: () => { setCanvasMenu(null); uploadPoint.current = open.point; uploadInput.current?.click() } },
+    ...descriptors.creators.toSorted((a, b) => a.order - b.order).map(creator => ({
+      id: creator.id, label: creator.label(), run: () => { setCanvasMenu(null); createNode(creator, open.point) },
+    })),
+  ]
   /** The props that the editor of the open node and the stacked editor share. */
   const sharedEditorProps = (shown: NonNullable<typeof graph>, node: CanvasNode, close: () => void) => {
     const view = viewFor(node)
@@ -1252,8 +1245,8 @@ export function CanvasView(
       {canvasMenu !== null
         ? (
           <NodeMenu
-            key={`canvas:${canvasMenu.page}@${String(canvasMenu.x)},${String(canvasMenu.y)}`} at={canvasMenu} area={area}
-            items={canvasMenuItems(canvasMenu)} label={t(canvasMenu.page === 'add' ? 'canvasMenu.addLabel' : 'canvasMenu.label')} menuRef={menuRef}
+            key={`canvas@${String(canvasMenu.x)},${String(canvasMenu.y)}`} at={canvasMenu} area={area}
+            items={canvasMenuItems(canvasMenu)} label={t('canvasMenu.label')} menuRef={menuRef}
           />
         )
         : null}

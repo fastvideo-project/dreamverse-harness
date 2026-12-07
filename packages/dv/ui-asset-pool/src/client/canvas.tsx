@@ -31,7 +31,7 @@ type BlankMedia = 'image' | 'video' | 'audio'
 const BLANK_MEDIA: readonly BlankMedia[] = ['image', 'video', 'audio']
 
 /**
- * The copy of each media type of blank nodes: the Add node item, the node's title, its upload button, the heading of its
+ * The copy of each media type of blank nodes: the canvas menu entry, the node's title, its upload button, the heading of its
  * editor's composer, and the note of an editor whose media type has no generation.
  */
 const BLANK_WORDING: Record<BlankMedia, Record<'item' | 'title' | 'upload' | 'generate' | 'none', () => string>> = {
@@ -83,7 +83,7 @@ export function startingModel(models: readonly WireModelEntry[], media: BlankMed
   return usable.find(entry => entry.task.startsWith('t2')) ?? usable[0]
 }
 
-/** The Add node entries of blank image, video and audio nodes, after the text node's entry. */
+/** The canvas menu entries of blank image, video and audio nodes, after the text node's entry. */
 export const assetCreators: readonly NodeCreator[] = BLANK_MEDIA.map((media, index) => ({
   id: `${ID}:${media}`,
   label: BLANK_WORDING[media].item,

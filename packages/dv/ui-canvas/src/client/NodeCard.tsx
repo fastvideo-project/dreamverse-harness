@@ -317,8 +317,6 @@ export interface NodeMenuItem {
   danger?: boolean
   /** The key that does the same on the selected node: the glyph at the item's end and its `aria-keyshortcuts`. */
   shortcut?: { glyph: string; keys: string }
-  /** The item opens another page of the menu: a chevron at its end and `aria-haspopup`. */
-  opensPage?: boolean
   disabled?: boolean
   run: () => void
 }
@@ -366,13 +364,12 @@ export function NodeMenu({ at, area, items, label, menuRef }: NodeMenuProps): Re
       {items.map(item => (
         <button
           key={item.id} type="button" role="menuitem" className="dv-canvas-btn" disabled={item.disabled}
-          aria-keyshortcuts={item.shortcut?.keys} aria-haspopup={item.opensPage === true ? 'menu' : undefined}
+          aria-keyshortcuts={item.shortcut?.keys}
           style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%', height: 32, padding: '0 10px', border: 'none', borderRadius: 'var(--dv-radius-md)', fontFamily: 'inherit', fontSize: 13, lineHeight: '20px', textAlign: 'left', cursor: item.disabled === true ? 'default' : 'pointer', opacity: item.disabled === true ? 0.6 : 1, color: item.danger === true ? 'var(--dv-danger)' : 'var(--dv-text)' }}
           onClick={item.run}
         >
           <span style={{ flex: 1 }}>{item.label}</span>
           {item.shortcut === undefined ? null : <span aria-hidden="true" style={{ ...mono, fontSize: 12, color: 'var(--dv-text-2)' }}>{item.shortcut.glyph}</span>}
-          {item.opensPage === true ? <span aria-hidden="true" style={{ fontSize: 14, color: 'var(--dv-text-2)' }}>›</span> : null}
         </button>
       ))}
     </div>
