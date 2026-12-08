@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SettingsRootComponentProps } from '../src/client/shell-contract.ts'
@@ -52,6 +54,7 @@ function mount({
     { id: 'welcome', order: -100 },
     { id: 'credential', order: 0 },
   ],
+  section,
 }: {
   wide?: boolean
   dictionary?: typeof en | typeof zh
@@ -61,6 +64,7 @@ function mount({
   mainView?: boolean
   rows?: Row[]
   steps?: Step[]
+  section?: ReactNode
 } = {}) {
   // Mutable row source standing in for the bound useSections hook; bump()
   // plays a ledger change through the same observable contract.
@@ -71,7 +75,7 @@ function mount({
   const reconnect = vi.fn()
   const renderSlot = vi.fn(
     ((key: string, _owner: unknown, opts?: { only?: string; fallback?: import('react').ReactNode }) => {
-      if (key === 'settings.section') return <div data-testid={`section-${opts?.only ?? 'all'}`} />
+      if (key === 'settings.section') return section ?? <div data-testid={`section-${opts?.only ?? 'all'}`} />
       return SEAT_CONTENT[key] ?? opts?.fallback
     }) as SettingsRootComponentProps['renderSlot'],
   )
@@ -291,13 +295,15 @@ describe('SettingsPanel close paths', () => {
     await vi.waitFor(() => { expect(document.activeElement).toBe(trigger) })
   })
 
-  it('closes via a mask click and restores trigger focus', async () => {
+  it('has no outside-click mask, so clicking around the panel keeps it open', () => {
     mount()
-    const trigger = openPanel()
+    openPanel()
     const dialog = screen.getByRole('dialog')
-    fireEvent.click(dialog.parentElement!.firstElementChild!)
-    expect(screen.queryByRole('dialog')).toBeNull()
-    await vi.waitFor(() => { expect(document.activeElement).toBe(trigger) })
+    // The panel is the outermost layer: nothing sits between it and the portal parent to catch a click.
+    expect(dialog.parentElement?.querySelector('[aria-hidden="true"][class*="mask"]')).toBeNull()
+    fireEvent.click(dialog.parentElement!)
+    fireEvent.click(document.body)
+    expect(screen.getByRole('dialog')).toBeTruthy()
   })
 
   it('closes via document-level Escape, restores trigger focus, and unhooks the listener', async () => {
@@ -312,6 +318,149 @@ describe('SettingsPanel close paths', () => {
     openPanel()
     fireEvent.keyDown(document, { key: 'Enter' })
     expect(screen.getByRole('dialog')).toBeTruthy()
+  })
+
+  it('keeps Tab and Shift+Tab focus inside the open panel', () => {
+    mount()
+    const trigger = openPanel()
+    const dialog = screen.getByRole('dialog')
+    const controls = [...dialog.querySelectorAll<HTMLElement>('button')]
+    const first = controls[0]!
+    const last = controls.at(-1)!
+    // jsdom has no sequential focus navigation, so each press observes only the panel's own focus move.
+    const press = (shiftKey = false) => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Tab', shiftKey })
+    last.focus()
+    expect(press()).toBe(false)
+    expect(document.activeElement).toBe(first)
+    expect(press(true)).toBe(false)
+    expect(document.activeElement).toBe(last)
+    // A control the panel covers, such as the Settings trigger, hands Tab back to the panel.
+    trigger.focus()
+    expect(press()).toBe(false)
+    expect(document.activeElement).toBe(first)
+    first.blur()
+    expect(document.activeElement).toBe(document.body)
+    expect(press(true)).toBe(false)
+    expect(document.activeElement).toBe(last)
+  })
+
+  it('leaves Tab inside another modal dialog and between middle controls to the browser', () => {
+    mount()
+    openPanel()
+    const controls = [...screen.getByRole('dialog').querySelectorAll<HTMLElement>('button')]
+    controls[1]!.focus()
+    expect(fireEvent.keyDown(controls[1]!, { key: 'Tab' })).toBe(true)
+    expect(document.activeElement).toBe(controls[1])
+    const nested = document.createElement('div')
+    nested.setAttribute('role', 'dialog')
+    nested.setAttribute('aria-modal', 'true')
+    const field = document.createElement('input')
+    nested.append(field)
+    document.body.append(nested)
+    field.focus()
+    expect(fireEvent.keyDown(field, { key: 'Tab' })).toBe(true)
+    expect(document.activeElement).toBe(field)
+    nested.remove()
+  })
+
+  it('leaves Tab and Shift+Tab on a body-portaled menu row to the menu', () => {
+    const onSelect = vi.fn()
+    // A section's switcher, like the Plugins preset switcher, portals its list to document.body outside the panel.
+    function SwitcherSection() {
+      const [open, setOpen] = useState(false)
+      return (
+        <Menu open={open} portal autoFocus onClose={() => { setOpen(false) }}
+          items={[{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }]}
+          onSelect={(id) => { onSelect(id); setOpen(false) }}
+          anchor={<button type="button" onClick={() => { setOpen(true) }}>Switch</button>} />
+      )
+    }
+    mount({ section: <SwitcherSection /> })
+    openPanel()
+    const switcher = screen.getByRole('button', { name: 'Switch' })
+    fireEvent.click(switcher)
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Alpha' }), { key: 'Tab' })
+    expect(onSelect).toHaveBeenCalledWith('a')
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(switcher)
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Alpha' }), { key: 'Tab', shiftKey: true })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(switcher)
+    expect(onSelect).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['a disclosure summary', <details><summary>Custom</summary><p>help</p></details>],
+    ['a details element without a summary', <details><p>help</p></details>],
+    ['an iframe', <iframe title="frame" />],
+    ['an audio element with controls', <audio controls />],
+    ['a video element with controls', <video controls />],
+  ])('leaves Tab toward %s as the panel\'s last control to the browser', (_name, last) => {
+    mount({ section: <><button type="button">Load</button>{last}<button type="button" tabIndex={-1}>Skipped</button></> })
+    openPanel()
+    const load = screen.getByRole('button', { name: 'Load' })
+    load.focus()
+    expect(fireEvent.keyDown(load, { key: 'Tab' })).toBe(true)
+    expect(document.activeElement).toBe(load)
+  })
+
+  // jsdom has no checkVisibility, so these cases exercise the computed-style fallback.
+  it.each([
+    ['a disabled fieldset', <fieldset disabled><button type="button">Inside</button></fieldset>],
+    ['a display:none ancestor', <div style={{ display: 'none' }}><button type="button">Inside</button></div>],
+    ['a visibility:hidden ancestor', <div style={{ visibility: 'hidden' }}><button type="button">Inside</button></div>],
+  ])('wraps Tab past a control inside %s, which the browser skips', (_name, skipped) => {
+    mount({ section: <><button type="button">Save</button>{skipped}</> })
+    openPanel()
+    const save = screen.getByRole('button', { name: 'Save' })
+    save.focus()
+    expect(fireEvent.keyDown(save, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(screen.getByRole('dialog').querySelector('button'))
+  })
+
+  it('wraps Tab from a closed details summary past the content it hides', () => {
+    mount({ section: <details><summary>More</summary><button type="button">Inside</button></details> })
+    openPanel()
+    const summary = screen.getByText('More')
+    summary.focus()
+    expect(fireEvent.keyDown(summary, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(screen.getByRole('dialog').querySelector('button'))
+  })
+
+  it('wraps Tab past a control that checkVisibility reports as unrendered', () => {
+    mount({ section: <><button type="button">Save</button><button type="button">Unrendered</button></> })
+    openPanel()
+    const unrendered = screen.getByRole('button', { name: 'Unrendered' })
+    unrendered.checkVisibility = () => false
+    const save = screen.getByRole('button', { name: 'Save' })
+    save.focus()
+    expect(fireEvent.keyDown(save, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(screen.getByRole('dialog').querySelector('button'))
+  })
+
+  it('leaves Tab to the browser while the panel has no reachable control', () => {
+    mount()
+    openPanel()
+    const close = screen.getByRole('button', { name: 'Close' })
+    screen.getByRole('dialog').setAttribute('inert', '')
+    expect(fireEvent.keyDown(close, { key: 'Tab' })).toBe(true)
+    expect(document.activeElement).toBe(close)
+  })
+
+  it('leaves a Tab dispatched while the panel unmounts to the browser', () => {
+    let tabDuringTeardown: boolean | undefined
+    // React detaches the panel ref before its children's layout cleanups and before the panel's keydown listener is removed.
+    function TeardownTab() {
+      useLayoutEffect(() => () => {
+        tabDuringTeardown = document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      }, [])
+      return null
+    }
+    mount({ section: <TeardownTab /> })
+    openPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(tabDuringTeardown).toBe(true)
   })
 
   it('lands focus on the close button when the dialog opens', () => {

@@ -1,10 +1,11 @@
 /**
  * The Canvas component of DreamVerse as the `dvCanvasNodes` Cordis service: the node list of a project. The `canvas`
- * slice holds every node with its kind, name, versions and position, and the reducer rebuilds it from the records up to
- * the current position, so undo, redo and History cover every change to a node. The service owns three operations:
- * `canvas.node_position`, which moves or resizes one node, `canvas.node_remove`, which takes nodes off the canvas, and
- * `canvas.node_rename`, which names one node; `dvProject` turns them into the agent tools `dv_canvas_node_position`,
- * `dv_canvas_node_remove` and `dv_canvas_node_rename`, which work whether or not a canvas is open.
+ * slice holds every node with its kind, name, versions, current version and position, and the reducer rebuilds it from
+ * the records up to the current position, so undo, redo and History cover every change to a node. The service owns four
+ * operations: `canvas.node_position`, which moves or resizes one node, `canvas.node_remove`, which takes nodes off the
+ * canvas, `canvas.node_rename`, which names one node, and `canvas.node_current`, which makes one version of a node its
+ * current version; `dvProject` turns them into the agent tools `dv_canvas_node_position`, `dv_canvas_node_remove`,
+ * `dv_canvas_node_rename` and `dv_canvas_node_current`, which work whether or not a canvas is open.
  *
  * A producer names its operations through the service, inside `ctx.inject(['dvCanvasNodes'], …)`, so it loads without
  * this package: `registerMaker` for the operations whose records make nodes, `registerPlacement` for the operation that
@@ -16,7 +17,7 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import z from '@deepseek-ai/schemastery'
 import { ProjectError, toolNameOf, type OperationResult, type OperationSpec, type ProjectState } from '@dv/project'
-import { canvasReducer, NAME_MAX, NODE_POSITION, NODE_REMOVE, NODE_RENAME, nodeName } from './reducer.ts'
+import { canvasReducer, NAME_MAX, NODE_CURRENT, NODE_POSITION, NODE_REMOVE, NODE_RENAME, nodeName } from './reducer.ts'
 import type { AssetPlacement, NodeId, NodeMaker } from './types.ts'
 
 export type * from './types.ts'
@@ -36,7 +37,7 @@ export const Config: z<Config> = z.object({})
 
 const POSITION_FIELDS = ['x', 'y', 'width', 'height'] as const
 
-/** The Canvas service: the component, the reducer, `canvas.node_position`, `canvas.node_remove`, and the producers' registrations. */
+/** The Canvas service: the component, the reducer, the four `canvas.*` operations, and the producers' registrations. */
 export default class DvCanvasNodes extends Service {
   static inject = ['dvProject']
   static Config = Config
@@ -55,12 +56,14 @@ export default class DvCanvasNodes extends Service {
       renameOperation: (kind: string) =>
         [...this.makers.values()].find(maker => maker.kind === kind && maker.renameOperation !== undefined)?.renameOperation,
       size: (kind: string) => [...this.makers.values()].find(maker => maker.kind === kind)?.size,
+      choosesCurrent: (kind: string) => [...this.makers.values()].some(maker => maker.kind === kind && maker.chooseCurrent === true),
     }
     ctx.effect(() => ctx.dvProject.registerComponent('canvas'), 'dvCanvasNodes component')
     ctx.effect(() => ctx.dvProject.registerReducer('canvas', canvasReducer(registered)), 'dvCanvasNodes reducer')
     ctx.effect(() => ctx.dvProject.registerOperation(positionOperation()), `dvCanvasNodes ${NODE_POSITION}`)
     ctx.effect(() => ctx.dvProject.registerOperation(removeOperation()), `dvCanvasNodes ${NODE_REMOVE}`)
     ctx.effect(() => ctx.dvProject.registerOperation(renameOperation(registered.renameOperation)), `dvCanvasNodes ${NODE_RENAME}`)
+    ctx.effect(() => ctx.dvProject.registerOperation(currentOperation(registered.choosesCurrent)), `dvCanvasNodes ${NODE_CURRENT}`)
   }
 
   /**
@@ -242,6 +245,63 @@ function renameOperation(renamedBy: (kind: string) => string | undefined): Opera
       }
       if (name === node.name) {
         throw new ProjectError('invalid_params', name === null ? 'The node has no name to clear.' : `The node is already named "${name}".`)
+      }
+      return Promise.resolve()
+    },
+    execute: (): Promise<OperationResult> => Promise.resolve({ outputs: [] }),
+  }
+}
+
+/**
+ * `canvas.node_current`: make one version of a node its current version, the one whose output a timeline should use.
+ * Before any record, it refuses an unknown node, a node of a kind whose maker does not set `chooseCurrent`, a record
+ * that is not a version of the node, the current version, a version that failed, was cancelled or has not finished,
+ * and any choice while a version of the node is pending or running, so that a version finishing later stays current.
+ * @param choosable - whether the maker of a kind sets `chooseCurrent`.
+ * @returns the operation.
+ */
+function currentOperation(choosable: (kind: string) => boolean): OperationSpec {
+  return {
+    name: NODE_CURRENT,
+    component: 'canvas',
+    version: '1',
+    label: { zh: '设为当前版本', en: 'Set current version' },
+    description: 'Make one finished version of a shot, image or audio node its current version. Each node lists its '
+      + 'versions, oldest first, and its current version under canvas in dv_proj_state: the newest finished version, unless '
+      + 'a later call of this tool chose another. When you put a node\'s video or audio on a timeline, use the output of its current version. Call this '
+      + 'only when the user asks for another version of a node, and not while a version of the node renders. A new version '
+      + 'that finishes later becomes current. Clips already on a timeline do not change. Works whether or not the user has '
+      + 'a canvas open. The change is a step of the project history, so dv_proj_undo reverts it.',
+    params: {
+      node: { type: 'string', required: true, description: 'The node ID, as dv_proj_state or dv_canvas_read lists it.' },
+      version: { type: 'string', required: true, description: 'The record ID of the version, one of the node\'s versions as dv_proj_state lists them.' },
+    },
+    inputs: {},
+    outputs: [],
+    deterministic: false,
+    resource: 'none',
+    summarize: record => `made ${String(record.params['version'])} the current version of node ${String(record.params['node'])}`,
+    precondition: (request, state): Promise<void> => {
+      const id = brandString<NodeId>(String(request.params['node']))
+      const node = state.components.canvas.nodes[id]
+      if (node === undefined) throw new ProjectError('invalid_params', `The canvas has no node ${id}. Its nodes are: ${knownNodes(state)}.`)
+      if (!choosable(node.kind)) {
+        throw new ProjectError('invalid_params', `Node ${id} is of kind ${node.kind}, whose newest finished version is always current.`)
+      }
+      const version = String(request.params['version'])
+      if (!node.versions.some(each => each === version)) {
+        throw new ProjectError('invalid_params', `${version} is not a version of node ${id}; its versions are: ${node.versions.join(', ')}.`)
+      }
+      if (version === node.current) throw new ProjectError('invalid_params', `${version} is already the current version of node ${id}.`)
+      const statusOf = (record: string): string | undefined => state.components.proj.records.find(each => each.id === record)?.status
+      const rendering = node.versions.find(each => statusOf(each) === 'pending' || statusOf(each) === 'running')
+      if (rendering !== undefined) {
+        throw new ProjectError('invalid_params', `Version ${rendering} of node ${id} is still rendering; choose the current version after it finishes.`)
+      }
+      const status = statusOf(version)
+      if (status !== 'done') {
+        // A version that is neither done nor rendering failed or was cancelled.
+        throw new ProjectError('invalid_params', `Version ${version} of node ${id} ${status === 'failed' ? 'failed' : 'was cancelled'}, so it cannot be current.`)
       }
       return Promise.resolve()
     },

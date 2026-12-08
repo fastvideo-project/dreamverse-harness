@@ -21,7 +21,7 @@ export function nodeOfRecord(state: WireState, record: string | undefined): stri
  * an asset is the node that shows it, else the node that has the record that created it as an earlier version. An asset
  * of a node without a name, or of no node, has one part, its own name. Of a node with a name, the main asset has one
  * part, the node's name: the main asset is the placed asset of a placement node, else the first output of the node's
- * newest version that has outputs. Every other asset of the node, such as an earlier take or a second output, has two
+ * current version. Every other asset of the node, such as another take or a second output, has two
  * parts, the node's name and then its own, so two assets of one node never show the same name.
  * @param state - a project state.
  * @param asset - an asset of the project.
@@ -32,9 +32,7 @@ export function assetLabelParts(state: WireState, asset: Pick<Asset, 'id' | 'nam
   const id = canvas.assets[asset.id] ?? nodeOfRecord(state, asset.created_by ?? undefined)
   const node = id === null ? undefined : canvas.nodes[id]
   if (node === undefined || node.name === null) return [asset.name]
-  const newest = node.versions.map(version => proj.records.find(record => record.id === version))
-    .findLast(record => record?.outputs[0] !== undefined)
-  const main = node.asset ?? newest?.outputs[0]
+  const main = node.asset ?? proj.records.find(record => record.id === node.current)?.outputs[0]
   return main === asset.id ? [node.name] : [node.name, asset.name]
 }
 

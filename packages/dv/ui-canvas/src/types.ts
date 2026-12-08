@@ -9,13 +9,15 @@
 /**
  * One card as the agent reads it: its node and its box in canvas units, with y growing downward. `x` and `y` are the
  * top-left corner of the node, the top of its caption; `width` and `height` are its frame, below the caption. `shown`
- * is the record of the version on show, and `versions` counts the node's versions.
+ * is the record of the version on show, `current` the record of the node's current version (null while no version has
+ * finished), and `versions` counts the node's versions.
  */
 export type CanvasCard = {
   id: string
   type: string
   title: string
   shown: string
+  current: string | null
   versions: number
   x: number
   y: number

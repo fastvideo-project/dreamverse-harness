@@ -2,9 +2,11 @@
  * The project canvas: a pan-and-zoom surface that draws the nodes of the registered node types in the canvas chrome (a
  * caption above a frame) around each type's `dv.canvas.card` body; a click selects a node, and a double click opens its
  * editor panel, which grows out of the node and shrinks back into it (`@dv/ui-kit/zoom.ts`). Every node sits at the
- * position of the canvas's node list, with its type's default size where the stored size is null. The end of a drag or
- * of a resize from a resize handle of the selected node writes one `canvas.node_position` record, so undo reverts it;
- * the canvas draws the new box at once and drops it again when the write is refused. A node's right-click menu, the
+ * position of the canvas's node list, with its type's default size where the stored size is null, and shows the
+ * version that the node list's `shown` names: the newest in any status, or the version chosen as current later. The
+ * end of a drag or of a resize from a resize handle of the selected node writes one `canvas.node_position` record, so
+ * undo reverts it; the canvas draws the new box at once and drops it again when the write is refused. A node's
+ * right-click menu, the
  * trash button of its editor, and Delete or Backspace on the selected node remove it from the canvas with one
  * `canvas.node_remove` record after the user confirms. A right click on the empty canvas opens the canvas's menu:
  * Upload imports local files as canvas imports with their nodes at the click point, and under it each registered node
@@ -98,6 +100,8 @@ const NODE_REMOVE = 'canvas.node_remove'
 /** The operation that names a node, and the longest name it takes, in characters. */
 const NODE_RENAME = 'canvas.node_rename'
 const NAME_MAX = 80
+/** The operation that makes one version of a node its current version. */
+const NODE_CURRENT = 'canvas.node_current'
 /** The zoom below which F2 renames a node in its editor, because the caption is too small to type in. */
 const CAPTION_RENAME_ZOOM = 0.5
 /** The zoom ref of a stacked editor, which opens and closes without the zoom transition. */
@@ -1214,6 +1218,9 @@ export function CanvasView(
       actions: actionsFor(view), project: projectId, session, t, hosts: hostsOf(close), area, renderSlot, renderFactorySlot,
       onAcceptStale: (record: string) => { void run(() => client.acceptStale(projectId, record, 'canvas', session)) },
       onRemove: () => { removeNode(node) },
+      onSetCurrent: (version: string) => run(() => client.runOperation(canvasRequest({
+        operation: NODE_CURRENT, params: { node: node.id, version }, intent: `make version ${String(node.versions.indexOf(version) + 1)} of ${node.title} current`,
+      }))),
       rename: renaming?.place === 'editor' && renaming.node === node.id ? { ...renameField(node), hint: t('node.renameHint') } : null,
       onRename: () => { setRenaming({ node: node.id, place: 'editor' }) },
       onClose: close,

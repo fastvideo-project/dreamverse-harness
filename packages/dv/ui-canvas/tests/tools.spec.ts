@@ -143,10 +143,10 @@ function messageOf(result: Awaited<ReturnType<typeof call>>): string | null {
 
 /** A drawn card of 208 × 130 at (x, y). */
 function card(id: string, x: number, y: number): CanvasCard {
-  return { id, type: 'text', title: id, shown: id, versions: 1, x, y, width: 208, height: 130, rendering: false }
+  return { id, type: 'text', title: id, shown: id, current: id, versions: 1, x, y, width: 208, height: 130, rendering: false }
 }
 
-const CARDS = [card('a', 0, 0), { ...card('b', 240, 0), shown: 'b2', versions: 2 }]
+const CARDS = [card('a', 0, 0), { ...card('b', 240, 0), shown: 'b2', current: 'b2', versions: 2 }]
 const NO_PROJECT = 'This conversation has no project yet: call dv_proj_create first.'
 const NO_CANVAS = 'No open canvas shows project p1. Ask the user to open the canvas of this project, then call '
   + 'dv_canvas_read again; dv_proj_state lists the canvas nodes with their positions.'
@@ -257,7 +257,8 @@ describe('dv_canvas_read', () => {
     const { ctx } = await start()
     expect(ctx.tools.schemas().find(tool => tool.name === 'dv_canvas_read')?.description).toBe('Read the canvas of this project '
       + 'that the user has open: every node with its id, type, title (its name when it has one), versions (how many versions '
-      + 'it holds) and shown (the record of the version it shows), its box (x and y of the top-left corner of the node; '
+      + 'it holds), shown (the record of the version it shows) and current (the record of its current version, whose output '
+      + 'a timeline uses; null while no version has finished), its box (x and y of the top-left corner of the node; '
       + 'width and height of its frame, which sits below a 20-unit caption, so the node spans y to y + 20 + height; canvas '
       + 'units, y grows downward), and rendering: true while the shown version is still being generated. To redo or change '
       + 'a node\'s content, pass based_on with the shown id. To move or resize a node, call dv_canvas_node_position; to '

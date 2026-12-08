@@ -25,12 +25,12 @@ describe('assetLabel', () => {
     expect(labels()).toEqual(['ref.png', 'shot1.mp4', 'shot2.mp4', 'old.mp4', 'imported.mp4', 'lost.mp4'])
     if (nodes['g1'] !== undefined) nodes['g1'].name = '雨夜'
     if (nodes['g2'] !== undefined) nodes['g2'].name = '转身'
-    // g1's newest version g3 is still running, so shot1.mp4 of its version g1 stays its main asset.
+    // g1's newest version g3 is still running, so its current version is g1, whose shot1.mp4 is its main asset.
     expect(labels()).toEqual(['ref.png', '雨夜', '转身', '雨夜 · old.mp4', 'imported.mp4', 'lost.mp4'])
     expect(assetLabel(state, state.assets.find(entry => entry.id === 'shot1-last.png') ?? old)).toBe('雨夜 · shot1-last.png')
     expect([assetLabelParts(state, old), assetLabelParts(state, imported)]).toEqual([['雨夜', 'old.mp4'], ['imported.mp4']])
     // A placement node's main asset is its placed asset.
-    nodes['p1'] = { kind: 'asset', name: '参考图', versions: ['u1'], asset: 'placed.png', position: { x: 0, y: 0, width: null, height: null } }
+    nodes['p1'] = { kind: 'asset', name: '参考图', versions: ['u1'], current: 'u1', shown: 'u1', asset: 'placed.png', position: { x: 0, y: 0, width: null, height: null } }
     assets['placed.png'] = 'p1'
     expect(assetLabel(state, asset('placed.png', 'image/png', 'u1'))).toBe('参考图')
   })

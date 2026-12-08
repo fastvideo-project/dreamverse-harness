@@ -2,7 +2,7 @@
  * The chrome of one canvas node on the `--dv-*` theme variables: a caption above a frame. The caption is one line with
  * the title, or the name field while the node is renamed, the unseen dot, the stale tag, the version count of a node
  * with several versions, and `meta`. The frame is a rounded outline that wears the selection ring and holds the
- * `dv.canvas.card` body, which paints its own fill, or, for a node whose newest version failed, the failed words and
+ * `dv.canvas.card` body, which paints its own fill, or, for a node whose shown version failed, the failed words and
  * actions on the card surface. While the selected node uses other nodes, each of them has an accent outline with a glow
  * and every other node fades. A node with several versions has two offset frames behind its frame. The selected node is
  * drawn above the others, has a resize handle at each corner and an invisible one along each edge of its frame, above
@@ -112,7 +112,7 @@ export interface NodeCardProps {
   onResizeDown: (handle: ResizeHandle, event: ReactPointerEvent<HTMLElement>) => void
   /** The body: the `dv.canvas.card` entry of the node's type. */
   body: ReactNode
-  /** For a node whose newest version failed, the actions that show on it; empty when the canvas is read-only. */
+  /** For a node whose shown version failed, the actions that show on it; empty when the canvas is read-only. */
   failedActions: readonly NodeAction[]
   /** The action whose rerun the node waits for, whose button reads the running words; null for none. */
   rerunningAction: string | null

@@ -2,21 +2,30 @@
  * The reducer of the `canvas` slice. It reads every record of the chain, oldest first, and applies the first rule that
  * matches:
  * 1. a record whose `based_on` is a version of node N becomes the newest version of N, unless its operation is one of
- *    the canvas's own (`canvas.node_position`, `canvas.node_remove`, `canvas.node_rename`), a placement's, or a maker's
- *    of another kind; when N's kind is a blank maker's ({@link NodeMaker.blank}), a maker's of another kind joins too,
- *    the record replaces the blank version, so a filled node starts at one version, and N takes that maker's kind;
- *    a record based on the record that created N still finds N after that record left N's versions;
+ *    the canvas's own (`canvas.node_position`, `canvas.node_remove`, `canvas.node_rename`, `canvas.node_current`), a
+ *    placement's, or a maker's of another kind, or N's kind sets {@link NodeMaker.chooseCurrent} and no maker of that
+ *    kind names the operation; it becomes the version N's card shows, and a finished one becomes N's current version.
+ *    When N's kind is a blank maker's ({@link NodeMaker.blank}), any record based on it joins, the record replaces the
+ *    blank version, so a filled node starts at one version and has no current version until the record finishes, and
+ *    N takes the kind of the record's maker; a record based on the record that created N still finds N after that
+ *    record left N's versions;
  * 2. a record of an operation that a {@link NodeMaker} names creates a node of its kind in the first free row of its
  *    column (a full column continues in a sub-column), with the default size, clear of the default size of each node
- *    whose maker declares one;
- * 3. a finished `place` record of an {@link AssetPlacement} creates a node for each input asset that no node shows;
+ *    whose maker declares one; the record is the node's current version once it has finished;
+ * 3. a finished `place` record of an {@link AssetPlacement} creates a node for each input asset that no node holds, with
+ *    the record as its current version;
  * 4. a finished `canvas.node_remove` record deletes the nodes that its params name;
  * 5. a finished `canvas.node_position` record sets the fields of the node's position that its params give;
  * 6. a finished `canvas.node_rename` record sets the node's name, and an empty or null name clears it; a node of a kind
  *    whose maker names a rename operation ({@link NodeMaker.renameOperation}) takes no name;
- * 7. every other record leaves the slice as it is.
- * Rules 1 and 2 take records in any status, so a running or failed version shows its state. The slice follows the
- * records of the chain, so an undo of a move or a resize restores the earlier position, and an undo of a removal
+ * 7. a finished `canvas.node_current` record makes the version its params name the node's current version and the
+ *    version its card shows;
+ * 8. every other record leaves the slice as it is.
+ * Rules 1 and 2 take records in any status, so a running or failed version shows its state. The current version is
+ * therefore whichever came later in the chain: the newest finished version, or the version a `canvas.node_current`
+ * record chose, which the operation refuses while a version renders. `assets` maps the placed asset of a placement node
+ * and the outputs of every version of a node to the node. The slice follows the records of the chain, so
+ * an undo of a move, a resize or a choice of the current version restores the earlier one, and an undo of a removal
  * restores the node with its name, versions and position.
  *
  * @module @dv/canvas/reducer
@@ -31,8 +40,10 @@ export const NODE_POSITION = 'canvas.node_position'
 export const NODE_REMOVE = 'canvas.node_remove'
 /** The operation that names a node. */
 export const NODE_RENAME = 'canvas.node_rename'
+/** The operation that makes one version of a node its current version. */
+export const NODE_CURRENT = 'canvas.node_current'
 /** The canvas's own operations, which change nodes and never become a version of one. */
-const CANVAS_OPERATIONS: ReadonlySet<string> = new Set([NODE_POSITION, NODE_REMOVE, NODE_RENAME])
+const CANVAS_OPERATIONS: ReadonlySet<string> = new Set([NODE_POSITION, NODE_REMOVE, NODE_RENAME, NODE_CURRENT])
 /** The longest node name, in characters. */
 export const NAME_MAX = 80
 
@@ -70,6 +81,8 @@ export interface CanvasRegistrations {
   renameOperation(kind: string): string | undefined
   /** The `size` that a maker of `kind` declares, or undefined. */
   size(kind: string): NodeMaker['size']
+  /** Whether a maker of `kind` sets {@link NodeMaker.chooseCurrent}. */
+  choosesCurrent(kind: string): boolean
 }
 
 /**
@@ -122,18 +135,18 @@ function withoutNode(assets: CanvasState['assets'], node: NodeId): CanvasState['
 /**
  * @param assets - the asset map.
  * @param node - a node.
- * @param shown - the assets that the node shows now.
- * @returns the map with the node's assets replaced.
+ * @param held - assets of a version of the node.
+ * @returns the map with the assets mapped to the node.
  */
-function showing(assets: CanvasState['assets'], node: NodeId, shown: readonly AssetId[]): CanvasState['assets'] {
-  const next = withoutNode(assets, node)
-  for (const asset of shown) next[asset] = node
+function holding(assets: CanvasState['assets'], node: NodeId, held: readonly AssetId[]): CanvasState['assets'] {
+  const next = { ...assets }
+  for (const asset of held) next[asset] = node
   return next
 }
 
 /** @returns the slice with one more node. */
-function added(slice: CanvasState, id: NodeId, node: CanvasNode, shown: readonly AssetId[]): CanvasState {
-  return { nodes: { ...slice.nodes, [id]: node }, order: [...slice.order, id], assets: showing(slice.assets, id, shown) }
+function added(slice: CanvasState, id: NodeId, node: CanvasNode, held: readonly AssetId[]): CanvasState {
+  return { nodes: { ...slice.nodes, [id]: node }, order: [...slice.order, id], assets: holding(slice.assets, id, held) }
 }
 
 /** @returns the assets of a record's inputs. */
@@ -142,7 +155,7 @@ function inputAssets(record: ProjectRecord): AssetId[] {
 }
 
 /**
- * Rule 3: one node per input asset that no node shows; the first takes the record ID.
+ * Rule 3: one node per input asset that no node holds; the first takes the record ID.
  * @returns the slice after the record.
  */
 function place(slice: CanvasState, record: ProjectRecord, placement: AssetPlacement, registered: CanvasRegistrations): CanvasState {
@@ -152,7 +165,9 @@ function place(slice: CanvasState, record: ProjectRecord, placement: AssetPlacem
     const count = next.order.filter(id => String(id) === record.id || id.startsWith(`${record.id}.`)).length
     const id = brandString<NodeId>(count === 0 ? record.id : `${record.id}.${String(count + 1)}`)
     const at = freeRow(next, placement, registered)
-    const node: CanvasNode = { kind: placement.kind, name: null, versions: [record.id], asset, position: at }
+    const node: CanvasNode = {
+      kind: placement.kind, name: null, versions: [record.id], current: record.id, shown: record.id, asset, position: at,
+    }
     next = added(next, id, node, [asset])
   }
   return next
@@ -199,6 +214,18 @@ function rename(slice: CanvasState, record: ProjectRecord, registered: CanvasReg
 }
 
 /**
+ * Rule 7: make one version of a node the slice has its current version and the version its card shows.
+ * @returns the slice after the record.
+ */
+function choose(slice: CanvasState, record: ProjectRecord): CanvasState {
+  const id = brandString<NodeId>(String(record.params['node']))
+  const node = slice.nodes[id]
+  const version = brandString<RecordId>(String(record.params['version']))
+  if (node === undefined || !node.versions.includes(version)) return slice
+  return { ...slice, nodes: { ...slice.nodes, [id]: { ...node, current: version, shown: version } } }
+}
+
+/**
  * The `canvas` reducer.
  * @param registered - the makers, placements and declared sizes, read at every record.
  * @returns the reducer.
@@ -213,21 +240,31 @@ export function canvasReducer(registered: CanvasRegistrations): Reducer<'canvas'
       const versioned = !CANVAS_OPERATIONS.has(operation) && placement === undefined
       const base = versioned && record.based_on !== null ? nodeOfVersion(slice, record.based_on) : undefined
       const node = base === undefined ? undefined : slice.nodes[base]
-      if (base !== undefined && node !== undefined && (maker === undefined || maker.kind === node.kind || registered.blank(node.kind))) {
-        // A record that fills a blank node takes the place of the blank version.
-        const versions = registered.blank(node.kind) ? [record.id] : [...node.versions, record.id]
+      // The versions of a kind that chooses its current version are takes of one result, which only its makers render;
+      // any record based on a blank node fills it.
+      const blank = node !== undefined && registered.blank(node.kind)
+      const joins = node !== undefined
+        && (blank || (maker === undefined ? !registered.choosesCurrent(node.kind) : maker.kind === node.kind))
+      if (base !== undefined && node !== undefined && joins) {
+        // A record that fills a blank node takes the place of the blank version, which is no current version either.
+        const versions = blank ? [record.id] : [...node.versions, record.id]
+        const current = record.status === 'done' ? record.id : blank ? null : node.current
         const kind = maker === undefined ? node.kind : maker.kind
-        const nodes = { ...slice.nodes, [base]: { ...node, kind, versions } }
-        return { ...slice, nodes, assets: showing(slice.assets, base, record.outputs) }
+        const nodes = { ...slice.nodes, [base]: { ...node, kind, versions, current, shown: record.id } }
+        return { ...slice, nodes, assets: holding(slice.assets, base, record.outputs) }
       }
       if (maker !== undefined && maker.makes?.(record) !== false) {
-        const made: CanvasNode = { kind: maker.kind, name: null, versions: [record.id], position: freeRow(slice, maker, registered) }
+        const made: CanvasNode = {
+          kind: maker.kind, name: null, versions: [record.id], current: record.status === 'done' ? record.id : null, shown: record.id,
+          position: freeRow(slice, maker, registered),
+        }
         return added(slice, brandString<NodeId>(record.id), made, record.outputs)
       }
       if (record.status !== 'done') return slice
       if (placement !== undefined) return place(slice, record, placement, registered)
       if (operation === NODE_REMOVE) return remove(slice, record)
       if (operation === NODE_RENAME) return rename(slice, record, registered)
+      if (operation === NODE_CURRENT) return choose(slice, record)
       return operation === NODE_POSITION ? position(slice, record) : slice
     },
     agentSummary: slice => ({
@@ -236,9 +273,7 @@ export function canvasReducer(registered: CanvasRegistrations): Reducer<'canvas'
         /* v8 ignore next -- every ID of the order names a node of the slice. */
         if (node === undefined) return []
         const { x, y, width, height } = node.position
-        /* v8 ignore next -- every node holds the record that created it, so its versions are never empty. */
-        const shown = node.versions.at(-1) ?? null
-        return [{ node: id, kind: node.kind, name: node.name, shown, x, y, width, height }]
+        return [{ node: id, kind: node.kind, name: node.name, versions: node.versions, current: node.current, x, y, width, height }]
       }),
     }),
   }

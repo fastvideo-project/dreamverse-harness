@@ -51,6 +51,11 @@ export interface NodeType {
    * @returns the request, or null for a name that changes nothing.
    */
   rename?(node: NodeView, name: string): CanvasRequest | null
+  /**
+   * Whether the editor's version strip marks the current version and offers 设为当前版本 / Set as current version, for
+   * a type whose maker sets `chooseCurrent` in `@dv/canvas`, such as a generation kind; absent offers neither.
+   */
+  choosesCurrent?: boolean
 }
 
 /** What a type supplies for one node at one version. */

@@ -99,7 +99,7 @@ export function nodeTitle(
 ): string | undefined {
   const node = state.components.canvas.nodes[id]
   if (node === undefined) return undefined
-  const record = state.components.proj.records.find(entry => entry.id === node.versions.at(-1))
+  const record = state.components.proj.records.find(entry => entry.id === node.shown)
   if (record === undefined || record.operation === null) return undefined
   const shown: OperationRecord = { ...record, operation: record.operation }
   return typeOf(nodeTypes, node.kind).entry({ id, node, record: shown, state, operations, language }).title
@@ -132,9 +132,10 @@ export function boxOf(node: Pick<CanvasNode, 'node' | 'sizing'>): NodePosition {
 }
 
 /**
- * The canvas graph of a project state. A node owns the assets of its entry, then the outputs of its earlier versions.
- * A node draws one edge per input of its newest version: from the node of the versioned item it names, else from the
- * node of the asset. A node whose entry declares `uses` also draws one edge from the node of each used asset or record.
+ * The canvas graph of a project state. Each node is drawn at the version its card shows (`shown` of the node). A node
+ * owns the assets of its entry, then the outputs of its other versions. A node draws one edge per input of that version:
+ * from the node of the versioned item it names, else from the node of the asset. A node whose entry declares `uses`
+ * also draws one edge from the node of each used asset or record.
  * @param state - a project state.
  * @param operations - the operation declarations.
  * @param language - the interface language.
@@ -168,7 +169,7 @@ export function buildCanvasGraph(
   }
   const nodes = canvas.order.flatMap((id) => {
     const node = canvas.nodes[id]
-    const record = recordOf(node?.versions.at(-1))
+    const record = recordOf(node?.shown)
     return node === undefined || record === undefined ? [] : [drawn(id, node, record)]
   })
   const byId = new Map(nodes.map(entry => [entry.id, entry]))
@@ -247,7 +248,7 @@ export function previewOf(entry: Pick<NodeEntry, 'preview' | 'assets'>): string 
 }
 
 /**
- * Whether a node counts as a finished result that the user has not seen until its editor opens: a node whose newest
+ * Whether a node counts as a finished result that the user has not seen until its editor opens: a node whose shown
  * version is not rendering and has an output.
  * @param entry - the node.
  * @returns whether the unseen dot applies.

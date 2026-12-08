@@ -9,7 +9,7 @@ import { actionLabel, matchingRow } from '../../ui-history/src/client/rows.ts'
 import { canvasNode, fixtureState, OPERATIONS, record } from '../../ui-kit/tests/fixture.client.tsx'
 import type { NodeType } from '../src/client/contract/index.ts'
 import { createDvCanvas } from '../src/client/dv-canvas.ts'
-import { positionRow, removeRow, renameRow } from '../src/client/history-row.ts'
+import { currentRow, positionRow, removeRow, renameRow } from '../src/client/history-row.ts'
 
 const SHOT: NodeType = {
   id: '@dv/ui-test-shot', type: 'shot', label: () => 'Shot', color: '',
@@ -123,5 +123,39 @@ describe('the canvas.node_rename History row', () => {
     const rename = record({ id: 'r1', operation: 'canvas.node_rename', params: { node: 'g2', name: 'x' } })
     expect([matchingRow(rename, rows()), row?.subject(rename)]).toEqual([expect.objectContaining({ match: 'canvas.node_rename' }), null])
     expect(row?.focus?.(rename, [rename])).toEqual({ view: 'canvas', target: { record: 'g2' } })
+  })
+})
+
+describe('the canvas.node_current History row', () => {
+  const rows = (): ReturnType<typeof currentRow>[] => {
+    const canvas = createDvCanvas()
+    canvas.nodeTypes.register(SHOT)
+    return [currentRow(canvas.nodeTypes)]
+  }
+
+  it('labels a choice 「title」设为第 n 版 / Set version n of “title” as current, with the version\'s place in the node', () => {
+    const choose = record({ id: 'k1', operation: 'canvas.node_current', params: { node: 'g1', version: 'g1' } })
+    const context = { operations: OPERATION_LABELS, rows: rows(), records: new Map(), state: fixtureState() }
+    expect(actionLabel(choose, context)).toEqual(['「镜头一」设为第 1 版', 'Set version 1 of “Shot one” as current'])
+  })
+
+  it('keeps a node title holding a placeholder or a replacement pattern as typed', () => {
+    const choose = record({ id: 'k3', operation: 'canvas.node_current', params: { node: 'Cost $& {n}', version: 'g9' } })
+    const context = { operations: OPERATION_LABELS, rows: rows(), records: new Map(), state: null }
+    expect(actionLabel(choose, context)).toEqual(['「Cost $& {n}」设为第 g9 版', 'Set version g9 of “Cost $& {n}” as current'])
+  })
+
+  it('names the version by its record ID and the node by its ID while the state is not loaded or the version left the node', () => {
+    const choose = record({ id: 'k2', operation: 'canvas.node_current', params: { node: 'g1', version: 'g9' } })
+    const context = { operations: OPERATION_LABELS, rows: rows(), records: new Map(), state: fixtureState() }
+    expect(actionLabel(choose, context)).toEqual(['「镜头一」设为第 g9 版', 'Set version g9 of “Shot one” as current'])
+    expect(actionLabel(choose, { ...context, state: null })).toEqual(['「g1」设为第 g9 版', 'Set version g9 of “g1” as current'])
+  })
+
+  it('matches the operation and moves the center to the canvas node that the record names', () => {
+    const [row] = rows()
+    const choose = record({ id: 'k1', operation: 'canvas.node_current', params: { node: 'g1', version: 'g1' } })
+    expect([matchingRow(choose, rows()), row?.subject(choose)]).toEqual([expect.objectContaining({ match: 'canvas.node_current' }), null])
+    expect(row?.focus?.(choose, [choose])).toEqual({ view: 'canvas', target: { record: 'g1' } })
   })
 })

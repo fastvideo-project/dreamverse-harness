@@ -3,7 +3,7 @@
  * What the shot render declaration adds to the generation kit, through the real `@dv/ui-shot-render` plugin.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import type { Context } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
@@ -14,7 +14,8 @@ import { createDvCanvas } from '../../ui-canvas/src/client/dv-canvas.ts'
 import { buildCanvasGraph } from '../../ui-canvas/src/client/graph.ts'
 import { apply as assetPoolApply, inject as assetPoolInject } from '../../ui-asset-pool/src/client/index.ts'
 import { composerStack } from '../../ui-composer/tests/composer-stack.client.ts'
-import { fixtureState, MODELS, OPERATIONS, scriptedFetch } from '../../ui-kit/tests/fixture.client.tsx'
+import { fixtureState, MODELS, OPERATIONS, record, scriptedFetch } from '../../ui-kit/tests/fixture.client.tsx'
+import type { ProjectRecord, WireOperation } from '@dv/ui-kit/types.ts'
 import { apply as mediaApply, inject as mediaInject } from '../../ui-media/src/client/index.ts'
 import { apply, inject } from '../src/client/index.ts'
 import { apply as hostApply } from '../src/index.ts'
@@ -197,6 +198,292 @@ describe('the parameter bar of shot.render', () => {
   })
 })
 
+/** The declarations of the inspector's verification and prompt rewrite, which the shot editor's sections run. */
+const INSPECT: WireOperation[] = [
+  { name: 'inspect.verify', version: '1', description: 'Verify.', inputs: {}, params: {}, outputs: [], deterministic: false, resource: 'none' },
+  { name: 'inspect.improve_prompt', version: '1', description: 'Improve.', inputs: {}, params: {}, outputs: [], deterministic: false, resource: 'none' },
+]
+
+/** A finished verification of `shot1.mp4`, the video of shot g1, whose prompt it checked; a null report leaves the record without one. */
+function verification(id: string, report: Record<string, unknown> | null, extra: Partial<ProjectRecord> = {}): ProjectRecord {
+  return record({
+    id, operation: 'inspect.verify', surface: 'canvas', inputs: [{ role: 'video', ref: { record: 'g1', output: 0 }, resolved_asset: 'shot1.mp4' }],
+    outputs: ['frames.jpg'], created_at: '2026-10-06T00:00:00Z', ...report === null ? {} : { report: { prompt_record: 'g1', ...report } }, ...extra,
+  })
+}
+
+/** A report with one check of each verdict, a sound check, and one change of the review. */
+const REPORT = {
+  checks: [
+    { check: 'Is it night?', verdict: 'met', evidence: 'Frames 1-8 are dark.' },
+    { check: 'Is it raining?', verdict: 'not_met', evidence: 'No rain in any frame.' },
+    { check: 'Is the hero walking?', verdict: 'unsure', evidence: '' },
+  ],
+  audio_checks: ['Is rain audible?'], met: 1, not_met: 1, unsure: 1,
+  checks_from: null,
+  review_changes: [{ kind: 'split', check: 'Is it a rainy night?', into: ['Is it night?', 'Is it raining?'], reason: 'Two facts.' }],
+}
+
+/** The fixture with extra records after its own. */
+function stateWith(...records: ProjectRecord[]) {
+  const state = fixtureState()
+  state.components.proj.records = [...state.components.proj.records, ...records]
+  return state
+}
+
+describe('the verification section of the shot editor', () => {
+  async function editorOf(state: ReturnType<typeof fixtureState>, operations: WireOperation[] = [...OPERATIONS, ...INSPECT]) {
+    document.documentElement.lang = 'zh-CN'
+    const { runtime: mounted, canvas } = await mountShotRender()
+    const editorHost = host()
+    const view = mounted.renderSlot('dv.canvas.editor', { node: shotsOf(canvas, state).get('g1')!, state, operations, host: editorHost }, { entryKey: 'shot' })
+    return { view, editorHost }
+  }
+
+  it('shows nothing while inspect.verify is not declared, and a 验证片段 button that verifies the take\'s video once it is', async () => {
+    const hidden = await editorOf(fixtureState(), OPERATIONS)
+    expect(hidden.view.view.queryByTestId('dv-verify')).toBeNull()
+    cleanup()
+    const { view, editorHost } = await editorOf(fixtureState())
+    expect(view.view.getByRole('button', { name: '验证片段' }).title).toContain('同一段 prompt 验证过的话沿用那次的问题')
+    fireEvent.click(view.view.getByRole('button', { name: '验证片段' }))
+    expect(editorHost.run).toHaveBeenCalledWith(expect.objectContaining({ operation: 'inspect.verify', inputs: [{ role: 'video', ref: 'g1#0' }], params: {} }))
+    expect(view.view.queryByRole('button', { name: '重新生成问题' })).toBeNull()
+  })
+
+  it('reads 验证中… while the verification runs and shows its failure', async () => {
+    const running = await editorOf(stateWith(verification('v1', null, { status: 'running' })))
+    expect(running.view.view.getByRole('button', { name: '验证中…' })).toMatchObject({ disabled: true, title: '' })
+    cleanup()
+    const failed = await editorOf(stateWith(verification('v1', null, { status: 'failed', error: { code: 'operation_failed', message: 'no model' } })))
+    expect(failed.view.view.getByRole('note').textContent).toBe('验证失败：no model')
+    cleanup()
+    const cancelled = await editorOf(stateWith(verification('v1', null, { status: 'cancelled' })))
+    expect(cancelled.view.view.getByRole('note').textContent).toBe('验证失败：')
+  })
+
+  it('shows no list, frames or sound checks that a verification lacks, and a removed check without its reason', async () => {
+    const report = {
+      ...REPORT, checks: [{ check: 'Is it night?', verdict: 'met', evidence: '' }], audio_checks: [], met: 1, not_met: 0, unsure: 0,
+      review_changes: [{ kind: 'removed', check: 'Is anyone there?', into: [], reason: '' }],
+    }
+    const { view } = await editorOf(stateWith(verification('v1', report, { outputs: [] })))
+    expect(view.view.getByTestId('dv-verify-summary').querySelector('ul')).toBeNull()
+    fireEvent.click(view.view.getByRole('button', { name: '查看详情' }))
+    const details = view.view.getByRole('dialog', { name: '验证详情' })
+    expect([details.querySelector('img'), within(details).queryByText('未检查（需要听声音）')]).toEqual([null, null])
+    fireEvent.click(within(details).getByRole('button', { name: '问题检查：1 处修改' }))
+    expect(within(details).getByTestId('dv-verify-review').querySelector('li')?.textContent).toBe('删掉Is anyone there?')
+  })
+
+  it('sums up a finished verification with where its checks came from and the checks not met or unsure, and verifies again with the same checks', async () => {
+    const { view, editorHost } = await editorOf(stateWith(verification('v1', REPORT)))
+    const summary = view.view.getByTestId('dv-verify-summary')
+    const counts = within(summary).getByTestId('dv-verify-counts')
+    expect([...counts.children].map(count => [(count.firstElementChild as HTMLElement).style.background, count.textContent]))
+      .toEqual([['var(--dv-ok)', '1 项符合'], ['var(--dv-danger)', '1 项不符合'], ['var(--dv-text-3)', '1 项看不出']])
+    expect(within(summary).getByTestId('dv-verify-source').textContent).toBe('这次新生成了 3 个问题')
+    expect([...summary.querySelectorAll('li')].map(row => [row.getAttribute('data-verdict'), row.textContent]))
+      .toEqual([['not_met', '不符合Is it raining?'], ['unsure', '看不出Is the hero walking?']])
+    expect(view.view.queryByTestId('dv-verify-result')).toBeNull()
+    expect(view.view.queryByRole('button', { name: '重新生成问题' })).toBeNull()
+    const again = view.view.getByRole('button', { name: '重新验证' })
+    expect(again.title).toBe('用同一套问题重新判断这个片段，约 20 秒。')
+    fireEvent.click(again)
+    expect(editorHost.run).toHaveBeenCalledWith(expect.objectContaining({ operation: 'inspect.verify', params: {} }))
+  })
+
+  it('opens the details as a second page: frames, reused checks, the review, every check with its evidence, and the sound checks', async () => {
+    const reused = verification('v2', { ...REPORT, checks_from: 'v1' }, { created_at: '2026-10-07T00:00:00Z' })
+    const { view, editorHost } = await editorOf(stateWith(verification('v1', REPORT), reused))
+    fireEvent.click(view.view.getByRole('button', { name: '查看详情' }))
+    const details = within(view.view.getByRole('dialog', { name: '验证详情' }))
+    expect(view.view.getByRole('dialog', { name: '验证详情' }).querySelector('img')?.getAttribute('src')).toBe('/dv/assets/frames.jpg')
+    fireEvent.click(details.getByRole('button', { name: '查看验证用的画面' }))
+    expect(editorHost.preview).toHaveBeenCalledWith('frames.jpg', expect.any(HTMLButtonElement))
+    const reusedFrom = `问题沿用自 ${new Date('2026-10-06T00:00:00Z').toLocaleString()} 的验证`
+    expect(within(view.view.getByTestId('dv-verify-summary')).getByTestId('dv-verify-source').textContent).toBe(reusedFrom)
+    expect(details.getByTestId('dv-verify-source').textContent).toBe(reusedFrom)
+    expect(document.activeElement).toBe(details.getByRole('button', { name: '← 返回' }))
+    const review = details.getByRole('button', { name: '问题检查：1 处修改' })
+    review.focus()
+    fireEvent.click(review)
+    // The details took focus when they opened; opening the review keeps it on the review's button.
+    expect(document.activeElement).toBe(review)
+    expect(details.getByTestId('dv-verify-review').querySelector('li')?.textContent).toBe('拆分Is it a rainy night? → Is it night? / Is it raining?Two facts.')
+    expect(details.getAllByRole('listitem').filter(row => row.hasAttribute('data-verdict')).map(row => row.textContent)).toEqual([
+      '符合Is it night?Frames 1-8 are dark.', '不符合Is it raining?No rain in any frame.', '看不出Is the hero walking?',
+    ])
+    expect(details.getByText('Is rain audible?')).toBeTruthy()
+    // Escape closes the details, and only them, wherever focus is.
+    const beyond = vi.fn()
+    window.addEventListener('keydown', beyond)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    window.removeEventListener('keydown', beyond)
+    expect([view.view.queryByRole('dialog', { name: '验证详情' }), beyond.mock.calls.length]).toEqual([null, 0])
+    fireEvent.click(view.view.getByRole('button', { name: '查看详情' }))
+    fireEvent.keyDown(view.view.getByRole('button', { name: '← 返回' }), { key: 'Enter' })
+    fireEvent.click(view.view.getByRole('button', { name: '← 返回' }))
+    expect(view.view.queryByRole('dialog', { name: '验证详情' })).toBeNull()
+    expect(view.view.queryByRole('button', { name: '重新生成问题' })).toBeNull()
+  })
+
+  it('reads 问题没有修改 for a review that kept every check, shows no review before the review existed, and no result for a report it cannot read', async () => {
+    const kept = await editorOf(stateWith(verification('v1', { ...REPORT, review_changes: [] })))
+    fireEvent.click(kept.view.view.getByRole('button', { name: '查看详情' }))
+    fireEvent.click(kept.view.view.getByRole('button', { name: '问题检查：问题没有修改' }))
+    expect(kept.view.view.getByTestId('dv-verify-review').querySelector('li')).toBeNull()
+    cleanup()
+    const lost = await editorOf(stateWith(verification('v1', { ...REPORT, checks_from: 'v0' })))
+    expect(lost.view.view.getByTestId('dv-verify-source').textContent).toBe('问题沿用自之前的验证')
+    cleanup()
+    const { review_changes: _changes, checks_from: _from, ...old } = REPORT
+    const before = await editorOf(stateWith(verification('v1', old)))
+    fireEvent.click(before.view.view.getByRole('button', { name: '查看详情' }))
+    expect(before.view.view.queryByTestId('dv-verify-review')).toBeNull()
+    expect(within(before.view.view.getByRole('dialog', { name: '验证详情' })).getByTestId('dv-verify-source').textContent).toBe('这次新生成了 3 个问题')
+    cleanup()
+    for (const broken of [
+      { ...REPORT, checks: [{ check: 'Is it night?', verdict: 'maybe', evidence: '' }] }, { ...REPORT, audio_checks: [1] },
+      { ...REPORT, review_changes: [{ kind: 'merged', check: '', into: [], reason: '' }] }, { ...REPORT, review_changes: 'none' }, { ...REPORT, met: '1' },
+      { ...REPORT, checks: [null] }, { ...REPORT, review_changes: [null] }, { ...REPORT, review_changes: [{ kind: 'split', check: '', into: 'x', reason: '' }] },
+    ]) {
+      const unreadable = await editorOf(stateWith(verification('v1', broken)))
+      expect(unreadable.view.view.queryByTestId('dv-verify-summary')).toBeNull()
+      cleanup()
+    }
+    const without = await editorOf(stateWith(verification('v1', null)))
+    expect(without.view.view.queryByTestId('dv-verify-summary')).toBeNull()
+  })
+
+  it('improves the prompt of a verification with checks not met, and hands the new prompt to the composer', async () => {
+    const improve = (extra: Partial<ProjectRecord>) => record({ id: 'i1', operation: 'inspect.improve_prompt', params: { verification: 'v1' }, created_at: '2026-10-08T00:00:00Z', ...extra })
+    const first = await editorOf(stateWith(verification('v1', REPORT)))
+    fireEvent.click(first.view.view.getByRole('button', { name: '优化 prompt' }))
+    expect(first.editorHost.run).toHaveBeenCalledWith(expect.objectContaining({ operation: 'inspect.improve_prompt', params: { verification: 'v1' } }))
+    cleanup()
+    const busy = await editorOf(stateWith(verification('v1', REPORT), improve({ status: 'running' })))
+    expect(busy.view.view.getByRole('button', { name: '优化中…' })).toHaveProperty('disabled', true)
+    cleanup()
+    const failed = await editorOf(stateWith(verification('v1', REPORT), improve({ status: 'failed', error: { code: 'operation_failed', message: 'cut off' } })))
+    expect(failed.view.view.getByRole('note').textContent).toBe('优化失败：cut off')
+    cleanup()
+    const cancelled = await editorOf(stateWith(verification('v1', REPORT), improve({ status: 'cancelled' })))
+    expect(cancelled.view.view.getByRole('note').textContent).toBe('优化失败：')
+    cleanup()
+    const prompt = 'hero walks through the heavy rain at night in the city'
+    const done = await editorOf(stateWith(verification('v1', REPORT), improve({ report: { prompt, changes: ['Added heavy rain.', 3] } })))
+    fireEvent.click(done.view.view.getByRole('button', { name: '查看 prompt' }))
+    const improved = done.view.view.getByTestId('dv-improved-prompt')
+    expect(improved.querySelector('li')?.textContent).toBe('Added heavy rain.')
+    expect([...improved.querySelectorAll('[data-change]')].map(part => [part.getAttribute('data-change'), part.textContent])).toEqual([['added', 'heavy ']])
+    fireEvent.click(within(improved).getByRole('button', { name: '更新当前 prompt' }))
+    expect(done.view.view.getByRole('status').textContent).toBe('已替换上方的 prompt，点生成新版本即可渲染。')
+    // The rewritten prompt is not rendered yet, so no version's prompt in the history is current.
+    fireEvent.click(done.view.view.getByRole('button', { name: /Prompt 历史/ }))
+    expect(within(done.view.view.getByTestId('dv-prompt-history')).queryByText('输入框中')).toBeNull()
+    fireEvent.click(done.view.view.getByRole('button', { name: '收起 prompt' }))
+    expect(done.view.view.queryByTestId('dv-improved-prompt')).toBeNull()
+    cleanup()
+    const fine = await editorOf(stateWith(verification('v1', { ...REPORT, not_met: 0, unsure: 0 })))
+    expect(fine.view.view.queryByRole('button', { name: '优化 prompt' })).toBeNull()
+  })
+
+  it('shows the new prompt whole when the take has no prompt, and no improved prompt it cannot read', async () => {
+    const state = stateWith(
+      verification('v1', REPORT),
+      // Rewritten prompts that were never rendered, which have no entry.
+      record({ id: 'i1', operation: 'inspect.improve_prompt', params: { verification: 'v1' }, report: { prompt: 'rain', changes: [] } }),
+    )
+    state.components.proj.records = state.components.proj.records.map(entry => entry.id === 'g1' ? { ...entry, params: { ...entry.params, prompt: 7 } } : entry)
+    const whole = await editorOf(state)
+    fireEvent.click(whole.view.view.getByRole('button', { name: '查看 prompt' }))
+    const improved = whole.view.view.getByTestId('dv-improved-prompt')
+    expect([improved.querySelector('ul'), improved.querySelector('[data-testid="dv-prompt-diff"]'), improved.querySelector('p')?.textContent]).toEqual([null, null, 'rain'])
+    cleanup()
+    const unreadable = await editorOf(stateWith(
+      verification('v1', REPORT), record({ id: 'i1', operation: 'inspect.improve_prompt', params: { verification: 'v1' }, report: { changes: [] } }),
+    ))
+    expect(unreadable.view.view.queryByRole('button', { name: '查看 prompt' })).toBeNull()
+  })
+})
+
+describe('the prompt history of the shot editor', () => {
+  it('lists one prompt per version newest first, without the rewritten prompts, compares each with the composer\'s, and uses one', async () => {
+    document.documentElement.lang = 'zh-CN'
+    const { runtime: mounted, canvas } = await mountShotRender()
+    const state = stateWith(
+      // A rewritten prompt that was never rendered, which has no entry.
+      verification('v1', REPORT),
+      record({ id: 'i1', operation: 'inspect.improve_prompt', params: { verification: 'v1' }, report: { prompt: 'hero walks in the rain', changes: [] }, created_at: '2026-10-08T00:00:00Z' }),
+    )
+    const view = mounted.renderSlot('dv.canvas.editor', { node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
+    const toggle = view.view.getByRole('button', { name: 'Prompt 历史（2）' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+    const rows = () => [...view.view.getByTestId('dv-prompt-history').querySelectorAll('li')]
+    expect(rows().map(row => [row.getAttribute('data-entry'), row.querySelector('span')?.textContent])).toEqual([
+      ['g3', '渲染 v2'], ['g1', '渲染 v1（原始）'],
+    ])
+    expect(within(rows()[1]!).getByText('输入框中')).toBeTruthy()
+    fireEvent.click(within(rows()[0]!).getByRole('button', { name: '对比' }))
+    expect([...rows()[0]!.querySelectorAll('[data-change]')].map(part => [part.getAttribute('data-change'), part.textContent]))
+      .toEqual([['added', ','], ['removed', 'through the rain at night in the city'], ['added', 'wider']])
+    fireEvent.click(within(rows()[0]!).getByRole('button', { name: '收起对比' }))
+    expect(rows()[0]!.querySelector('[data-testid="dv-prompt-diff"]')).toBeNull()
+    fireEvent.click(within(rows()[0]!).getByRole('button', { name: '使用这个' }))
+    expect(within(rows()[0]!).getByText('输入框中')).toBeTruthy()
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(toggle)
+    expect(view.view.getByTestId('dv-prompt-history').querySelector('ol')).toBeNull()
+    // A version whose prompt is not text has no entry.
+    state.components.proj.records = state.components.proj.records.map(entry => entry.id === 'g3' ? { ...entry, params: { ...entry.params, prompt: 7 } } : entry)
+    view.update({ node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
+    expect(view.view.getByRole('button', { name: 'Prompt 历史（1）' })).toBeTruthy()
+    // A take without a prompt has no history.
+    state.components.proj.records = state.components.proj.records.map(entry => entry.id === 'g2' ? { ...entry, params: { ...entry.params, prompt: 7 } } : entry)
+    view.update({ node: shotsOf(canvas, state).get('g2')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
+    await waitFor(() => { expect(view.view.queryByTestId('dv-prompt-history')).toBeNull() })
+  })
+
+  it('marks only the version on show of two versions with the same prompt', async () => {
+    document.documentElement.lang = 'zh-CN'
+    const { runtime: mounted, canvas } = await mountShotRender()
+    const state = fixtureState()
+    const g1Prompt = state.components.proj.records.find(entry => entry.id === 'g1')?.params['prompt']
+    state.components.proj.records = state.components.proj.records.map(entry => entry.id === 'g3' ? { ...entry, params: { ...entry.params, prompt: g1Prompt } } : entry)
+    const view = mounted.renderSlot('dv.canvas.editor', { node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
+    fireEvent.click(view.view.getByRole('button', { name: 'Prompt 历史（2）' }))
+    const rows = [...view.view.getByTestId('dv-prompt-history').querySelectorAll('li')]
+    expect(rows.map(row => [row.getAttribute('data-entry'), within(row).queryByText('输入框中') !== null])).toEqual([['g3', false], ['g1', true]])
+  })
+
+  it('starts the composer over from each used prompt, without an unsent edit of the same prompt', async () => {
+    document.documentElement.lang = 'zh-CN'
+    const { runtime: mounted, canvas } = await mountShotRender()
+    const state = fixtureState()
+    const view = mounted.renderSlot('dv.canvas.editor', { node: shotsOf(canvas, state).get('g1')!, state, operations: [...OPERATIONS, ...INSPECT], host: host() }, { entryKey: 'shot' })
+    const seed = (): HTMLInputElement | null => view.container.querySelector<HTMLInputElement>('[data-param-chip="seed"]')
+    const composed = async (prompt: string, seedValue: string): Promise<void> => {
+      await waitFor(() => { expect([view.container.querySelector('[data-composer-input]')?.textContent, seed()?.value]).toEqual([prompt, seedValue]) })
+    }
+    await composed('hero walks through the rain at night in the city', '')
+    fireEvent.change(seed()!, { target: { value: '5' } })
+    fireEvent.click(view.view.getByRole('button', { name: 'Prompt 历史（2）' }))
+    const use = (id: string): void => {
+      fireEvent.click(within(view.container.querySelector<HTMLElement>(`[data-entry="${id}"]`)!).getByRole('button', { name: '使用这个' }))
+    }
+    use('g3')
+    await composed('hero walks, wider', '')
+    fireEvent.change(seed()!, { target: { value: '6' } })
+    // The take's own prompt again, whose unsent edit is stored, and the other version's prompt again.
+    use('g1')
+    await composed('hero walks through the rain at night in the city', '')
+    use('g3')
+    await composed('hero walks, wider', '')
+  })
+})
+
 describe('ui-shot-render apply', () => {
   it('keeps the host Loader entry inert', () => {
     expect(hostApply).not.toThrow()
@@ -206,7 +493,8 @@ describe('ui-shot-render apply', () => {
 
 it('offers only provider-published discrete durations', () => {
   const chips = shotRenderBar.chips({ operation: OPERATIONS[0]!,
-    schema: { duration_sec: { min: 4, max: 8, values: [4, 6, 8] } }, params: {} })
+    schema: { duration_sec: { min: 4, max: 8, values: [4, 5.875, 8] } }, params: { duration_sec: 5.875 } })
   const duration = chips.find(chip => chip.key === 'duration_sec')
-  expect(duration?.kind === 'menu' ? duration.options.map(option => option.patch['duration_sec']) : []).toEqual([4, 6, 8])
+  expect(duration?.kind === 'menu' ? duration.options.map(option => option.patch['duration_sec']) : []).toEqual([4, 5.875, 8])
+  expect(duration?.kind === 'menu' ? [duration.value, duration.options.map(option => option.label)] : []).toEqual(['5.875', ['4', '5.875', '8']])
 })

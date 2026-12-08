@@ -7,7 +7,8 @@
 #   DV_AGENT_PROVIDER / DV_AGENT_MODEL / DV_AGENT_REASONING  the agent's model route
 #   DV_DEEPSEEK_BASE_URL  the OpenAI-compatible SGLang endpoint that serves DeepSeek (default http://10.244.6.153:30000/v1)
 #   DV_DEEPSEEK_API_KEY   bearer token for that endpoint; the launch script exports `none` when unset
-#   DV_AGENT_VISION       `0` makes inspect.image report that images are unsupported instead of calling the model
+#   DV_AGENT_VISION       `0` makes inspect.image report that images are unsupported instead of calling the model,
+#                         and makes inspect.verify fail
 #   GROQ_API_KEY          key of the documented fallback route
 
 - insert:
@@ -20,6 +21,11 @@
       name: '@dv/ui-hardware'
     - id: dv-openrouter
       name: '@dv/openrouter'
+
+    - id: dv-reactor
+      name: '@dv/reactor'
+      config:
+        models: {}
 
     - id: dv-ui-openrouter
       name: '@dv/ui-openrouter'
@@ -231,6 +237,8 @@
       project: characters and reference images, shots, takes, and the clips of each timeline. You work through the
       tools and skills listed for you. Reply in plain words a creator understands; mention record IDs, asset IDs, and
       tool names only when the user asks for them.
+      Render a single shot requested from a text description directly with the selected model's t2v entry, and prepare
+      images only when the user asks for them or the shot needs references.
     personaSuffix: ''
 
 - id: web-runtime
@@ -279,8 +287,12 @@
               compaction: true
               toolResultPruner: true
             config:
+              # The default 65,536-token headroom leaves no pressure budget on 65,536-token local models.
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  headroomTokens: 8192
+                  maxTokens: 4096
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
@@ -289,6 +301,12 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+
+# Match preset-dreamverse's compaction headroom in headless mode without altering Web mode's disabled state.
+- id: compaction-basic
+  config:
+    headroomTokens: 8192
+    maxTokens: 4096
 
 # The agent model: DeepSeek V4.1 served by SGLang on the cluster through its OpenAI-compatible API. No installed pi-ai
 # catalog describes that server, so the route is declared by hand with the model's modalities and thinking levels; the
@@ -361,3 +379,14 @@
               command: uvx
               args: [comfy-mcp@0.10.0]
               env: { COMFYUI_URL: http://127.0.0.1:8188 }
+
+# ChatGPT (Codex) sign-in in Settings. llm-pi-ai already registers the flow and route; this row lets the browser
+# reach that one flow and prefers the device-code method, which works from any browser.
+- insert:
+    - id: authorization-controller
+      name: '@deepseek-ai/dsh-api-authorization-controller'
+      config:
+        flows:
+          - llm-pi-ai/openai-codex
+        preferredOptions:
+          llm-pi-ai/openai-codex: device_code

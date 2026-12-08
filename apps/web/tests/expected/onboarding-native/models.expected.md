@@ -9,6 +9,8 @@
   - button "关闭"
   - heading "模型" [level=2]
   - paragraph: 填入各提供商的 API 密钥即可使用其模型。
+  - heading "LLM 提供商" [level=3]
+  - paragraph: 为智能体和聊天提供语言模型的服务。
   - list:
     - listitem:
       - text: DeepSeek deepseek-official API 密钥
