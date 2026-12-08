@@ -124,7 +124,7 @@ describe('the style plugin', () => {
       importFiles: vi.fn<EditorHost['importFiles']>(), importInto: vi.fn<EditorHost['importInto']>(),
       openNode: vi.fn<EditorHost['openNode']>(), close: vi.fn<EditorHost['close']>(),
     } satisfies EditorHost
-    const { view } = runtime.renderSlot('dv.canvas.editor', { node, state, operations: [], host }, { entryKey: 'style' })
+    const { view } = runtime.renderSlot('dv.canvas.editor', { staged: [], node, state, operations: [], host }, { entryKey: 'style' })
     fireEvent.click(view.getByRole('button', { name: '移除 ref.png' }))
     expect(host.run).toHaveBeenLastCalledWith({
       operation: 'style.update', params: { style: 's1' }, inputs: [{ role: 'reference', ref: 'shot1-last.png' }], intent: '在画布上移除 胶片 的一个参考',

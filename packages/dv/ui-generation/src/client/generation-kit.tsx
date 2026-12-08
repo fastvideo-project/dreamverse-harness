@@ -120,6 +120,8 @@ export function defineGenerationUi(spec: GenerationUiSpec): UiPlugin {
     id: spec.id, type: spec.type, label: () => pickText(...spec.label), color: spec.color,
     status: { running: () => pickText(...spec.status.running), failed: () => pickText(...spec.status.failed) },
     entry, choosesCurrent: true,
+    // A link stages an input for the take's next version, which reruns its own operation.
+    linkOperation: ({ record }) => operations.has(record.operation) ? record.operation : undefined,
   }
   const retry: NodeAction = {
     id: `${spec.id}:${spec.type}:retry`,

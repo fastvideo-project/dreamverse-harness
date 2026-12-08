@@ -57,6 +57,9 @@ export const DIMMED_OPACITY = 0.3
 const VERSION_OFFSET = 4
 /** The side of a handle square that overhangs the frame's corner, in canvas units. */
 const HANDLE_SIZE = 10
+/** The diameter of the link handle at base text size, and its gap from the frame's right edge, in canvas units. */
+const LINK_HANDLE = 14
+const LINK_GAP = 8
 
 /** The zoom at and above which node text keeps its base size; below it text scales up to stay readable. */
 const READABLE_ZOOM = 0.8
@@ -121,6 +124,16 @@ export interface NodeCardProps {
   rename: Omit<InlineRenameProps, 'value'> | null
   /** Receives the element above the selected node's caption (`CardOwner.above`), and null when it goes. */
   aboveRef: (element: HTMLElement | null) => void
+  /**
+   * A press on the selected node's link handle, which starts a link to another node; null for a node that offers no
+   * input, which draws no handle.
+   */
+  onLinkDown: ((event: ReactPointerEvent<HTMLElement>) => void) | null
+  /**
+   * While a link being drawn is over this node: `fits` when the node can take it, which glows in the accent color, and
+   * `refuses` when it cannot, which wears the danger outline; null otherwise.
+   */
+  linkTarget: 'fits' | 'refuses' | null
 }
 
 /**
@@ -139,10 +152,13 @@ export function NodeCard(props: NodeCardProps): ReactNode {
   const captionSize = (base: number): number => Math.round(base * captionScale)
   const captionText: CSSProperties = { fontSize: captionSize(12), lineHeight: `${String(captionSize(16))}px` }
   const failed = flags.failed
-  // A selected frame wears the accent ring; a frame that the selected node uses the accent outline with a glow; a stale
+  // A frame under a link being drawn glows when it can take the link and wears a danger outline when it cannot; else a
+  // selected frame wears the accent ring; a frame that the selected node uses the accent outline with a glow; a stale
   // frame a danger outline; a failed frame the soft outline; any other frame the plain outline.
   let ring = '0 0 0 1px var(--dv-line-strong)'
-  if (selected) ring = '0 0 0 2px var(--dv-accent), 0 0 0 6px var(--dv-accent-soft)'
+  if (props.linkTarget === 'fits') ring = USED_RING
+  else if (props.linkTarget === 'refuses') ring = '0 0 0 2px var(--dv-danger)'
+  else if (selected) ring = '0 0 0 2px var(--dv-accent), 0 0 0 6px var(--dv-accent-soft)'
   else if (props.used) ring = USED_RING
   else if (flags.stale) ring = '0 0 0 1px var(--dv-danger)'
   else if (failed) ring = '0 0 0 1px var(--dv-line)'
@@ -234,6 +250,7 @@ export function NodeCard(props: NodeCardProps): ReactNode {
       data-node-type={node.type}
       data-node-stale={String(flags.stale)}
       data-node-selected={selected ? 'true' : undefined}
+      data-link-target={props.linkTarget ?? undefined}
       data-node-used={props.used ? 'true' : undefined}
       data-node-dimmed={props.dimmed ? 'true' : undefined}
       data-node-unseen={view.unseen ? 'true' : undefined}
@@ -295,6 +312,19 @@ export function NodeCard(props: NodeCardProps): ReactNode {
             onPointerDown={(event) => { event.stopPropagation(); props.onResizeDown(corner, event) }}
           />
         ))
+        : null}
+      {selected && props.onLinkDown !== null
+        ? (
+          <span
+            role="button" aria-label={t('link.handle')} title={t('link.handle')} data-node-link=""
+            style={{
+              position: 'absolute', zIndex: 11, width: captionSize(LINK_HANDLE), height: captionSize(LINK_HANDLE), boxSizing: 'border-box',
+              borderRadius: '50%', background: 'var(--dv-surface-1)', border: '2px solid var(--dv-accent)', cursor: 'crosshair', touchAction: 'none',
+              top: edgeAnchorY(box, zoom) - captionSize(LINK_HANDLE) / 2, right: -(LINK_GAP + captionSize(LINK_HANDLE)),
+            }}
+            onPointerDown={(event) => { event.stopPropagation(); props.onLinkDown?.(event) }}
+          />
+        )
         : null}
     </div>
   )

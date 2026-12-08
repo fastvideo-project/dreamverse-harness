@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, createEvent, fireEvent, waitFor, within } from '@testing-library/react'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import { DV_ASSET_DRAG_TYPE } from '@dv/ui-kit/workspace-events.ts'
-import { asset, canvasNode, PROJECT, record } from '../../ui-kit/tests/fixture.client.tsx'
+import { asset, canvasNode, OPERATIONS, PROJECT, record } from '../../ui-kit/tests/fixture.client.tsx'
 import type { FixtureState } from '../../ui-kit/tests/fixture.client.tsx'
 import type { AddMenuSection, NodeAction, NodeType, NodeView } from '../src/client/contract/index.ts'
 import { CanvasViews, httpLink } from '../src/client/agent-canvas.ts'
@@ -2440,6 +2440,174 @@ describe('renaming a node', () => {
     await settle()
     expect(node('g2').getAttribute('aria-label')).toBe(computed)
     expect(renameWrites(server)).toEqual([{ node: 'g2', name: computed }])
+    await runtime.dispose()
+  })
+})
+
+describe('linking nodes', () => {
+  /**
+   * Answer `document.elementFromPoint`, which jsdom lacks, with one element for the rest of the test.
+   * @param element - the element under the pointer.
+   */
+  const pointAtElement = (element: Element): void => {
+    Object.defineProperty(document, 'elementFromPoint', { value: () => element, configurable: true })
+  }
+  afterEach(() => { Reflect.deleteProperty(document, 'elementFromPoint') })
+
+  /**
+   * Select a node, then drag its link handle over another node, which shows whether it takes the link, and release it.
+   * @param mounted - the mounted canvas.
+   * @param from - the node the link starts at.
+   * @param to - the node under the release.
+   * @param shows - how `to` marks the link held over it.
+   */
+  const drawLink = (mounted: Awaited<ReturnType<typeof mountCanvas>>, from: string, to: string, shows: 'fits' | 'refuses' = 'fits'): void => {
+    const { node, canvasOf } = mounted
+    fireEvent.pointerDown(node(from), { button: 0, clientX: 5, clientY: 5, pointerId: 1 })
+    fireEvent.pointerUp(canvasOf(), { pointerId: 1 })
+    const handle = node(from).querySelector('[data-node-link]')
+    if (!(handle instanceof HTMLElement)) throw new Error(`no link handle on ${from}`)
+    pointAtElement(node(to))
+    fireEvent.pointerDown(handle, { button: 0, clientX: 300, clientY: 100, pointerId: 2 })
+    fireEvent.pointerMove(canvasOf(), { clientX: 500, clientY: 150, pointerId: 2 })
+    expect(canvasOf().querySelector('[data-drawn-link]')).not.toBeNull()
+    expect([node(to).getAttribute('data-link-target'), node(from).getAttribute('data-link-target')]).toEqual([shows, null])
+    fireEvent.pointerUp(canvasOf(), { clientX: 520, clientY: 160, pointerId: 2 })
+    expect([canvasOf().querySelector('[data-drawn-link]'), node(to).getAttribute('data-link-target')]).toEqual([null, null])
+  }
+
+  it('stages a dragged node in the one role of the target\'s next take it fills, drawn dashed, offered in its editor, and sent with its rerun', async () => {
+    const mounted = await mountCanvas()
+    const { runtime, view, node, open, server, canvasOf } = mounted
+    await waitFor(() => { node('g2') })
+    // The fixture's shot.render takes references alone, so the release stages one with no menu.
+    drawLink(mounted, 'e1', 'g2')
+    expect(view.queryByRole('menu')).toBeNull()
+    expect(node('g2').getAttribute('data-node-selected')).toBe('true')
+    expect(canvasOf().querySelector('[data-staged-edge="e1>g2:reference"]')).not.toBeNull()
+    // Staging writes nothing.
+    expect(operationsOf(server.writes)).toEqual([])
+    const editor = await open('g2')
+    await tileIn(editor, 'hero@1')
+    fireEvent.click(await sendIn(editor))
+    await waitFor(() => { expect(operationsOf(server.writes)).toHaveLength(1) })
+    // The take's own first frame stays beside the linked reference.
+    expect(operationsOf(server.writes)[0]).toMatchObject({
+      based_on: 'g2', inputs: [{ role: 'reference', ref: 'hero@1' }, { role: 'first_frame', ref: 'g1#1' }],
+    })
+    await runtime.dispose()
+  })
+
+  it('refuses a node that takes no links, removes a staged link with its button, and drops it once the target has a new version', async () => {
+    let versions = ['g2']
+    const mounted = await mountCanvas({ edit: state => withVersions('g2', versions)(state) })
+    const { runtime, view, node, server, canvasOf } = mounted
+    await waitFor(() => { node('g2') })
+    // A character node takes no links: the release says so and opens no menu.
+    drawLink(mounted, 'g2', 'e1', 'refuses')
+    expect(view.queryByRole('menu')).toBeNull()
+    expect(view.getByRole('alert').textContent).toBe(zh['link.refused'].replace('{title}', 'Hero'))
+    const stage = (): void => {
+      drawLink(mounted, 'e1', 'g2')
+    }
+    stage()
+    const remove = view.getByRole('button', { name: zh['link.remove'].replace('{role}', zh['link.role.reference']) })
+    fireEvent.click(remove)
+    expect(canvasOf().querySelector('[data-staged-edge]')).toBeNull()
+    stage()
+    expect(canvasOf().querySelector('[data-staged-edge="e1>g2:reference"]')).not.toBeNull()
+    versions = ['g2', 'g3']
+    server.notify()
+    await waitFor(() => { expect(canvasOf().querySelector('[data-staged-edge]')).toBeNull() })
+    await runtime.dispose()
+  })
+
+  it('links from an empty node, whose link waits, drawn fainter, until a file fills the node, and then adds that file', async () => {
+    let filled = false
+    const mounted = await mountCanvas({
+      edit: (state) => {
+        state.components.proj.records.push(record({ id: 'b1', operation: 'asset.placeholder', params: { media: 'image' }, outputs: [], surface: 'canvas' }))
+        if (filled) state.components.proj.records.push(record({ id: 'f1', operation: 'asset.import', based_on: 'b1', outputs: ['ref.png'], surface: 'canvas' }))
+        addNode(state, 'b1', filled ? canvasNode('asset', ['f1'], 0, 400) : canvasNode('blank', ['b1'], 0, 400))
+      },
+    })
+    const { runtime, node, open, server, canvasOf } = mounted
+    await waitFor(() => { expect(node('b1').getAttribute('data-node-type')).toBe('blank') })
+    drawLink(mounted, 'b1', 'g2')
+    expect(canvasOf().querySelector('[data-staged-edge="b1>g2:reference"]')?.hasAttribute('data-staged-waiting')).toBe(true)
+    filled = true
+    server.notify()
+    await waitFor(() => { expect(node('b1').getAttribute('data-node-type')).toBe('asset') })
+    expect(canvasOf().querySelector('[data-staged-edge="b1>g2:reference"]')?.hasAttribute('data-staged-waiting')).toBe(false)
+    const editor = await open('g2')
+    await tileIn(editor, 'ref.png')
+    await runtime.dispose()
+  })
+
+  /**
+   * Select a node, then drag its link handle and release it over empty canvas.
+   * @param mounted - the mounted canvas.
+   * @param from - the node the link starts at.
+   */
+  const dropOnCanvas = (mounted: Awaited<ReturnType<typeof mountCanvas>>, from: string): void => {
+    const { node, canvasOf } = mounted
+    fireEvent.pointerDown(node(from), { button: 0, clientX: 5, clientY: 5, pointerId: 1 })
+    fireEvent.pointerUp(canvasOf(), { pointerId: 1 })
+    const handle = node(from).querySelector('[data-node-link]')
+    if (!(handle instanceof HTMLElement)) throw new Error(`no link handle on ${from}`)
+    pointAtElement(canvasOf())
+    fireEvent.pointerDown(handle, { button: 0, clientX: 300, clientY: 100, pointerId: 2 })
+    fireEvent.pointerMove(canvasOf(), { clientX: 700, clientY: 500, pointerId: 2 })
+    fireEvent.pointerUp(canvasOf(), { clientX: 700, clientY: 500, pointerId: 2 })
+  }
+
+  it('opens the canvas menu for a link dropped on empty canvas with only the node entries and roles that take it, and creates the node linked', async () => {
+    const generation = { modality: { type: 'string' as const, required: true }, model: { type: 'string' as const, required: true } }
+    const render = OPERATIONS.find(each => each.name === 'shot.render')
+    if (render === undefined) throw new Error('no shot.render')
+    const operations = [
+      ...OPERATIONS.filter(each => each !== render),
+      { ...render, params: { ...render.params, ...generation }, inputs: { ...render.inputs, first_frame: { type: 'image', description: 'First frame' } } },
+      { name: 'image.generate', version: '1', description: 'One image.', inputs: {}, params: generation, outputs: [{ role: 'image', type: 'image' }], deterministic: false, resource: 'gpu' as const },
+    ]
+    const mounted = await mountCanvas({ operations })
+    const { runtime, view, node, server, canvasOf } = mounted
+    await waitFor(() => { node('e1') })
+    dropOnCanvas(mounted, 'e1')
+    const menu = view.getByRole('menu', { name: zh['canvasMenu.label'] })
+    // A character's version fills the references of a video node; image nodes take no inputs and text nodes no links.
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual([`视频 · ${zh['link.role.reference']}`])
+    fireEvent.click(within(menu).getByRole('menuitem'))
+    await waitFor(() => { expect(server.positionWrites.length).toBe(1) })
+    expect(server.writes.find(each => (each.body as { operation?: string }).operation === 'asset.placeholder')?.body).toMatchObject({ params: { media: 'video' } })
+    const created = (server.positionWrites[0] as { node: string }).node
+    await waitFor(() => { expect(canvasOf().querySelector(`[data-staged-edge="e1>${created}:reference"]`)).not.toBeNull() })
+    await runtime.dispose()
+  })
+
+  it('says that no node type can take a link dropped on empty canvas when no creator\'s node takes it', async () => {
+    const mounted = await mountCanvas()
+    const { runtime, view, node } = mounted
+    await waitFor(() => { node('e1') })
+    dropOnCanvas(mounted, 'e1')
+    expect(view.queryByRole('menu')).toBeNull()
+    expect(view.getByRole('alert').textContent).toBe(zh['link.noTarget'])
+    await runtime.dispose()
+  })
+
+  it('lists only the roles that a dragged node fills when it fills several, and stages the picked one', async () => {
+    const render = OPERATIONS.find(each => each.name === 'shot.render')
+    if (render === undefined) throw new Error('no shot.render')
+    const framed = { ...render, inputs: { ...render.inputs, first_frame: { type: 'image', description: 'First frame' }, clip: { type: 'audio', description: 'Sound' } } }
+    const mounted = await mountCanvas({ operations: [...OPERATIONS.filter(each => each !== render), framed], edit: withVersions('g1', ['g1']) })
+    const { runtime, view, node, canvasOf } = mounted
+    await waitFor(() => { node('g2') })
+    // g1 offers its video and its last still: a reference and a first frame, and no sound.
+    drawLink(mounted, 'g1', 'g2')
+    const menu = view.getByRole('menu', { name: zh['link.menuLabel'] })
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual([zh['link.role.reference'], zh['link.role.firstFrame']])
+    fireEvent.click(within(menu).getByRole('menuitem', { name: zh['link.role.firstFrame'] }))
+    expect(canvasOf().querySelector('[data-staged-edge="g1>g2:first_frame"]')).not.toBeNull()
     await runtime.dispose()
   })
 })

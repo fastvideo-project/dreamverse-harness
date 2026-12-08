@@ -20,7 +20,7 @@ import type { VersionKind } from '@dv/ui-kit/registries.ts'
 import type { WireOperation, WireState } from '@dv/ui-kit/types.ts'
 import { readStored, writeStored } from '@dv/ui-kit/storage.ts'
 import { AssetPicker } from './AssetPicker.tsx'
-import type { CardHost, EditorHost, NodeAction, NodeHost, NodeView } from './contract/index.ts'
+import type { CardHost, EditorHost, NodeAction, NodeHost, NodeView, StagedInput } from './contract/index.ts'
 import { previewOf } from './graph.ts'
 import type { CanvasNode } from './graph.ts'
 import type { CanvasTranslate } from './NodeCard.tsx'
@@ -45,6 +45,8 @@ export interface NodeEditorProps extends PropsRenderFactories {
   view: NodeView
   /** The node at one of its versions, for the version strip. */
   viewAt: (record: string) => NodeView
+  /** The inputs that links staged for the node's next call; the body of the newest version receives them. */
+  staged: readonly StagedInput[]
   state: WireState
   operations: readonly WireOperation[]
   /** The registered version kinds, whose items the picker lists when a body asks for them. */
@@ -513,7 +515,9 @@ function EditorPanel(props: NodeEditorProps): ReactNode {
           )
           : null}
         {/* Each version mounts its own body, so a draft of one version never carries over to another. */}
-        <div key={version}>{props.renderSlot('dv.canvas.editor', { node: view, state: props.state, operations: props.operations, host }, { entryKey: node.type })}</div>
+        <div key={version}>{props.renderSlot('dv.canvas.editor', {
+          node: view, state: props.state, operations: props.operations, host, staged: version === node.record.id ? props.staged : [],
+        }, { entryKey: node.type })}</div>
       </div>
       {picking === null
         ? null
