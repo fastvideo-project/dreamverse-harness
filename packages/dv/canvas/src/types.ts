@@ -79,6 +79,12 @@ export interface NodeMaker {
   /** Whether a record of the operations makes a node; absent means every record does. */
   makes?(record: { params: Record<string, unknown>; status: RecordStatus }): boolean
   /**
+   * Whether the nodes of `kind` are blank: the first record based on such a node becomes its next version whatever
+   * maker names that record's operation, and the node takes that maker's kind, so a blank node that an image generation
+   * fills becomes an image node. Absent means false.
+   */
+  blank?: boolean
+  /**
    * Whether `canvas.node_current` may make another finished version of the nodes current, for a kind whose versions
    * are takes of one result, such as the renders of a shot. Only a record of an operation that a maker of the kind
    * names becomes a version of such a node. Absent means the choice is refused, so the newest finished version stays

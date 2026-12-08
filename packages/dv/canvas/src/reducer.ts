@@ -4,7 +4,11 @@
  * 1. a record whose `based_on` is a version of node N becomes the newest version of N, unless its operation is one of
  *    the canvas's own (`canvas.node_position`, `canvas.node_remove`, `canvas.node_rename`, `canvas.node_current`), a
  *    placement's, or a maker's of another kind, or N's kind sets {@link NodeMaker.chooseCurrent} and no maker of that
- *    kind names the operation; it becomes the version N's card shows, and a finished one becomes N's current version;
+ *    kind names the operation; it becomes the version N's card shows, and a finished one becomes N's current version.
+ *    When N's kind is a blank maker's ({@link NodeMaker.blank}), any record based on it joins, the record replaces the
+ *    blank version, so a filled node starts at one version and has no current version until the record finishes, and
+ *    N takes the kind of the record's maker; a record based on the record that created N still finds N after that
+ *    record left N's versions;
  * 2. a record of an operation that a {@link NodeMaker} names creates a node of its kind in the first free row of its
  *    column (a full column continues in a sub-column), with the default size, clear of the default size of each node
  *    whose maker declares one; the record is the node's current version once it has finished;
@@ -64,10 +68,15 @@ const COLUMN_STRIDE = 3
 /** The height of the caption above a node's frame, in canvas units. */
 const CAPTION = 20
 
-/** The registrations that the reducer reads: the makers and placements by operation, and the declared size by kind. */
+/**
+ * The registrations that the reducer reads: the makers and placements by operation, and by kind whether it is blank, its
+ * rename operation and its declared size.
+ */
 export interface CanvasRegistrations {
   maker(operation: string): NodeMaker | undefined
   placement(operation: string): AssetPlacement | undefined
+  /** Whether a maker with `blank` makes nodes of the kind. */
+  blank(kind: string): boolean
   /** The operation that renames what the nodes of a kind show ({@link NodeMaker.renameOperation}), or undefined. */
   renameOperation(kind: string): string | undefined
   /** The `size` that a maker of `kind` declares, or undefined. */
@@ -107,10 +116,11 @@ function freeRow(slice: CanvasState, of: { column: number; kind: string }, regis
 /**
  * @param slice - the slice.
  * @param record - a record.
- * @returns the node that has the record as a version, or undefined.
+ * @returns the node that has the record as a version or that the record created, or undefined.
  */
 function nodeOfVersion(slice: CanvasState, record: RecordId): NodeId | undefined {
-  return slice.order.find(id => slice.nodes[id]?.versions.includes(record) === true)
+  // A filled blank node no longer lists the record that created it, whose ID is the node's.
+  return slice.order.find(id => slice.nodes[id]?.versions.includes(record) === true || id === brandString<NodeId>(record))
 }
 
 /**
@@ -230,12 +240,17 @@ export function canvasReducer(registered: CanvasRegistrations): Reducer<'canvas'
       const versioned = !CANVAS_OPERATIONS.has(operation) && placement === undefined
       const base = versioned && record.based_on !== null ? nodeOfVersion(slice, record.based_on) : undefined
       const node = base === undefined ? undefined : slice.nodes[base]
-      // The versions of a kind that chooses its current version are takes of one result, which only its makers render.
-      const joins = node !== undefined && (maker === undefined ? !registered.choosesCurrent(node.kind) : maker.kind === node.kind)
+      // The versions of a kind that chooses its current version are takes of one result, which only its makers render;
+      // any record based on a blank node fills it.
+      const blank = node !== undefined && registered.blank(node.kind)
+      const joins = node !== undefined
+        && (blank || (maker === undefined ? !registered.choosesCurrent(node.kind) : maker.kind === node.kind))
       if (base !== undefined && node !== undefined && joins) {
-        const versions = [...node.versions, record.id]
-        const current = record.status === 'done' ? record.id : node.current
-        const nodes = { ...slice.nodes, [base]: { ...node, versions, current, shown: record.id } }
+        // A record that fills a blank node takes the place of the blank version, which is no current version either.
+        const versions = blank ? [record.id] : [...node.versions, record.id]
+        const current = record.status === 'done' ? record.id : blank ? null : node.current
+        const kind = maker === undefined ? node.kind : maker.kind
+        const nodes = { ...slice.nodes, [base]: { ...node, kind, versions, current, shown: record.id } }
         return { ...slice, nodes, assets: holding(slice.assets, base, record.outputs) }
       }
       if (maker !== undefined && maker.makes?.(record) !== false) {

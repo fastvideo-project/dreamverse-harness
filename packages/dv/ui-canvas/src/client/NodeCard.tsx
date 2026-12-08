@@ -309,7 +309,7 @@ export function TypeLabelBody({ label, textScale }: { label: string; textScale: 
   return <span style={{ ...CARD_SURFACE, display: 'flex', alignItems: 'center', padding: '0 10px', fontSize: Math.round(12 * textScale), color: 'var(--dv-text-2)' }}>{label}</span>
 }
 
-/** One item of a node's right-click menu. */
+/** One item of a right-click menu of the canvas: a node's menu or the menu of the empty canvas. */
 export interface NodeMenuItem {
   id: string
   label: string
@@ -338,8 +338,8 @@ export interface NodeMenuProps {
 const MENU_MARGIN = 8
 
 /**
- * A node's right-click menu, in the timeline tab menu's style: one row per item, opening at the pointer and moved left
- * or up of it when the canvas area has no room on the right or below.
+ * A right-click menu of the canvas, a node's or the empty canvas's, in the timeline tab menu's style: one row per item,
+ * opening at the pointer and moved left or up of it when the canvas area has no room on the right or below.
  * @param props - the click point, the canvas area, the items, the label and the menu ref.
  * @returns the element.
  */

@@ -14,7 +14,7 @@ import { createRegistry, type MentionKind } from '@dv/ui-kit/registries.ts'
 import { publishCurrentProject } from '@dv/ui-kit/current-project.ts'
 import { asset, canvasNode, record, type FixtureState } from '../../ui-kit/tests/fixture.client.tsx'
 import { forgetCanvasStorage, mountCanvas, type CanvasServer } from '../../ui-canvas/tests/canvas-runtime.client.tsx'
-import { apply, inject, textNodeType } from '../src/client/index.ts'
+import { apply, inject, textCreator, textNodeType } from '../src/client/index.ts'
 
 usePinnedBrowserLanguages('en-US')
 
@@ -149,6 +149,34 @@ describe('textNodeType', () => {
     })
     expect([type.entry(input({ title: 'Beats' })).title, type.entry(input()).title]).toEqual(['Beats', 'beats.md'])
     expect([type.status?.running(), type.status?.failed()]).toEqual(['node.saving', 'node.saveFailed'])
+  })
+})
+
+describe('textCreator', () => {
+  it('writes version 1 of the first untitled path that no text node uses, with an empty body', () => {
+    const creator = textCreator(key => key === 'creator.untitled' ? '未命名' : key)
+    const state = (paths: string[]) => ({ components: { textnode: { texts: Object.fromEntries(paths.map(path => [path, []])) } } }) as never
+    expect([creator.id, creator.label(), creator.order]).toEqual(['@dv/ui-text-node:text', 'creator.text', 10])
+    expect(creator.request(state([]))).toEqual({
+      operation: 'textnode.write', params: { path: '未命名.md', body: '', base_version: 0 }, intent: 'add the empty text node 未命名.md',
+    })
+    expect(creator.request(state(['未命名.md', '未命名-2.md'])).params).toMatchObject({ path: '未命名-3.md' })
+  })
+
+  it('comes first among the canvas menu\'s node entries under Upload, and writes the empty text node it names', async () => {
+    const { view, server, canvasOf, node } = await mountTexts()
+    // The asset pool's entries read the page language, which the shell keeps in step with the locale.
+    document.documentElement.lang = 'en-US'
+    await waitFor(() => { node('tw1') })
+    fireEvent.contextMenu(canvasOf(), { clientX: 600, clientY: 500 })
+    const items = within(view.getByRole('menu')).getAllByRole('menuitem')
+    expect(items.map(item => item.textContent)).toEqual(['Upload…', 'Text', 'Image', 'Video', 'Audio'])
+    fireEvent.click(items[1] as HTMLElement)
+    await waitFor(() => {
+      expect(server.writes.map(each => each.body)).toContainEqual(expect.objectContaining({
+        operation: 'textnode.write', surface: 'canvas', params: { path: 'untitled.md', body: '', base_version: 0 },
+      }))
+    })
   })
 })
 

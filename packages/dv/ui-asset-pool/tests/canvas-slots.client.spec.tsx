@@ -5,10 +5,11 @@
  * canvas's picker, and the removal of each of them with the plugin.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
+import { cleanup, createEvent, fireEvent, waitFor, within } from '@testing-library/react'
 import { CARD_SURFACE } from '@dv/ui-kit/frame.ts'
-import type { Asset } from '@dv/ui-kit/types.ts'
-import type { NodeView } from '../../ui-canvas/src/client/contract/index.ts'
+import type { PromptCall } from '@dv/ui-composer/contract'
+import type { Asset, WireModelEntry, WireOperation } from '@dv/ui-kit/types.ts'
+import type { EditorHost, NodeView, RerunRequest } from '../../ui-canvas/src/client/contract/index.ts'
 import { asset, canvasNode, fixtureState, OPERATIONS, record, scriptedFetch } from '../../ui-kit/tests/fixture.client.tsx'
 import { canvasNodes, disposeRuntimes, mountAssetPool, recordingHost } from './runtime.client.tsx'
 
@@ -82,7 +83,7 @@ describe('the asset node type', () => {
   it('draws the node of a placement as its placed asset, which names the asset in a prompt, titled by the ID while the state does not list it yet', async () => {
     document.documentElement.lang = 'zh-CN'
     const { runtime } = await mountAssetPool(() => null)
-    expect(runtime.ctx.dvCanvas.nodeTypes.getSnapshot().map(type => type.label())).toEqual(['素材'])
+    expect(runtime.ctx.dvCanvas.nodeTypes.getSnapshot().map(type => type.label())).toEqual(['素材', '空白节点'])
     expect(assetNodes(canvasNodes(runtime, importedState(), placed('undone.png', 'fresh.png')))).toEqual({
       p1: { title: 'undone.png', record: 'p1', assets: ['undone.png'], ref: { kind: 'asset', id: 'undone.png' }, size: { width: 208, height: 117 } },
       'p1.2': { title: 'fresh.png', record: 'p1', assets: ['fresh.png'], ref: { kind: 'asset', id: 'fresh.png' }, size: { width: 208, height: 117 } },
@@ -204,7 +205,7 @@ describe('disposal of the canvas registrations', () => {
     const view = runtime.renderRoot()
     const ledger = (): number[] => (['dv.canvas.picker', 'dv.canvas.card', 'dv.canvas.editor'] as const).map(name => runtime.slots.entries(name).length)
     const canvas = runtime.ctx.dvCanvas
-    expect([ledger(), canvas.nodeTypes.getSnapshot().length, canvas.actions.getSnapshot().length]).toEqual([[1, 1, 1], 1, 0])
+    expect([ledger(), canvas.nodeTypes.getSnapshot().length, canvas.actions.getSnapshot().length]).toEqual([[1, 2, 2], 2, 0])
     expect(view.getByTestId('card').querySelector('img')).not.toBeNull()
     expect(view.getByTestId('editor').querySelector('img')).not.toBeNull()
     await waitFor(() => { expect(view.container.querySelector('[data-asset-id="shot1.mp4"]')).not.toBeNull() })
@@ -216,5 +217,98 @@ describe('disposal of the canvas registrations', () => {
     expect(view.getByTestId('card').querySelector('img')).toBeNull()
     expect(view.getByTestId('editor').querySelector('img')).toBeNull()
     expect(view.queryByTestId('dv-asset-pool-panel')).toBeNull()
+  })
+})
+
+describe('the blank node', () => {
+  it('registers Add node entries of blank image, video and audio nodes, which leave with the plugin', async () => {
+    document.documentElement.lang = 'zh-CN'
+    const { runtime, assetPool } = await mountAssetPool(() => null)
+    const creators = (): Array<[string, string, number, unknown]> => runtime.ctx.dvCanvas.creators.getSnapshot()
+      .map(creator => [creator.id, creator.label(), creator.order, creator.request(fixtureState())])
+    expect(creators()).toEqual(['image', 'video', 'audio'].map((media, index) => [
+      `@dv/ui-asset-pool:${media}`, ['图片', '视频', '音频'][index], 20 + index,
+      { operation: 'asset.placeholder', params: { media }, intent: `add an empty ${media} node` },
+    ]))
+    await assetPool.dispose()
+    expect(creators()).toEqual([])
+  })
+
+  it('draws a blank node titled by its media type that opens on a click once selected, whose upload and drop fill it with a file of that type', async () => {
+    document.documentElement.lang = 'zh-CN'
+    const state = fixtureState()
+    state.components.proj.records.push(record({ id: 'e9', operation: 'asset.placeholder', params: { media: 'video' }, outputs: [], surface: 'canvas' }))
+    let nodes: NodeView[] = []
+    const calls: string[] = []
+    const host = recordingHost(calls)
+    const { runtime } = await mountAssetPool(({ renderSlot }) => nodes.map(node => (
+      <section key={node.id}>
+        <div data-testid="card">{renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: {}, textScale: 1, host }, { entryKey: node.type })}</div>
+        <div data-testid="editor">{renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host }, { entryKey: node.type })}</div>
+      </section>
+    )))
+    nodes = canvasNodes(runtime, state, { e9: canvasNode('blank', ['e9']) }).filter(node => node.id === 'e9')
+    expect(nodes.map(node => [node.type, node.title, node.assets, node.sizing.defaultSize])).toEqual([['blank', '空白视频', [], { width: 208, height: 117 }]])
+    expect(runtime.ctx.dvCanvas.nodeTypes.getSnapshot().find(type => type.type === 'blank')?.opensOnClick).toBe(true)
+    const view = runtime.renderRoot()
+    for (const surface of ['card', 'editor']) {
+      const body = within(view.getByTestId(surface))
+      const input = view.getByTestId(surface).querySelector('input[type="file"]') as HTMLInputElement
+      const chooser = vi.spyOn(input, 'click').mockImplementation(() => {})
+      fireEvent.click(body.getByRole('button', { name: '上传视频' }))
+      expect([chooser.mock.calls.length, input.accept]).toEqual([1, 'video/*'])
+      fireEvent.change(input, { target: { files: [new File(['v'], `${surface}.mp4`, { type: 'video/mp4' })] } })
+    }
+    const target = within(view.getByTestId('card')).getByTestId('dv-empty-asset')
+    const drop = createEvent.drop(target, { dataTransfer: { types: ['Files'], files: [new File(['d'], 'dropped.mp4', { type: 'video/mp4' })] } })
+    fireEvent(target, drop)
+    expect(drop.defaultPrevented).toBe(true)
+    expect(calls).toEqual(['importInto e9 card.mp4', 'importInto e9 editor.mp4', 'importInto e9 dropped.mp4'])
+    // The fixture's shot.render takes no catalog model, so no generation of videos is declared.
+    expect(within(view.getByTestId('editor')).getByRole('note').textContent).toBe('没有可用的视频模型。')
+  })
+
+  it('composes the generation of its media type with the first text-to-image model, and sends it based on the blank node', async () => {
+    document.documentElement.lang = 'en'
+    const generate: WireOperation = {
+      name: 'image.generate', version: '1', description: 'One image.', inputs: {},
+      params: { modality: { type: 'string', required: true }, model: { type: 'string', required: true }, prompt: { type: 'string', required: true } },
+      outputs: [{ role: 'image', type: 'image' }], deterministic: false, resource: 'gpu',
+    }
+    const models: WireModelEntry[] = [
+      { modality: 'video', task: 't2v', provider: 'fastvideo', model: 'fastt2v', description: '', schema: {} },
+      { modality: 'image', task: 'i2i', provider: 'openrouter', model: 'edit', description: '', schema: {} },
+      { modality: 'image', task: 't2i', provider: 'openrouter', model: 'gone', description: '', schema: {}, runtime: { installed: false, loaded: false, loading: false, busy: false } },
+      { modality: 'image', task: 't2i', provider: 'openrouter', model: 'flux', description: '', schema: {} },
+    ]
+    vi.stubGlobal('fetch', scriptedFetch({ models }).fetch)
+    const state = fixtureState()
+    state.components.proj.records.push(record({ id: 'e9', operation: 'asset.placeholder', params: { media: 'image' }, outputs: [], surface: 'canvas' }))
+    const operations = [...OPERATIONS, generate]
+    const reruns: RerunRequest[] = []
+    const host: EditorHost = { ...recordingHost([]), rerun: (request) => { reruns.push(request); return Promise.resolve() } }
+    let nodes: NodeView[] = []
+    const { runtime } = await mountAssetPool(({ renderSlot }) => nodes.map(node => (
+      <div key={node.id} data-testid="editor">{renderSlot('dv.canvas.editor', { node, state, operations, host }, { entryKey: node.type })}</div>
+    )))
+    const calls: PromptCall[] = []
+    const still = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+    const composer = { check: () => Promise.reject(new Error('unused')), reloadModels: () => {}, hooks: { models: still(null), modelsFailure: still(null), paramBars: still([]), versionKinds: still(null) } }
+    // A stand-in composer that shows the call it receives and sends it with a prompt.
+    runtime.ctx.slots.registerFactory({ name: 'dv.prompt', scope: 'root', inject: () => composer }, ({ call, onSubmit }) => {
+      calls.push(call)
+      return <button type="button" onClick={() => { void onSubmit?.({ ...call, params: { ...call.params, prompt: 'a red fox' } }) }}>send</button>
+    })
+    nodes = canvasNodes(runtime, state, { e9: canvasNode('blank', ['e9']) }).filter(node => node.id === 'e9')
+    const view = runtime.renderRoot()
+    expect(view.getByText('Or generate an image')).toBeTruthy()
+    fireEvent.click(await waitFor(() => view.getByRole('button', { name: 'send' })))
+    expect(calls.at(-1)).toEqual({
+      operation: 'image.generate', params: { modality: 'image', task: 't2i', provider: 'openrouter', model: 'flux', prompt: '' }, inputs: [],
+    })
+    expect(reruns).toEqual([{
+      operation: 'image.generate', inputs: [], params: { modality: 'image', task: 't2i', provider: 'openrouter', model: 'flux', prompt: 'a red fox' },
+      based_on: 'e9', intent: 'Generate into Empty image from the canvas',
+    }])
   })
 })

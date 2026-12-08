@@ -72,7 +72,7 @@ function node(
 function host(): { value: NodeHost; close: ReturnType<typeof vi.fn<() => void>> } {
   const close = vi.fn<() => void>()
   const value: NodeHost = {
-    run: vi.fn(), rerun: vi.fn(), preview: vi.fn(),
+    run: vi.fn(), rerun: vi.fn(), preview: vi.fn(), importInto: vi.fn(),
     openNode: vi.fn(), close,
   }
   return { value, close }

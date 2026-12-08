@@ -290,14 +290,16 @@ export class DvClient {
    * @param file - the file.
    * @param surface - where the file was imported: the canvas or the asset pool panel.
    * @param session - the chat session the view sits beside, recorded as the record's `session`.
+   * @param basedOn - a record of the canvas node that the import becomes the next version of, such as an empty node.
    * @returns the asset ID and the record.
    */
   async importAsset(
-    project: string, file: File, surface: 'canvas' | 'asset_pool', session: string | null = null,
+    project: string, file: File, surface: 'canvas' | 'asset_pool', session: string | null = null, basedOn: string | null = null,
   ): Promise<{ asset: string; record: ProjectRecord }> {
     const mime = file.type.length > 0 ? file.type : 'application/octet-stream'
     const query = new URLSearchParams({ project, name: file.name, mime, surface })
     if (session !== null) query.set('session', session)
+    if (basedOn !== null) query.set('based_on', basedOn)
     return decode(await this.fetchImpl(`/api/dv/assets/import?${query.toString()}`, { method: 'POST', body: file }))
   }
 

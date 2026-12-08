@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/dv/ui-canvas/README.md
-README.md: dcce4f5df3e3eb895f98fd07ca676740f457479c
-README.zh.md: f0fe163a45045bddcc85b4cfe911368f9abd2156
+README.md: a7b5e3d752eaf9f2b8f8a5c7d6e63832cf867719
+README.zh.md: 105058abfe24196610953c37ccb66c75b9e0bb72
