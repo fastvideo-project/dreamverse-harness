@@ -10,12 +10,11 @@ import type {} from '@dv/asset-pool'
 import type {} from '@dv/audio-generate'
 import type {} from '@dv/ffmpeg'
 import type {} from '@dv/image-generate'
-import type { ModelEntry } from '@dv/models'
-import { analyzeWorkflow, parseWorkflowUploadWithHints, validateComfyGraph } from './analyze.ts'
-import { ComfyClient } from './client.ts'
+import { syncModelEntriesAsync } from '@dv/models'
+import { analyzeWorkflow, parseWorkflowUploadWithHints } from './analyze.ts'
+import { ComfyClient, clientDefaults } from './client.ts'
 import { WorkflowStore, type StoredWorkflow } from './store.ts'
 import type { ComfyStatus, ComfyWorkflowSummary } from './types.ts'
-import { convertUiWorkflowWithHints, isUiWorkflow, type UiConversionHints } from './ui-convert.ts'
 import { buildModelEntry } from './workflow.ts'
 
 export type * from './types.ts'
@@ -28,10 +27,10 @@ export { audioRequestProblems, bindGraph, bindWorkflow, buildModelEntry, imageRe
 const MAX_UPLOAD_BYTES = 16 * 1024 * 1024
 
 /** Deployment and user configuration for ComfyUI workflows. */
-export interface Config {
+export interface Config extends Readonly<typeof clientDefaults> {
   /** Base URL of the running ComfyUI worker, or empty string while unconfigured. */
   baseUrl: Volatile<string>
-  /** Directory holding user-uploaded ComfyUI workflows (`<slug>/{workflow.api.json, manifest.json}`). */
+  /** Directory holding user-uploaded ComfyUI workflows (`<slug>/workflow.json`). */
   workflowsDir?: string
   /** Workflow IDs disabled by the user (applies to both built-in and user workflows). */
   disabledWorkflows: Volatile<string[]>
@@ -40,6 +39,10 @@ export interface Config {
 export const Config = z.object({
   baseUrl: z.string().default('').volatile(),
   workflowsDir: z.string(),
+  pollIntervalMs: z.natural().min(1).default(clientDefaults.pollIntervalMs),
+  requestTimeoutMs: z.natural().min(1).default(clientDefaults.requestTimeoutMs),
+  objectInfoTimeoutMs: z.natural().min(1).default(clientDefaults.objectInfoTimeoutMs),
+  jobTimeoutMs: z.natural().min(1).default(clientDefaults.jobTimeoutMs),
   disabledWorkflows: z.array(z.string()).default([]).volatile(),
 })
 
@@ -49,14 +52,13 @@ export const inject = ['dvModels', 'dvAssetPool', 'dvFfmpeg']
 /** Authenticated HTTP route paths served by `@dv/comfyui`. */
 export const COMFYUI_ROUTES = {
   status: '/api/dv/comfyui/status',
-  settings: '/api/dv/comfyui/settings',
   workflows: '/api/dv/comfyui/workflows',
   analyze: '/api/dv/comfyui/workflows/analyze',
   deleteWorkflow: '/api/dv/comfyui/workflows/delete',
 } as const
 
 function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return String(error instanceof Error ? error.message : error)
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -83,120 +85,46 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown>> 
  */
 export async function apply(ctx: Context, config: Config): Promise<void> {
   const store = new WorkflowStore(config.workflowsDir)
-  let disposed = false
+  const baseUrl = () => config.baseUrl.get().trim()
+  const summary = ({ id, builtIn, binding }: StoredWorkflow): ComfyWorkflowSummary => ({
+    id, builtIn, binding, displayName: binding.displayName, description: binding.description,
+    modality: binding.modality, task: binding.task, enabled: !config.disabledWorkflows.get().includes(id),
+  })
+
+  // The library can change independently of Cordis, including while a previous disk read is pending.
   let revision = 0
-  const pending = new Set<Promise<void>>()
-
-  // Active client + registered entries tracked per workflow id for clean diffing.
-  let activeUrl = ''
-  let activeClient: ComfyClient | null = null
-  const registered = new Map<string, { stamp: string; entry: ModelEntry; remove: () => void }>()
-
-  const disposeEntry = (id: string): void => {
-    const slot = registered.get(id)
-    if (slot === undefined) return
-    slot.remove()
-    registered.delete(id)
-  }
-
-  const clearAll = (): void => {
-    for (const id of [...registered.keys()]) disposeEntry(id)
-  }
-
-  const resolveClient = (rawUrl: string): ComfyClient | null => {
-    const trimmed = rawUrl.trim()
-    if (!trimmed) return null
-    if (activeClient !== null && activeUrl === trimmed) return activeClient
-    const client = new ComfyClient(trimmed)
-    activeUrl = trimmed
-    activeClient = client
-    return client
-  }
-
-  const effectiveSettings = async (): Promise<{ baseUrl: string; disabledWorkflows: string[] }> => {
-    const persisted = await store.readSettings()
-    const baseUrl = (persisted.baseUrl ?? config.baseUrl.get()).trim()
-    const disabledWorkflows = [...(persisted.disabledWorkflows ?? config.disabledWorkflows.get())]
-    return { baseUrl, disabledWorkflows }
-  }
-
-  const sync = async (): Promise<void> => {
-    const version = ++revision
-    const { baseUrl: rawUrl, disabledWorkflows } = await effectiveSettings()
-    if (!rawUrl) {
-      activeUrl = ''
-      activeClient = null
-      clearAll()
-      return
-    }
-    const client = resolveClient(rawUrl)
-    if (client === null) {
-      clearAll()
-      return
-    }
-    const disabled = new Set(disabledWorkflows)
-    const workflows = await store.list()
-    if (disposed || version !== revision) return
-
-    const desired = new Map<string, { workflow: StoredWorkflow; stamp: string }>()
-    for (const workflow of workflows) {
-      if (disabled.has(workflow.id)) continue
-      desired.set(workflow.id, { workflow, stamp: `${client.url}|${workflow.stamp}` })
-    }
-
-    // Dispose removed or changed workflows first.
-    for (const [id, slot] of [...registered.entries()]) {
-      const next = desired.get(id)
-      if (next === undefined || next.stamp !== slot.stamp) disposeEntry(id)
-    }
-
-    // Register new or updated workflows.
-    for (const [id, { workflow, stamp }] of desired) {
-      if (registered.has(id)) continue
-      const entry = buildModelEntry(workflow, { client, assets: ctx.dvAssetPool, ffmpeg: ctx.dvFfmpeg })
-      const existing = ctx.dvModels.get(entry)
-      if (existing !== undefined) {
-        ctx.logger('dvComfyUi').warn('skipping workflow %s: model key already registered by another plugin', id)
-        continue
+  const { sync } = syncModelEntriesAsync(ctx, {
+    label: 'ComfyUI workflows',
+    conflict: 'A ComfyUI model with this key is already registered.',
+    stamp: () => String(++revision),
+    resolve: async () => {
+      const url = baseUrl()
+      if (!url) return { groups: [], unavailable: [] }
+      const client = new ComfyClient(url, config)
+      const disabled = new Set(config.disabledWorkflows.get())
+      const workflows = await store.list()
+      return {
+        groups: workflows.filter(w => !disabled.has(w.id)).map(w => ({
+          id: w.id, stamp: `${client.url}|${w.stamp}`,
+          entries: () => [buildModelEntry(w, { client, assets: ctx.dvAssetPool, ffmpeg: ctx.dvFfmpeg })],
+        })),
+        unavailable: [],
       }
-      const remove = ctx.dvModels.register(entry)
-      registered.set(id, { stamp, entry, remove })
-    }
-  }
-
-  const triggerSync = (): void => {
-    const work = sync().catch((error: unknown) => {
-      ctx.logger('dvComfyUi').warn('could not sync ComfyUI workflows: %s', messageOf(error))
-    })
-    pending.add(work)
-    void work.finally(() => { pending.delete(work) })
-  }
-
-  ctx.effect(() => async () => {
-    disposed = true
-    revision++
-    await Promise.allSettled([...pending])
-    clearAll()
-  }, 'dvComfyUi workflows')
-
-  ctx.on('loader/volatile-update', triggerSync)
+    },
+  })
+  await sync()
 
   const checkStatus = async (rawUrl: string, signal?: AbortSignal): Promise<ComfyStatus> => {
     const trimmed = rawUrl.trim()
     if (!trimmed) {
       return { configured: false, reachable: false, baseUrl: null, error: null }
     }
-    let client: ComfyClient
-    try {
-      client = new ComfyClient(trimmed)
-    } catch (error) {
-      return { configured: true, reachable: false, baseUrl: trimmed, error: messageOf(error) }
-    }
+    const client = new ComfyClient(trimmed, config)
     try {
       const { deviceCount } = await client.checkReady({ fresh: true, signal })
       return { configured: true, reachable: true, baseUrl: client.url, error: null, deviceCount }
     } catch (error) {
-      return { configured: true, reachable: false, baseUrl: client.url, error: messageOf(error) }
+      return { configured: true, reachable: false, baseUrl: trimmed, error: messageOf(error) }
     }
   }
 
@@ -206,46 +134,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       methods: ['GET', 'POST'],
       requestBody: 'buffered',
       fetch: async (request) => {
-        if (request.method === 'POST') {
-          let body: Record<string, unknown>
-          try {
-            body = await readJsonBody(request)
-          } catch (error) {
-            return jsonResponse({ error: messageOf(error) }, 400)
-          }
-          const url = typeof body['baseUrl'] === 'string' ? body['baseUrl'] : ''
-          return jsonResponse(await checkStatus(url, request.signal))
-        }
-        const { baseUrl } = await effectiveSettings()
-        return jsonResponse(await checkStatus(baseUrl, request.signal))
-      },
-    },
-    {
-      path: COMFYUI_ROUTES.settings,
-      methods: ['GET', 'POST'],
-      requestBody: 'buffered',
-      fetch: async (request) => {
-        if (request.method === 'GET') {
-          return jsonResponse(await effectiveSettings())
-        }
         try {
-          const body = await readJsonBody(request)
-          const patch: { baseUrl?: string; disabledWorkflows?: string[] } = {}
-          if (body['baseUrl'] !== undefined) {
-            if (typeof body['baseUrl'] !== 'string') return jsonResponse({ error: 'baseUrl must be a string.' }, 400)
-            const trimmed = body['baseUrl'].trim()
-            if (trimmed) new ComfyClient(trimmed)
-            patch.baseUrl = trimmed
-          }
-          if (body['disabledWorkflows'] !== undefined) {
-            if (!Array.isArray(body['disabledWorkflows']) || !body['disabledWorkflows'].every(v => typeof v === 'string')) {
-              return jsonResponse({ error: 'disabledWorkflows must be an array of workflow IDs.' }, 400)
-            }
-            patch.disabledWorkflows = body['disabledWorkflows']
-          }
-          await store.writeSettings(patch)
-          await sync()
-          return jsonResponse(await effectiveSettings())
+          const url = request.method === 'POST' ? (await readJsonBody(request)).baseUrl : baseUrl()
+          if (typeof url !== 'string') throw new Error('A ComfyUI baseUrl string is required.')
+          return jsonResponse(await checkStatus(url, request.signal))
         } catch (error) {
           return jsonResponse({ error: messageOf(error) }, 400)
         }
@@ -262,8 +154,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           let displayName: string | undefined
           let id: string | undefined
           let overrideUrl: string | undefined
-          let rawUploadBytes: Uint8Array | undefined
-          let rawJsonCandidate: unknown
+          let rawUploadBytes: Uint8Array
 
           if (contentType.includes('multipart/form-data')) {
             const form = await request.formData()
@@ -284,20 +175,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
             if (typeof body['displayName'] === 'string') displayName = body['displayName']
             if (typeof body['id'] === 'string') id = body['id']
             if (typeof body['baseUrl'] === 'string') overrideUrl = body['baseUrl']
-            if (typeof body['raw'] === 'string') {
-              rawUploadBytes = Buffer.from(body['raw'], 'utf8')
-            } else {
-              rawJsonCandidate = body['graph'] ?? body
-            }
+            rawUploadBytes = Buffer.from(typeof body['raw'] === 'string' ? body['raw'] : JSON.stringify(body['graph'] ?? body))
           }
+          if (rawUploadBytes.length > MAX_UPLOAD_BYTES) throw new Error('Workflow file exceeds the 16 MB limit.')
 
           let objectInfo: Record<string, unknown> | undefined
           let nodeReplacements: Record<string, unknown> | undefined
-          const { baseUrl: currentBaseUrl } = await effectiveSettings()
-          const targetUrl = (overrideUrl ?? currentBaseUrl).trim()
+          const targetUrl = (overrideUrl ?? baseUrl()).trim()
           if (targetUrl) {
             try {
-              const worker = new ComfyClient(targetUrl)
+              const worker = new ComfyClient(targetUrl, config)
               const [info, replacements] = await Promise.all([
                 worker.objectInfo(request.signal),
                 worker.nodeReplacements(request.signal),
@@ -309,26 +196,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
             }
           }
 
-          let graph
-          let uiHints: UiConversionHints | undefined
-          if (rawUploadBytes !== undefined) {
-            const parsed = parseWorkflowUploadWithHints(rawUploadBytes, filename, objectInfo)
-            graph = parsed.graph
-            uiHints = parsed.uiHints
-          } else if (isUiWorkflow(rawJsonCandidate)) {
-            if (objectInfo === undefined) {
-              throw new Error(
-                'This file is in ComfyUI UI workflow format. Connect a running ComfyUI worker so DreamVerse can convert it '
-                + 'via /object_info, or use Workflow → Export (API) in ComfyUI.',
-              )
-            }
-            const converted = convertUiWorkflowWithHints(rawJsonCandidate, objectInfo)
-            graph = validateComfyGraph(converted.graph)
-            uiHints = converted.hints
-          } else {
-            graph = validateComfyGraph(rawJsonCandidate)
-          }
-
+          const { graph, uiHints } = parseWorkflowUploadWithHints(rawUploadBytes, filename, objectInfo)
           const result = analyzeWorkflow(graph, { filename, displayName, id, objectInfo, nodeReplacements, uiHints })
           return jsonResponse(result)
         } catch (error) {
@@ -342,46 +210,22 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       requestBody: 'buffered',
       fetch: async (request) => {
         if (request.method === 'GET') {
-          const { baseUrl, disabledWorkflows } = await effectiveSettings()
-          const disabled = new Set(disabledWorkflows)
-          const items = await store.list()
-          const workflows: ComfyWorkflowSummary[] = items.map(item => ({
-            id: item.id,
-            displayName: item.binding.displayName,
-            description: item.binding.description,
-            modality: item.binding.modality,
-            task: item.binding.task,
-            builtIn: item.builtIn,
-            enabled: !disabled.has(item.id),
-            binding: item.binding,
-          }))
-          return jsonResponse({ workflows, baseUrl: baseUrl || null, disabledWorkflows })
+          return jsonResponse({
+            workflows: (await store.list()).map(summary),
+            baseUrl: baseUrl() || null,
+            disabledWorkflows: config.disabledWorkflows.get(),
+          })
         }
-        if (request.method === 'POST') {
-          try {
-            const body = await readJsonBody(request)
-            const saved = await store.save(body['graph'], body['binding'], { overwrite: body['overwrite'] === true })
-            await sync()
-            const { disabledWorkflows } = await effectiveSettings()
-            const disabled = new Set(disabledWorkflows)
-            const summary: ComfyWorkflowSummary = {
-              id: saved.id,
-              displayName: saved.binding.displayName,
-              description: saved.binding.description,
-              modality: saved.binding.modality,
-              task: saved.binding.task,
-              builtIn: false,
-              enabled: !disabled.has(saved.id),
-              binding: saved.binding,
-            }
-            return jsonResponse({ workflow: summary }, body['overwrite'] === true ? 200 : 201)
-          } catch (error) {
-            const msg = messageOf(error)
-            const status = msg.includes('already exists') || msg.includes('built-in workflow name') ? 409 : 400
-            return jsonResponse({ error: msg }, status)
-          }
+        try {
+          const body = await readJsonBody(request)
+          const overwrite = body['overwrite'] === true
+          const saved = await store.save(body['graph'], body['binding'], { overwrite })
+          await sync()
+          return jsonResponse({ workflow: summary(saved) }, overwrite ? 200 : 201)
+        } catch (error) {
+          const msg = messageOf(error)
+          return jsonResponse({ error: msg }, /already exists|built-in workflow name/u.test(msg) ? 409 : 400)
         }
-        return jsonResponse({ error: 'Method not allowed.' }, 405)
       },
     },
     {
@@ -406,17 +250,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   ctx.inject(['connection'], (connected) => {
     for (const route of routes) {
-      connected.effect(() => {
-        const dispose = connected.connection.fetch.register(route)
-        return () => { void dispose() }
-      }, `dvComfyUi ${route.path}`)
+      connected.effect(() => connected.connection.fetch.register(route), `dvComfyUi ${route.path}`)
     }
-  })
-
-  // Validate an explicit initial URL synchronously if provided, and register available workflows.
-  const initialUrl = config.baseUrl.get().trim()
-  if (initialUrl) new ComfyClient(initialUrl)
-  await sync().catch((error: unknown) => {
-    ctx.logger('dvComfyUi').warn('could not register ComfyUI workflows: %s', messageOf(error))
   })
 }

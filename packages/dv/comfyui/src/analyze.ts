@@ -206,10 +206,7 @@ function classifyOutputNode(
       if (Array.isArray(spec) && typeof spec[0] === 'string') types.add(spec[0])
     }
     const isPreview = !hasFilenamePrefix && /preview/iu.test(node.class_type) && !/save/iu.test(node.class_type)
-    if (types.has('VIDEO')) {
-      return { field: node.class_type === 'VHS_VideoCombine' ? 'gifs' : 'images', modality: 'video', isPreview }
-    }
-    if (types.has('IMAGE') && (/video|animated|gif/iu.test(node.class_type) || node.class_type === 'VHS_VideoCombine')) {
+    if (types.has('VIDEO') || (types.has('IMAGE') && /video|animated|gif/iu.test(node.class_type))) {
       return { field: node.class_type === 'VHS_VideoCombine' ? 'gifs' : 'images', modality: 'video', isPreview }
     }
     if (types.has('AUDIO')) {
@@ -269,16 +266,15 @@ function traceConditioningPrompts(
 
   const collectUpstreamStrings = (seeds: readonly string[], allowNegativeTitle: boolean): NodeInputTarget[] => {
     const results: NodeInputTarget[] = []
-    const seenTargets = new Set<string>()
-    const queue = [...seeds]
-    const visited = new Set<string>(seeds)
+    const visited = new Set(seeds)
+    const queue = [...visited]
     let hops = 0
     while (queue.length > 0 && hops < 8) {
       hops += 1
       const batch = queue.splice(0)
       for (const nodeId of batch) {
         const node = graph[nodeId]
-        if (node === undefined) continue
+        if (!node || node.class_type === 'ConditioningZeroOut') continue
         const title = titleOf(node)
         const negTitled = isNegativeTitle(title)
         if (!allowNegativeTitle && negTitled) continue
@@ -296,13 +292,7 @@ function traceConditioningPrompts(
             || (lowerInput === 'value' && node.class_type.startsWith('PrimitiveString'))
             || ((lowerInput === 'on_false' || lowerInput === 'on_true') && /switch/iu.test(node.class_type))
             || (allowNegativeTitle && lowerInput === 'negative_prompt')
-          if (!isPromptField) continue
-          if (!allowNegativeTitle && lowerInput === 'negative_prompt') continue
-          const key = `${nodeId}\0${inputName}`
-          if (!seenTargets.has(key)) {
-            seenTargets.add(key)
-            results.push({ node: nodeId, input: inputName })
-          }
+          if (isPromptField) results.push({ node: nodeId, input: inputName })
         }
       }
     }
@@ -322,6 +312,12 @@ interface InputSchemaInfo {
   max?: number
 }
 
+function comboOptions(spec: unknown, opts?: Record<string, unknown>): Array<string | number> | undefined {
+  const values = spec === 'COMBO' ? opts?.options : spec
+  if (!Array.isArray(values)) return undefined
+  return values.filter((v): v is string | number => typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)))
+}
+
 function readObjectInfoInput(
   objectInfo: Record<string, unknown> | undefined, classType: string, inputName: string, currentValue: unknown,
 ): InputSchemaInfo {
@@ -337,11 +333,10 @@ function readObjectInfoInput(
   if (!Array.isArray(inputDef) || inputDef.length === 0) return fallback
   const spec: unknown = inputDef[0]
   const opts = isRecord(inputDef[1]) ? inputDef[1] : undefined
-  if (Array.isArray(spec)) {
-    const choices = spec.filter((v): v is string | number => typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)))
-    if (choices.length > 0) {
-      return { valueType: typeof choices[0] === 'number' ? (Number.isInteger(choices[0]) ? 'integer' : 'number') : 'string', options: choices }
-    }
+  const options = comboOptions(spec, opts)
+  const first = options?.[0]
+  if (options && first !== undefined) {
+    return { valueType: typeof first === 'number' ? (Number.isInteger(first) ? 'integer' : 'number') : 'string', options }
   }
   const min = typeof opts?.['min'] === 'number' && Number.isFinite(opts['min']) ? opts['min'] : undefined
   const max = typeof opts?.['max'] === 'number' && Number.isFinite(opts['max']) ? opts['max'] : undefined
@@ -356,7 +351,7 @@ function gcd(a: number, b: number): number {
   let x = Math.abs(Math.round(a))
   let y = Math.abs(Math.round(b))
   while (y !== 0) { const t = y; y = x % y; x = t }
-  return x || 1
+  return x
 }
 
 function aspectLabel(width: number, height: number): string {
@@ -453,20 +448,15 @@ function buildVideoNumFramesByDuration(
   const base = spec.min ?? 1
   const cadence = spec.step ?? ((defaultLength - base) >= 0 && (defaultLength - base) % 4 === 0 ? 4 : 1)
   const maxFrames = spec.max ?? 16384
-  const upperSec = Math.max(maxDurationSec, defaultSec)
-  const table: Record<string, number> = {}
-  const usedFrames = new Set<number>()
+  const table: Record<string, number> = { [defaultSec]: defaultLength }
+  const usedFrames = new Set([defaultLength])
 
-  for (let sec = 1; sec <= upperSec; sec += 1) {
-    if (sec === defaultSec) {
-      table[String(sec)] = defaultLength
-      usedFrames.add(defaultLength)
-      continue
-    }
+  for (let sec = 1; sec <= maxDurationSec; sec += 1) {
+    if (sec === defaultSec) continue
     const raw = Math.round(sec * fps)
     const k = Math.max(0, Math.round((raw - base) / cadence))
     const frames = base + k * cadence
-    if (frames < base || frames > maxFrames || usedFrames.has(frames)) continue
+    if (frames > maxFrames || usedFrames.has(frames)) continue
     table[String(sec)] = frames
     usedFrames.add(frames)
   }
@@ -561,12 +551,7 @@ function validateComboOptions(
       const opts = isRecord(spec[1]) ? spec[1] : undefined
       // Skip media upload inputs so placeholder filenames (e.g. mecha_dragon_lightning.png) do not false-alarm.
       if (opts?.['image_upload'] === true || opts?.['video_upload'] === true || opts?.['audio_upload'] === true) continue
-      let allowed: readonly unknown[] | undefined
-      if (Array.isArray(spec[0])) {
-        allowed = spec[0]
-      } else if (spec[0] === 'COMBO' && Array.isArray(opts?.['options'])) {
-        allowed = opts['options']
-      }
+      const allowed = comboOptions(spec[0], opts)
       if (allowed === undefined) continue
       const isModelSlot = /(?:^|_)(?:ckpt|unet|clip|vae|lora|model|control_net|upscale)_name\d*$/iu.test(inputName)
       if (allowed.length === 0 && !isModelSlot) continue
@@ -580,7 +565,15 @@ function validateComboOptions(
   return warnings
 }
 
-/** Check whether every direct downstream input fed by every reference loader is declared optional in `/object_info`. */
+/** Include video splitters that must be pruned along with their source loaders. */
+export function includeVideoComponents(graph: ComfyGraph, loaderNodes: Set<string>): void {
+  for (const [id, node] of Object.entries(graph)) {
+    const video = node.inputs.video
+    if (node.class_type === 'GetVideoComponents' && isLink(video) && loaderNodes.has(video[0])) loaderNodes.add(id)
+  }
+}
+
+/** Check that all surviving inputs fed by omitted reference nodes are optional in `/object_info`. */
 function areReferenceSlotsOptional(
   graph: ComfyGraph,
   referenceBindings: readonly ReferenceBinding[],
@@ -588,8 +581,10 @@ function areReferenceSlotsOptional(
 ): boolean {
   if (objectInfo === undefined || referenceBindings.length === 0) return false
   const loaderNodes = new Set(referenceBindings.flatMap(r => r.targets.map(t => t.node)))
+  includeVideoComponents(graph, loaderNodes)
   let sawConsumer = false
-  for (const targetNode of Object.values(graph)) {
+  for (const [id, targetNode] of Object.entries(graph)) {
+    if (loaderNodes.has(id)) continue
     const nodeDef = objectInfo[targetNode.class_type]
     const req = isRecord(nodeDef) && isRecord(nodeDef['input']) && isRecord(nodeDef['input']['required'])
       ? nodeDef['input']['required'] : undefined
@@ -598,7 +593,7 @@ function areReferenceSlotsOptional(
     for (const [inputName, val] of Object.entries(targetNode.inputs)) {
       if (!isLink(val) || !loaderNodes.has(val[0])) continue
       sawConsumer = true
-      const baseName = inputName.split('.')[0] ?? inputName
+      const baseName = inputName.replace(/\..*$/u, '')
       const isOptional = (opt !== undefined && (Object.hasOwn(opt, inputName) || Object.hasOwn(opt, baseName)))
         && !(req !== undefined && (Object.hasOwn(req, inputName) || Object.hasOwn(req, baseName)))
       if (!isOptional) return false
@@ -607,6 +602,7 @@ function areReferenceSlotsOptional(
   return sawConsumer
 }
 
+/** Infer a model binding, editable inputs and worker compatibility warnings for a validated API graph. */
 export function analyzeWorkflow(
   graph: ComfyGraph,
   options?: {
@@ -746,6 +742,7 @@ export function analyzeWorkflow(
     applyExposedInputs(uiHints.subgraphInputs)
   }
   const hasUiExposedPrompt = promptTargets.length > 0
+  const hasExplicitPrompt = availableInputs.some(i => i.title?.toLowerCase() === 'dv:prompt' && typeof i.currentValue === 'string')
 
   const detectedLoaders: Array<{ node: string; input: string; mediaType: 'image' | 'video' | 'audio'; title: string }> = []
 
@@ -810,7 +807,7 @@ export function analyzeWorkflow(
       if (isLink(value)) continue
       const lowerInput = inputName.toLowerCase()
 
-      if (lowerTitle === 'dv:prompt' && typeof value === 'string') {
+      if (!hasUiExposedPrompt && lowerTitle === 'dv:prompt' && typeof value === 'string') {
         promptTargets.push({ node: nodeId, input: inputName })
         continue
       }
@@ -844,7 +841,7 @@ export function analyzeWorkflow(
               targets: [{ node: nodeId, input: inputName }],
             }
           }
-        } else if (!hasUiExposedPrompt && (node.class_type.includes('CLIPTextEncode') || node.class_type.includes('Prompt')
+        } else if (!hasExplicitPrompt && !hasUiExposedPrompt && (node.class_type.includes('CLIPTextEncode') || node.class_type.includes('Prompt')
           || node.class_type.includes('ToVideo') || node.class_type.includes('Audio')
           || node.class_type.includes('Text') || node.class_type.startsWith('PrimitiveString') || lowerInput === 'prompt')) {
           promptTargets.push({ node: nodeId, input: inputName })
@@ -860,18 +857,15 @@ export function analyzeWorkflow(
   }
 
   // Tier 3: Backward CONDITIONING tracing for raw API JSONs / flat UI JSONs (positive & negative prompts).
-  const hasExplicitPrompt = Object.values(graph).some(n => titleOf(n).toLowerCase() === 'dv:prompt')
   const condTraced = (!hasExplicitPrompt && !hasUiExposedPrompt) || extra['negative_prompt'] === undefined
     ? traceConditioningPrompts(graph, objectInfo)
     : { positive: [], negative: [] }
   const firstNeg = condTraced.negative[0]
   if (extra['negative_prompt'] === undefined && firstNeg !== undefined) {
     const negDefault = graph[firstNeg.node]?.inputs[firstNeg.input]
-    if (typeof negDefault === 'string') {
-      extra['negative_prompt'] = {
-        type: 'string', description: 'Negative prompt text.', default: negDefault,
-        targets: condTraced.negative,
-      }
+    extra['negative_prompt'] = {
+      type: 'string', description: 'Negative prompt text.', default: String(negDefault),
+      targets: condTraced.negative,
     }
   }
 
@@ -882,8 +876,7 @@ export function analyzeWorkflow(
   } else if (condTraced.positive.length > 0) {
     finalPromptTargets = condTraced.positive
   } else {
-    const firstPrompt = promptTargets[0]
-    finalPromptTargets = promptTargets.length > 1 && firstPrompt !== undefined ? [firstPrompt] : [...promptTargets]
+    finalPromptTargets = promptTargets.slice(0, 1)
   }
   const firstTarget = finalPromptTargets[0]
   if (!hasExplicitPrompt && !hasUiExposedPrompt && firstTarget !== undefined) {
@@ -989,7 +982,7 @@ export function analyzeWorkflow(
       task = 'fl2v'
     } else if (firstFrameTargets.length > 0) {
       task = 'i2v'
-    } else if (lastFrameTargets.length > 0) {
+    } else {
       task = 'l2v'
     }
   } else if (modality !== 'video' && detectedLoaders.length > 0) {
@@ -1003,7 +996,6 @@ export function analyzeWorkflow(
   const rawName = options?.displayName?.trim()
     || (options?.filename ? options.filename.replace(/\.(?:api\.)?json$/iu, '').replace(/\.png$/iu, '') : 'ComfyUI Workflow')
   const id = options?.id ? slugifyWorkflowId(options.id) : slugifyWorkflowId(rawName)
-  const fps = findFps(graph)
 
   const minReferences: 0 | 1 | undefined = task === 'ref2v' && referenceBindings.length > 0
     ? (areReferenceSlotsOptional(graph, referenceBindings, objectInfo) ? 0 : 1)
@@ -1035,7 +1027,6 @@ export function analyzeWorkflow(
   }
 
   if (modality === 'video') {
-    const bindsSize = widthTargets.length > 0 && heightTargets.length > 0
     const firstW = widthTargets[0]
     const firstH = heightTargets[0]
     const wNode = firstW === undefined ? undefined : graph[firstW.node]
@@ -1048,28 +1039,16 @@ export function analyzeWorkflow(
     const effHeight = defaultHeight ?? hSpec.default
     if (effWidth !== undefined && effHeight !== undefined) {
       suggested.resolution = resolutionLabel(effWidth, effHeight)
-      if (bindsSize) {
-        const grid = detectedSizeStep ?? wSpec.step ?? hSpec.step ?? 16
-        suggested.frameSizes = buildVideoFrameSizes(
-          effWidth, effHeight, grid,
-          wSpec.min ?? grid, wSpec.max ?? 16384,
-          hSpec.min ?? grid, hSpec.max ?? 16384,
-        )
-      } else {
-        const ratio = aspectLabel(effWidth, effHeight)
-        suggested.frameSizes = { [ratio]: { width: effWidth, height: effHeight } }
-      }
+      const grid = detectedSizeStep ?? wSpec.step ?? hSpec.step ?? 16
+      suggested.frameSizes = buildVideoFrameSizes(effWidth, effHeight, grid, wSpec.min, wSpec.max, hSpec.min, hSpec.max)
     }
     const firstLen = lengthTargets[0]
     const lenNode = firstLen === undefined ? undefined : graph[firstLen.node]
     const lenSpec = firstLen !== undefined && lenNode !== undefined
       ? readIntSpec(objectInfo, lenNode.class_type, firstLen.input) : {}
     const effLength = defaultLength ?? lenSpec.default
-    if (effLength !== undefined && lengthTargets.length > 0) {
-      suggested.numFramesByDurationSec = buildVideoNumFramesByDuration(effLength, fps, lenSpec, 10)
-    } else {
-      suggested.defaultDurationSec = effLength !== undefined ? Math.max(1, Math.round(effLength / fps)) : 5
-    }
+    if (effLength !== undefined) suggested.numFramesByDurationSec = buildVideoNumFramesByDuration(effLength, findFps(graph), lenSpec)
+    else suggested.defaultDurationSec = 5
   } else if (modality === 'image') {
     if (defaultWidth !== undefined && defaultHeight !== undefined) {
       suggested.defaultImageSize = { width: defaultWidth, height: defaultHeight }

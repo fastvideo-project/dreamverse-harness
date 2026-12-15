@@ -1,13 +1,16 @@
 /** Persistent disk-backed ComfyUI workflow store alongside built-in curated workflows. */
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isSkillName } from '@deepseek-ai/dsh-skill'
+import { MODEL_ALIAS_PATTERN } from '@dv/models'
 import fasth3Graph from './fasth3-v2.api.json' with { type: 'json' }
 import fasth3Manifest from './fasth3-v2.manifest.json' with { type: 'json' }
 import { validateComfyGraph } from './analyze.ts'
 import type { ComfyGraph, ComfyModality, ComfyTask, NodeInputTarget, WorkflowBinding } from './types.ts'
 
 /** Model alias rule shared with `@dv/models`: 1-120 lowercase letters, digits, hyphens starting with alnum. */
-export const WORKFLOW_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,119}$/u
+export const WORKFLOW_ID_PATTERN = MODEL_ALIAS_PATTERN
 
 const VALID_MODALITIES = new Set<ComfyModality>(['video', 'image', 'audio'])
 const VALID_TASKS: Record<ComfyModality, ReadonlySet<ComfyTask>> = {
@@ -16,7 +19,7 @@ const VALID_TASKS: Record<ComfyModality, ReadonlySet<ComfyTask>> = {
   audio: new Set<ComfyTask>(['t2a']),
 }
 
-/** One loaded workflow definition (graph + validated binding + provenance). */
+/** One loaded workflow definition (graph and validated binding). */
 export interface StoredWorkflow {
   id: string
   builtIn: boolean
@@ -72,21 +75,10 @@ export function validateWorkflowBinding(raw: unknown, graph: ComfyGraph): Workfl
     throw new Error(`Workflow output node "${raw['output']['node']}" does not exist in the graph.`)
   }
   const rawInputs = isRecord(raw['inputs']) ? raw['inputs'] : {}
-  const promptTargets = validateTargets(rawInputs['prompt'], 'inputs.prompt', graph)
-  const seedTargets = validateTargets(rawInputs['seed'], 'inputs.seed', graph)
-  const widthTargets = validateTargets(rawInputs['frameWidth'], 'inputs.frameWidth', graph)
-  const heightTargets = validateTargets(rawInputs['frameHeight'], 'inputs.frameHeight', graph)
-  const frameTargets = validateTargets(rawInputs['numFrames'], 'inputs.numFrames', graph)
-  const firstFrameTargets = validateTargets(rawInputs['firstFrame'], 'inputs.firstFrame', graph)
-  const lastFrameTargets = validateTargets(rawInputs['lastFrame'], 'inputs.lastFrame', graph)
-  const inputs: WorkflowBinding['inputs'] = {
-    ...promptTargets === undefined ? {} : { prompt: promptTargets },
-    ...seedTargets === undefined ? {} : { seed: seedTargets },
-    ...widthTargets === undefined ? {} : { frameWidth: widthTargets },
-    ...heightTargets === undefined ? {} : { frameHeight: heightTargets },
-    ...frameTargets === undefined ? {} : { numFrames: frameTargets },
-    ...firstFrameTargets === undefined ? {} : { firstFrame: firstFrameTargets },
-    ...lastFrameTargets === undefined ? {} : { lastFrame: lastFrameTargets },
+  const inputs: WorkflowBinding['inputs'] = {}
+  for (const key of ['prompt', 'seed', 'frameWidth', 'frameHeight', 'numFrames', 'firstFrame', 'lastFrame'] as const) {
+    const targets = validateTargets(rawInputs[key], `inputs.${key}`, graph)
+    if (targets) inputs[key] = targets
   }
   if (rawInputs['references'] !== undefined) {
     if (!Array.isArray(rawInputs['references'])) throw new Error('inputs.references must be an array.')
@@ -152,6 +144,16 @@ export function validateWorkflowBinding(raw: unknown, graph: ComfyGraph): Workfl
     if (Object.keys(numFramesByDurationSec).length === 0) numFramesByDurationSec = undefined
   }
 
+  let promptSkill: WorkflowBinding['promptSkill']
+  const skill = raw['promptSkill']
+  if (skill !== undefined) {
+    if (!isRecord(skill) || typeof skill.name !== 'string' || !isSkillName(skill.name)
+      || typeof skill.description !== 'string' || !skill.description.trim() || typeof skill.content !== 'string') {
+      throw new Error('promptSkill requires a kebab-case name, a nonempty description and text content.')
+    }
+    promptSkill = { name: skill.name, description: skill.description, content: skill.content }
+  }
+
   const durationsSec = Array.isArray(raw['durationsSec'])
     ? raw['durationsSec'].filter((d): d is number => typeof d === 'number' && Number.isFinite(d) && d > 0)
     : undefined
@@ -179,15 +181,12 @@ export function validateWorkflowBinding(raw: unknown, graph: ComfyGraph): Workfl
     inputs,
     ...extra === undefined ? {} : { extra },
     output: { node: raw['output']['node'], field: raw['output']['field'] },
-    ...isRecord(raw['promptSkill']) && typeof raw['promptSkill']['name'] === 'string'
-      && typeof raw['promptSkill']['description'] === 'string' && typeof raw['promptSkill']['content'] === 'string'
-      ? { promptSkill: { name: raw['promptSkill']['name'], description: raw['promptSkill']['description'], content: raw['promptSkill']['content'] } }
-      : {},
+    ...promptSkill && { promptSkill },
   }
 }
 
 /** Build the curated built-in FastH3 V2 workflow entry in the generic {@link StoredWorkflow} format. */
-export function builtInWorkflows(): StoredWorkflow[] {
+export function builtInWorkflows(): [StoredWorkflow] {
   const graph = validateComfyGraph(fasth3Graph)
   const binding: WorkflowBinding = {
     id: 'fasth3-v2',
@@ -218,10 +217,9 @@ export function builtInWorkflows(): StoredWorkflow[] {
   }]
 }
 
-/** User-persisted ComfyUI settings stored alongside uploaded workflows (`settings.json`). */
-export interface PersistedComfySettings {
-  baseUrl?: string
-  disabledWorkflows?: string[]
+function userWorkflow(graph: ComfyGraph, binding: WorkflowBinding): StoredWorkflow {
+  const stamp = createHash('sha256').update(JSON.stringify([graph, binding])).digest('hex')
+  return { id: binding.id, builtIn: false, graph, binding, stamp }
 }
 
 /** Disk-backed user ComfyUI workflow library combined with built-in curated workflows. */
@@ -230,40 +228,6 @@ export class WorkflowStore {
 
   constructor(readonly directory?: string) {
     this.builtIns = builtInWorkflows()
-  }
-
-  /** Read user-saved ComfyUI settings from `<directory>/settings.json`, or `{}` when absent. */
-  async readSettings(): Promise<PersistedComfySettings> {
-    if (!this.directory) return {}
-    try {
-      const raw = JSON.parse(await readFile(join(this.directory, 'settings.json'), 'utf8')) as unknown
-      if (!isRecord(raw)) return {}
-      const out: PersistedComfySettings = {}
-      if (typeof raw['baseUrl'] === 'string') out.baseUrl = raw['baseUrl']
-      if (Array.isArray(raw['disabledWorkflows'])) {
-        out.disabledWorkflows = raw['disabledWorkflows'].filter((v): v is string => typeof v === 'string')
-      }
-      return out
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
-      return {}
-    }
-  }
-
-  /** Persist updated ComfyUI settings atomically into `<directory>/settings.json`. */
-  async writeSettings(patch: PersistedComfySettings): Promise<PersistedComfySettings> {
-    if (!this.directory) throw new Error('ComfyUI workflow storage directory is not configured.')
-    const current = await this.readSettings()
-    const next: PersistedComfySettings = {
-      ...current,
-      ...patch.baseUrl === undefined ? {} : { baseUrl: patch.baseUrl },
-      ...patch.disabledWorkflows === undefined ? {} : { disabledWorkflows: [...new Set(patch.disabledWorkflows)] },
-    }
-    await mkdir(this.directory, { recursive: true })
-    const staging = join(this.directory, `.settings-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`)
-    await writeFile(staging, JSON.stringify(next, null, 2) + '\n', 'utf8')
-    await rename(staging, join(this.directory, 'settings.json'))
-    return next
   }
 
   /** List all built-in and valid user workflows on disk (built-ins first, then user workflows sorted by id). */
@@ -283,14 +247,15 @@ export class WorkflowStore {
       .map(async (entry): Promise<StoredWorkflow | undefined> => {
         try {
           const dir = join(rootDir, entry.name)
-          const [graphText, bindingText] = await Promise.all([
-            readFile(join(dir, 'workflow.api.json'), 'utf8'),
-            readFile(join(dir, 'manifest.json'), 'utf8'),
-          ])
-          const graph = validateComfyGraph(JSON.parse(graphText))
-          const binding = validateWorkflowBinding(JSON.parse(bindingText), graph)
-          if (binding.id !== entry.name) return undefined
-          return { id: binding.id, builtIn: false, graph, binding, stamp: `user:${graphText.length}:${bindingText}` }
+          const files = await readdir(dir)
+          // Existing installations can still read a pair exported before atomic single-file saves.
+          const read = async (file: string): Promise<unknown> => JSON.parse(await readFile(join(dir, file), 'utf8'))
+          const [rawGraph, rawBinding] = files.includes('workflow.json')
+            ? await read('workflow.json') as [unknown, unknown]
+            : await Promise.all([read('workflow.api.json'), read('manifest.json')])
+          const graph = validateComfyGraph(rawGraph)
+          const binding = validateWorkflowBinding(rawBinding, graph)
+          return binding.id === entry.name ? userWorkflow(graph, binding) : undefined
         } catch {
           return undefined
         }
@@ -309,25 +274,20 @@ export class WorkflowStore {
     }
     await mkdir(this.directory, { recursive: true })
     const targetDir = join(this.directory, binding.id)
-    if (options?.overwrite !== true) {
-      const existing = await readdir(targetDir).catch(() => null)
-      if (existing !== null) throw new Error(`A workflow named "${binding.id}" already exists.`)
+    const existing = (await readdir(this.directory, { withFileTypes: true })).find(entry => entry.name === binding.id)
+    if (existing && (!options?.overwrite || !existing.isDirectory())) {
+      throw new Error(`A workflow named "${binding.id}" already exists.`)
     }
     const staging = await mkdtemp(join(this.directory, '.install-'))
-    const graphText = JSON.stringify(graph, null, 2) + '\n'
-    const bindingText = JSON.stringify(binding, null, 2) + '\n'
+    const file = 'workflow.json'
     try {
-      await writeFile(join(staging, 'workflow.api.json'), graphText, 'utf8')
-      await writeFile(join(staging, 'manifest.json'), bindingText, 'utf8')
-      if (options?.overwrite === true) {
-        await rm(targetDir, { recursive: true, force: true })
-      }
-      await rename(staging, targetDir)
-    } catch (error) {
-      await rm(staging, { recursive: true, force: true }).catch(() => undefined)
-      throw error
+      await writeFile(join(staging, file), JSON.stringify([graph, binding]), 'utf8')
+      if (existing) await rename(join(staging, file), join(targetDir, file))
+      else await rename(staging, targetDir)
+    } finally {
+      await rm(staging, { recursive: true, force: true })
     }
-    return { id: binding.id, builtIn: false, graph, binding, stamp: `user:${graphText.length}:${bindingText}` }
+    return userWorkflow(graph, binding)
   }
 
   /** Delete a user workflow by ID. Built-in workflows cannot be deleted. */

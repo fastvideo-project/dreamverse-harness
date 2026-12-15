@@ -71,7 +71,7 @@ describe('ComfyUI worker protocol', () => {
     acceptAndReport(id => ({ [id]: { status: { status_str: 'success' }, outputs: {
       save: { images: [{ type: 'output', subfolder: '', filename: 'clip.mp4' }] },
     } } })).mockResolvedValueOnce(new Response())
-    await expect(new ComfyClient(baseUrl).render({}, output)).rejects.toThrow('empty MP4')
+    await expect(new ComfyClient(baseUrl).render({}, output)).rejects.toThrow('empty video')
   })
 
   it('reports the job deadline even when cancellation loses its connection', async () => {
@@ -81,7 +81,7 @@ describe('ComfyUI worker protocol', () => {
       deadline.abort()
       return Promise.reject(new Error('Request aborted'))
     }).mockRejectedValueOnce(new Error('offline'))
-    await expect(new ComfyClient(baseUrl).render({}, output)).rejects.toThrow('did not finish the render within 30 minutes')
+    await expect(new ComfyClient(baseUrl).render({}, output)).rejects.toThrow('did not finish the render within 1800000 ms')
     const cancellation = fetchMock.mock.calls[1]?.[0]
     expect(cancellation instanceof URL ? cancellation.href : cancellation).toMatch(/^http:\/\/comfy\.test\/api\/jobs\/[\w-]+\/cancel$/)
   })
@@ -163,3 +163,68 @@ it.each([{ node: 'missing', input: 'prompt' }, { node: '105:104', input: 'missin
     })).toThrow(`${binding.node}.${binding.input}`)
   },
 )
+
+it('shares health checks and applies the configured timeouts to schema and upload calls', async () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+  const client = new ComfyClient(baseUrl, { pollIntervalMs: 1, requestTimeoutMs: 500, objectInfoTimeoutMs: 600, jobTimeoutMs: 700 })
+  const fetch = fetchStub().mockResolvedValueOnce(Response.json({ system: {}, devices: [1] }))
+  await Promise.all([client.checkReady(), client.checkReady()])
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(timeout).toHaveBeenCalledWith(500)
+  fetch.mockResolvedValueOnce(Response.json({ system: {}, devices: [] }))
+  expect(await client.checkReady({ signal: new AbortController().signal })).toEqual({ deviceCount: 0 })
+  fetch.mockResolvedValueOnce(Response.json([]))
+  await expect(client.objectInfo()).rejects.toThrow('invalid object_info')
+  expect(timeout).toHaveBeenCalledWith(600)
+  for (const [response, expected] of [[Response.json({ A: 'B' }), { A: 'B' }], [Response.json([]), {}]] as const) {
+    fetch.mockResolvedValueOnce(response)
+    expect(await client.nodeReplacements()).toEqual(expected)
+  }
+  fetch.mockRejectedValueOnce(new Error('offline'))
+  expect(await client.nodeReplacements()).toEqual({})
+  const upload = () => client.uploadInput(Buffer.from('test'), '', '')
+  fetch.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(new Response('', { status: 400 }))
+    .mockResolvedValueOnce(new Response('bad image', { status: 400 })).mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({ name: 'foo.png', subfolder: '' }))
+  await expect(upload()).rejects.toThrow('could not be reached')
+  await expect(upload()).rejects.toThrow('HTTP 400.')
+  await expect(upload()).rejects.toThrow('bad image')
+  expect(await upload()).toMatch(/^dreamverse\/[a-f0-9]+\.bin$/)
+  expect(await upload()).toBe('foo.png')
+})
+
+it.each(['webp', 'png', 'gif', 'mov', 'webm', 'mkv'])('downloads a saved %s only from an expanded child', async (ext) => {
+  const filename = 'render.' + ext
+  const fetch = acceptAndReport(id => ({ [id]: { status: { status_str: 'success' }, outputs: {
+    save: { ui: true, images: [null, {}, { filename: '' }, { filename, type: 'temp' }, { filename, type: 'input' },
+      { filename: 'song.wav' }, { filename, metadata: { kind: 'audio' } }] },
+    'save:1': { images: [{ filename }, { filename }] },
+    'save:2': { images: [{ filename, metadata: ['png', 'webp'].includes(ext) ? { kind: 'image' } : {} }] },
+    unrelated: { images: [{ filename: 'ignored.mp4' }] },
+  } } }))
+  fetch.mockResolvedValueOnce(new Response('video'))
+  expect(await new ComfyClient(baseUrl).renderArtifact(null, output, 'video')).toMatchObject({ filename, subfolder: '' })
+})
+
+it('reports missing outputs and worker error locations', async () => {
+  const client = new ComfyClient(baseUrl)
+  acceptAndReport(id => ({ [id]: { status: { status_str: 'success' } } }))
+  await expect(client.render({}, output)).rejects.toThrow('did not save')
+  acceptAndReport(id => ({ [id]: { status: { messages: [['execution_error', {
+    node_id: '12', node_type: 'VAE', exception_message: 'failed',
+  }]] } } }))
+  await expect(client.render({}, output)).rejects.toThrow('VAE #12: failed')
+})
+
+it('prefers video over the same node’s cover image and refuses ambiguous video results', async () => {
+  const client = new ComfyClient(baseUrl)
+  for (const count of [1, 2]) {
+    const fetch = acceptAndReport(id => ({ [id]: { status: { status_str: 'success' }, outputs: {
+      save: { images: [{ filename: 'cover.png' }], videos: Array(count).fill({ filename: 'movie.mp4' }) },
+    } } }))
+    fetch.mockResolvedValueOnce(new Response('clip'))
+    const result = client.renderArtifact({}, output, 'video')
+    if (count === 1) await expect(result).resolves.toMatchObject({ filename: 'movie.mp4' })
+    else await expect(result).rejects.toThrow('did not save one video')
+  }
+})

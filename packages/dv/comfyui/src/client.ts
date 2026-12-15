@@ -3,10 +3,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ComfyModality } from './types.ts'
 
-const POLL_MS = 1_000
-const REQUEST_TIMEOUT_MS = 10_000
-const OBJECT_INFO_TIMEOUT_MS = 20_000
-const JOB_TIMEOUT_MS = 30 * 60_000
+export const clientDefaults = {
+  pollIntervalMs: 1_000,
+  requestTimeoutMs: 10_000,
+  objectInfoTimeoutMs: 20_000,
+  jobTimeoutMs: 30 * 60_000,
+}
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -41,7 +43,7 @@ function rejection(body: string): string {
 }
 
 const MODALITY_EXTENSIONS: Record<ComfyModality, readonly string[]> = {
-  video: ['.mp4', '.webm', '.mov', '.mkv', '.gif'],
+  video: ['.mp4', '.webm', '.mov', '.mkv', '.gif', '.webp', '.png'],
   image: ['.png', '.jpg', '.jpeg', '.webp'],
   audio: ['.wav', '.flac', '.mp3', '.ogg', '.opus', '.m4a', '.aac'],
 }
@@ -51,7 +53,6 @@ function withUniqueFilenamePrefix(graph: unknown, jobId: string): unknown {
   const rec = object(graph)
   if (rec === undefined) return graph
   const token = jobId.replace(/[^a-z0-9]/giu, '').slice(0, 8)
-  if (!token) return graph
   let changed = false
   const out: Record<string, unknown> = {}
   for (const [nodeId, rawNode] of Object.entries(rec)) {
@@ -74,13 +75,13 @@ interface SavedFileEntry {
   type: string
 }
 
-function matchesModality(file: Record<string, unknown>, modality: ComfyModality): boolean {
-  const meta = object(file.metadata)
-  const kind = meta?.kind
+function matchesModality(filename: string, metadata: unknown, modality: ComfyModality): boolean {
+  const kind = object(metadata)?.kind
+  if (modality === 'video' && kind === 'image' && /\.(webp|png)$/iu.test(filename)) return true
   if (kind === 'image' || kind === 'video' || kind === 'audio') {
     return kind === modality
   }
-  const lower = typeof file.filename === 'string' ? file.filename.toLowerCase() : ''
+  const lower = filename.toLowerCase()
   return MODALITY_EXTENSIONS[modality].some(ext => lower.endsWith(ext))
 }
 
@@ -92,6 +93,8 @@ function extractSavedFromNodeOutput(
   const orderedKeys = Object.hasOwn(nodeOutput, preferredField)
     ? [preferredField, ...keys.filter(k => k !== preferredField)]
     : keys
+  // Some video nodes also save a cover image. Prefer the video when both are present.
+  const animations: SavedFileEntry[] = []
   for (const key of orderedKeys) {
     const items = nodeOutput[key]
     if (!Array.isArray(items)) continue
@@ -102,14 +105,14 @@ function extractSavedFromNodeOutput(
       if (typeof file.filename !== 'string' || file.filename.length === 0) continue
       const fileType = typeof file.type === 'string' ? file.type : 'output'
       if (fileType === 'temp' || fileType === 'input') continue
-      if (!matchesModality(file, modality)) continue
+      if (!matchesModality(file.filename, file.metadata, modality)) continue
       const subfolder = typeof file.subfolder === 'string' ? file.subfolder : ''
-      matches.push({ filename: file.filename, subfolder, type: fileType })
+      const candidates = modality === 'video' && /\.(webp|png)$/iu.test(file.filename) ? animations : matches
+      candidates.push({ filename: file.filename, subfolder, type: fileType })
     }
-    if (matches.length === 1 && matches[0] !== undefined) return matches[0]
-    if (matches.length > 1) return undefined
+    if (matches.length) return matches.length === 1 ? matches[0] : undefined
   }
-  return undefined
+  return animations.length === 1 ? animations[0] : undefined
 }
 
 /** One downloaded output file from ComfyUI `/view`. */
@@ -125,7 +128,7 @@ export class ComfyClient {
   private readonly base: URL
   private readyFlight: Promise<{ deviceCount: number }> | null = null
 
-  constructor(baseUrl: string) {
+  constructor(baseUrl: string, private readonly options = clientDefaults) {
     const base = URL.parse(baseUrl)
     if (base === null || !['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) {
       throw new Error('ComfyUI baseUrl must be an HTTP(S) URL without credentials, a query, or a fragment.')
@@ -164,7 +167,7 @@ export class ComfyClient {
       return await this.readyFlight
     }
     const run = async (): Promise<{ deviceCount: number }> => {
-      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      const timeout = AbortSignal.timeout(this.options.requestTimeoutMs)
       const signal = options?.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
       const response = await this.send('system_stats', signal)
       const data = object(await response.json())
@@ -179,7 +182,7 @@ export class ComfyClient {
       try {
         return await flight
       } finally {
-        if (this.readyFlight === flight) this.readyFlight = null
+        this.readyFlight = null
       }
     }
     return await flight
@@ -190,7 +193,7 @@ export class ComfyClient {
    * @param signal - optional abort signal.
    */
   async objectInfo(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const timeout = AbortSignal.timeout(OBJECT_INFO_TIMEOUT_MS)
+    const timeout = AbortSignal.timeout(this.options.objectInfoTimeoutMs)
     const run = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
     const response = await this.send('object_info', run)
     const data = object(await response.json())
@@ -203,7 +206,7 @@ export class ComfyClient {
    * Returns `{}` on 404 or older ComfyUI workers so callers can always treat it as optional.
    */
   async nodeReplacements(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    const timeout = AbortSignal.timeout(this.options.requestTimeoutMs)
     const run = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
     try {
       const response = await fetch(new URL('node_replacements', this.base), { signal: run, redirect: 'error' })
@@ -220,7 +223,7 @@ export class ComfyClient {
    * @returns the path relative to ComfyUI's input directory (e.g. `dreamverse/<hash>.png`).
    */
   async uploadInput(bytes: Uint8Array, ext: string, mime: string, signal?: AbortSignal): Promise<string> {
-    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS * 3)
+    const timeout = AbortSignal.timeout(this.options.requestTimeoutMs * 3)
     const run = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
     const cleanExt = ext.replace(/[^a-z0-9]/giu, '').toLowerCase() || 'bin'
     const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 24)
@@ -258,7 +261,7 @@ export class ComfyClient {
   async renderArtifact(
     graph: unknown, output: { node: string; field: string }, modality: ComfyModality, signal?: AbortSignal,
   ): Promise<DownloadedOutput> {
-    const deadline = AbortSignal.timeout(JOB_TIMEOUT_MS)
+    const deadline = AbortSignal.timeout(this.options.jobTimeoutMs)
     const run = signal === undefined ? deadline : AbortSignal.any([signal, deadline])
     run.throwIfAborted()
     // ComfyUI 0.36 accepts client-generated job IDs. Keep the ID even if the submit response is lost during abort.
@@ -281,15 +284,14 @@ export class ComfyClient {
       const downloaded = await this.send(`view?${params}`, run)
       const bytes = Buffer.from(await downloaded.arrayBuffer())
       if (bytes.length === 0) {
-        const label = modality === 'video' ? 'MP4' : modality
-        throw new Error(`ComfyUI returned an empty ${label}.`)
+        throw new Error(`ComfyUI returned an empty ${modality}.`)
       }
       return { bytes, filename: saved.filename, subfolder: saved.subfolder, contentType: downloaded.headers.get('content-type') ?? '' }
     } catch (error: unknown) {
       if (run.aborted) {
         // Cleanup uses a fresh signal because the caller's signal is already aborted.
         try {
-          const cancelSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+          const cancelSignal = AbortSignal.timeout(this.options.requestTimeoutMs)
           const response = await fetch(new URL(`api/jobs/${id}/cancel`, this.base), {
             method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
             signal: cancelSignal, redirect: 'error',
@@ -299,7 +301,7 @@ export class ComfyClient {
             const fallback = await fetch(new URL('interrupt', this.base), {
               method: 'POST', headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ prompt_id: id }),
-              signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: 'error',
+              signal: AbortSignal.timeout(this.options.requestTimeoutMs), redirect: 'error',
             })
             await fallback.body?.cancel()
           }
@@ -307,16 +309,16 @@ export class ComfyClient {
           // Preserve the caller's abort reason even if the server has disconnected.
         }
         signal?.throwIfAborted()
-        throw new Error('ComfyUI did not finish the render within 30 minutes.', { cause: error })
+        throw new Error(`ComfyUI did not finish the render within ${this.options.jobTimeoutMs} ms.`, { cause: error })
       }
       throw error
     }
   }
 
   /**
-   * Convenience wrapper for MP4 video renders (preserves original API and error text).
+   * Download the original video or animation. The model entry converts it to MP4.
    * @param graph - the bound graph in ComfyUI's API format.
-   * @param output - the node and history field that describe its saved MP4.
+   * @param output - the node and history field that describe its saved output.
    * @param signal - cancels only this render's job.
    * @returns the downloaded video bytes.
    */
@@ -359,12 +361,11 @@ export class ComfyClient {
             const found = extractSavedFromNodeOutput(object(rawNodeOut), output.field, modality)
             if (found !== undefined) fallbackMatches.push(found)
           }
-          if (fallbackMatches.length === 1 && fallbackMatches[0] !== undefined) return fallbackMatches[0]
+          if (fallbackMatches.length === 1) return fallbackMatches[0] as SavedFileEntry
         }
-        const expected = modality === 'video' ? 'MP4' : modality
-        throw new Error(`ComfyUI job ${id} did not save one ${expected} at output node ${output.node}.`)
+        throw new Error(`ComfyUI job ${id} did not save one ${modality} at output node ${output.node}.`)
       }
-      await delay(POLL_MS, undefined, { signal })
+      await delay(this.options.pollIntervalMs, undefined, { signal })
     }
   }
 }

@@ -51,7 +51,11 @@ python main.py --listen 127.0.0.1 --port 8188
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `baseUrl` | `""` | 预启动 ComfyUI 工作节点的 HTTP(S) 地址，例如 `http://127.0.0.1:8188` |
-| `workflowsDir` | 可选 | 持久化用户工作流（`<id>/{workflow.api.json, manifest.json}`）与 `settings.json` 的目录 |
+| `workflowsDir` | 可选 | 用户工作流（`<id>/workflow.json`）的存储目录 |
+| `pollIntervalMs` | 1000 | 任务状态轮询间隔 |
+| `requestTimeoutMs` | 10000 | 健康检查、节点替换查询及取消操作的超时时间。上传时限为该值的三倍。 |
+| `objectInfoTimeoutMs` | 20000 | 工作节点输入定义查询的超时时间 |
+| `jobTimeoutMs` | 1800000 | 包含排队时间的任务时限 |
 | `disabledWorkflows` | `[]` | 从 `dvModels` 中隐藏的工作流 ID 列表（可用于停用 `fasth3-v2` 等内置工作流） |
 
 -----
@@ -61,7 +65,7 @@ python main.py --listen 127.0.0.1 --port 8188
 
 - **UI → API 转换（`src/ui-convert.ts`）**：基于工作节点实时返回的 `/object_info` 模式，将 ComfyUI UI 格式 JSON（`{ nodes, links, definitions }`）转换为 API 格式提示图，支持 V3 动态下拉（`COMFY_DYNAMICCOMBO_V3`）、自动扩展输入、`PrimitiveNode` 内联、静音/旁路/转接节点处理以及递归子图展平（`<parent>:<child>` ID）。
 - **工作流分析与预检（`src/analyze.ts`）**：提取 ComfyUI PNG 中嵌入的 `prompt` 元数据块，识别正负提示词（`dv:*` 标题标签、UI 暴露输入及 `CONDITIONING` 反向追踪），通过下游槽位检查分类媒体加载器（`firstFrame`、`lastFrame`、`references`），对照 `/object_info` 检查缺失节点与缺失 COMBO 权重，并根据 `/object_info` 步长与帧率节奏自动生成多画幅 `frameSizes`（`16:9`、`9:16`、`1:1`、`4:3`、`3:4`）和 `1s–10s` 的 `numFramesByDurationSec` 帧数表。
-- **持久化存储与动态同步（`src/store.ts`、`src/index.ts`）**：在 `workflowsDir` 中原子持久化用户工作流和设置，提供带鉴权的 `/api/dv/comfyui/*` 接口供设置界面（`@dv/ui-comfyui`）调用，并在启动及配置或工作流变更时实时差分同步 `dvModels` 注册项。
+- **持久化存储与动态同步（`src/store.ts`、`src/index.ts`）**：在 `workflowsDir` 中以原子重命名方式一并保存工作流图及其绑定，提供带鉴权的 `/api/dv/comfyui/*` 接口供设置界面（`@dv/ui-comfyui`）调用，并在启动及配置或工作流变更时实时差分同步 `dvModels` 注册项。
 - **通用执行管线（`src/workflow.ts`、`src/client.ts`）**：将项目媒体素材上传至 ComfyUI 的 `/upload/image`，注入绑定输入与用户暴露的 `extra` 参数，裁剪未使用的可选参考加载节点，提交 `POST /prompt` 并轮询 `/history`，最后规范化输出（视频为 MP4 + FFmpeg 尾帧、图像为 PNG、音频为 PCM WAV + 探测时长）。
 
 -----
@@ -69,6 +73,7 @@ python main.py --listen 127.0.0.1 --port 8188
 <a id="further-exploration"></a>
 ## 延伸阅读
 
+- [维护 ComfyUI 提供方](../../../docs/cookbook/providers/comfyui.zh.md)
 - [DreamVerse 模型目录](../models/README.zh.md)
 - [镜头渲染与项目样片](../shot-render/README.zh.md)
 - [FastH3 工作流文档](https://docs.comfy.org/tutorials/video/minimax/minimax-h3-fastvideo)
@@ -99,13 +104,16 @@ python main.py --listen 127.0.0.1 --port 8188
 - 图像与音频导入目前分别支持 `t2i` 和 `t2a`；视频支持完整的多输入任务集（`t2v`、`i2v`、`l2v`、`fl2v`、`ref2v`、`v2v`）。
 - 工作节点搭建、自定义节点安装与模型权重部署由 ComfyUI 工作节点负责；缺失节点与缺失 COMBO 权重会在导入阶段提示。
 - 若双模模板中的 `LoadImage` 节点默认处于旁路状态（`mode: 4`），当前仅注册启用中的模式（`t2v`）；使用浏览器端虚拟连线节点（`SetNode`/`GetNode`）的社区工作流需先在 ComfyUI 中导出 API 格式 JSON。
-- 单次任务超时上限为 30 分钟（含 ComfyUI 队列等待时间）。
+- 单次任务的默认时限为 30 分钟（含排队时间）。WebP 解码器按 ComfyUI 的等间隔输出方式，沿用首帧的时长。
+- Cordis 管理工作节点地址和停用的工作流。提供方忽略旧的 `settings.json` 文件。仅保存在该文件中的偏好请在设置页重新填写。存储层仍可读取 `workflow.api.json` 和 `manifest.json` 文件对，直到下次覆盖保存。
 
 <a id="dev-note"></a>
 ### 开发说明
 
 <details>
 <summary>维护者工作上下文 — 点击展开</summary>
+
+共享模型注册表负责注册和释放。提供方不维护独立的运行时索引，因此不发布不变量检查模块。
 
 单元测试与模拟组合测试位于 `packages/dv/comfyui/tests/`、`packages/dv/ui-comfyui/tests/` 和 `packages/bundle/dv/tests/comfyui.spec.ts`。若要针对真实工作节点运行在线 GPU 冒烟测试，请设置 `DV_COMFYUI_REAL_URL` 后运行 `pnpm exec vitest run packages/bundle/dv/tests/comfyui.spec.ts -t 'live ComfyUI worker'`。
 

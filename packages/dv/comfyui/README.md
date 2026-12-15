@@ -51,7 +51,11 @@ Either set `DV_COMFYUI_URL` when launching the [DreamVerse bundle](../../bundle/
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `baseUrl` | `""` | HTTP(S) URL for the prestarted worker, such as `http://127.0.0.1:8188` |
-| `workflowsDir` | optional | Directory for persisted user workflows (`<id>/{workflow.api.json, manifest.json}`) and `settings.json` |
+| `workflowsDir` | optional | Directory for user workflows (`<id>/workflow.json`) |
+| `pollIntervalMs` | 1000 | Delay between job status checks |
+| `requestTimeoutMs` | 10000 | Health check, replacement lookup and cancellation timeout. Uploads get three times this limit. |
+| `objectInfoTimeoutMs` | 20000 | Worker schema lookup timeout |
+| `jobTimeoutMs` | 1800000 | Job deadline including queue time |
 | `disabledWorkflows` | `[]` | Workflow IDs hidden from `dvModels` (including built-ins such as `fasth3-v2`) |
 
 -----
@@ -61,7 +65,7 @@ Either set `DV_COMFYUI_URL` when launching the [DreamVerse bundle](../../bundle/
 
 - **UI → API conversion (`src/ui-convert.ts`)**: Converts ComfyUI UI-format JSON (`{ nodes, links, definitions }`) into API-format prompt graphs using the worker's live `/object_info` schema, including V3 dynamic combos (`COMFY_DYNAMICCOMBO_V3`), autogrow inputs, `PrimitiveNode` inlining, muted/bypassed/reroute handling, and recursive subgraph flattening (`<parent>:<child>` IDs).
 - **Workflow analysis & preflight (`src/analyze.ts`)**: Extracts embedded `prompt` chunks from ComfyUI PNGs, traces positive/negative prompts (`dv:*` title tags, UI-exposed inputs, and `CONDITIONING` back-tracing), classifies media loaders (`firstFrame`, `lastFrame`, `references`) via downstream slot inspection, validates installed node classes and COMBO model weights against `/object_info`, and synthesizes multi-aspect-ratio `frameSizes` (`16:9`, `9:16`, `1:1`, `4:3`, `3:4`) and `1s–10s` `numFramesByDurationSec` tables from `/object_info` grid steps and frame cadences.
-- **Persistent store & dynamic sync (`src/store.ts`, `src/index.ts`)**: Persists user workflows and settings atomically under `workflowsDir`, exposes authenticated `/api/dv/comfyui/*` routes for the Settings UI (`@dv/ui-comfyui`), and diffs `dvModels` registrations live on boot and on any settings/workflow update.
+- **Persistent store & dynamic sync (`src/store.ts`, `src/index.ts`)**: Saves the graph and binding together by atomic rename under `workflowsDir`, exposes authenticated `/api/dv/comfyui/*` routes for the Settings UI (`@dv/ui-comfyui`), and diffs `dvModels` registrations live on boot and on any settings/workflow update.
 - **Generic execution (`src/workflow.ts`, `src/client.ts`)**: Uploads project media assets to ComfyUI's `/upload/image`, patches bound inputs and user-selected `extra` parameters, prunes unused optional reference loaders, submits `POST /prompt`, polls `/history`, and normalizes outputs (MP4 + FFmpeg last frame for video, PNG for image, PCM WAV + probed duration for audio).
 
 -----
@@ -69,6 +73,7 @@ Either set `DV_COMFYUI_URL` when launching the [DreamVerse bundle](../../bundle/
 <a id="further-exploration"></a>
 ## Further Exploration
 
+- [Maintain the ComfyUI provider](../../../docs/cookbook/providers/comfyui.md)
 - [DreamVerse model catalog](../models/README.md)
 - [Shot rendering and project takes](../shot-render/README.md)
 - [FastH3 workflow documentation](https://docs.comfy.org/tutorials/video/minimax/minimax-h3-fastvideo)
@@ -99,13 +104,16 @@ Catalog reads and render results append ordinary tool results to the conversatio
 - Image and audio imports currently support `t2i` and `t2a` respectively; full multi-input tasks (`t2v`, `i2v`, `l2v`, `fl2v`, `ref2v`, `v2v`) are supported for video.
 - Worker setup, custom node installation, and model weight provisioning are managed on the ComfyUI worker; missing nodes and missing COMBO weights are reported at import time.
 - Dual-mode templates whose `LoadImage` node is bypassed (`mode: 4`) register only the active mode (`t2v`), and community workflows using browser-only virtual link nodes (`SetNode`/`GetNode`) require exporting API-format JSON from ComfyUI.
-- The job deadline is 30 minutes, including time in the ComfyUI queue.
+- The default job deadline is 30 minutes, including queue time. The WebP decoder uses the first frame delay for all frames, as produced by ComfyUI.
+- Cordis owns the worker URL and disabled workflows. The provider ignores old `settings.json` files. Reapply any preferences stored only there in Settings. The store still reads `workflow.api.json` and `manifest.json` pairs until the next overwrite.
 
 <a id="dev-note"></a>
 ### Dev Note
 
 <details>
 <summary>Working context for maintainers — click to expand</summary>
+
+No invariant companion is published because the shared model registry owns registration and disposal. The provider maintains no separate live index.
 
 Unit and mocked bundle tests live in `packages/dv/comfyui/tests/`, `packages/dv/ui-comfyui/tests/`, and `packages/bundle/dv/tests/comfyui.spec.ts`. To run the live GPU smoke test against a running worker, set `DV_COMFYUI_REAL_URL` and run `pnpm exec vitest run packages/bundle/dv/tests/comfyui.spec.ts -t 'live ComfyUI worker'`.
 

@@ -8,11 +8,10 @@ import type { AudioRequest, GeneratedAudio } from '@dv/audio-generate'
 import type { GeneratedImage, ImageRequest } from '@dv/image-generate'
 import type { ModelEntry, RenderModelFacts, RenderRequest, RenderStreamEvent, TaskOfPrimitive } from '@dv/models'
 import { replacePromptCitations, type AssetId } from '@dv/project'
-import type { ComfyClient } from './client.ts'
+import { includeVideoComponents } from './analyze.ts'
+import type { ComfyClient, DownloadedOutput } from './client.ts'
 import { builtInWorkflows, type StoredWorkflow } from './store.ts'
 import type { ComfyGraph, ComfyVideoTask, ExtraParamBinding, NodeInputTarget, WorkflowBinding } from './types.ts'
-
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 const MIME_TO_EXT: Readonly<Record<string, string>> = {
   'image/png': 'png',
@@ -56,7 +55,7 @@ export interface BoundValues {
 
 /** Clone a ComfyUI API graph and apply every bound input and extra parameter. */
 export function bindGraph(graph: ComfyGraph, binding: WorkflowBinding, values: BoundValues): ComfyGraph {
-  const copy: ComfyGraph = structuredClone(graph)
+  let copy: ComfyGraph = structuredClone(graph)
   if (values.prompt !== undefined) patchTargets(copy, binding.inputs.prompt, values.prompt)
   if (values.seed !== undefined) patchTargets(copy, binding.inputs.seed, values.seed)
   if (values.frameWidth !== undefined) patchTargets(copy, binding.inputs.frameWidth, values.frameWidth)
@@ -78,26 +77,12 @@ export function bindGraph(graph: ComfyGraph, binding: WorkflowBinding, values: B
     if (unusedLoaderNodes.size > 0) {
       // Unlink downstream inputs pointing at unused reference loaders and drop those loader nodes so ComfyUI
       // never tries to load stale placeholder filenames (e.g. mecha_dragon_lightning.png).
-      const pruned: ComfyGraph = {}
-      for (const [nodeId, node] of Object.entries(copy)) {
-        if (unusedLoaderNodes.has(nodeId)) continue
-        const nextInputs: Record<string, unknown> = {}
-        for (const [inputName, val] of Object.entries(node.inputs)) {
-          if (Array.isArray(val) && val.length === 2 && typeof val[0] === 'string' && unusedLoaderNodes.has(val[0])) {
-            continue
-          }
-          nextInputs[inputName] = val
-        }
-        pruned[nodeId] = { ...node, inputs: nextInputs }
+      includeVideoComponents(copy, unusedLoaderNodes)
+      copy = Object.fromEntries(Object.entries(copy).filter(([id]) => !unusedLoaderNodes.has(id)))
+      for (const node of Object.values(copy)) {
+        node.inputs = Object.fromEntries(Object.entries(node.inputs).filter(([, link]) =>
+          !(Array.isArray(link) && link.length === 2 && typeof link[0] === 'string' && unusedLoaderNodes.has(link[0]))))
       }
-      if (values.extra !== undefined && binding.extra !== undefined) {
-        for (const [key, spec] of Object.entries(binding.extra)) {
-          if (Object.hasOwn(values.extra, key) && values.extra[key] !== undefined) {
-            patchTargets(pruned, spec.targets, values.extra[key])
-          }
-        }
-      }
-      return pruned
     }
   }
   if (values.extra !== undefined && binding.extra !== undefined) {
@@ -191,6 +176,7 @@ export function videoModelFacts(binding: WorkflowBinding): RenderModelFacts {
       ...frameSizes === undefined ? {} : { frameSizes },
       minDurationSec: Math.min(...durations),
       maxDurationSec: Math.max(...durations),
+      ...Math.max(...durations) - Math.min(...durations) + 1 !== durations.length && { durationsSec: durations },
       numFramesByDurationSec: { ...binding.numFramesByDurationSec },
     }
   }
@@ -211,8 +197,6 @@ export function videoModelFacts(binding: WorkflowBinding): RenderModelFacts {
 function videoTaskInputs(binding: WorkflowBinding): Record<string, JsonValue> {
   const frame = { min: 1, max: 1, media_types: { image: { max: 1 } } }
   switch (binding.task) {
-    case 't2v':
-      return {}
     case 'i2v':
       return { first_frame: frame }
     case 'l2v':
@@ -320,7 +304,9 @@ export function videoRequestProblems(
   if (frameTable !== undefined && binding.inputs.numFrames !== undefined) {
     const durations = Object.keys(frameTable).map(Number)
     if (!Object.values(frameTable).some(frames => frames === request.numFrames)) {
-      problems.push(`Choose a whole-second duration from ${Math.min(...durations)} to ${Math.max(...durations)} seconds.`)
+      problems.push(videoModelFacts(binding).durationsSec
+        ? `Choose a duration from ${durations.join(', ')} seconds.`
+        : `Choose a whole-second duration from ${Math.min(...durations)} to ${Math.max(...durations)} seconds.`)
     }
   } else if (binding.durationsSec !== undefined && binding.durationsSec.length > 0 && request.durationSec !== undefined) {
     if (!binding.durationsSec.includes(request.durationSec)) {
@@ -358,41 +344,46 @@ export function audioRequestProblems(binding: WorkflowBinding, request: AudioReq
   return problems
 }
 
-async function toPng(ffmpeg: Context['dvFfmpeg'], bytes: Buffer): Promise<GeneratedImage> {
-  let png = bytes
-  if (bytes.length < 24 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    const dir = await mkdtemp(join(tmpdir(), 'dv-comfyui-img-'))
-    try {
-      const input = join(dir, 'image')
-      await writeFile(input, bytes)
-      const [output] = (await ffmpeg.run({
-        argv: ['ffmpeg', '-y', '-loglevel', 'error', '-i', '{{in:0}}', '-frames:v', '1', '{{out:frame.png}}'],
-        inputs: [input], outputs: ['frame.png'], dir,
-      })).outputs
-      png = await readFile(output as string)
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
-  }
-  if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    throw new Error('ComfyUI returned an image that could not be decoded as PNG.')
-  }
-  return { bytes: png, mime: 'image/png', width: png.readUInt32BE(16), height: png.readUInt32BE(20) }
+async function toPng(bytes: Buffer): Promise<GeneratedImage> {
+  const { default: sharp } = await import('sharp')
+  const { data, info } = await sharp(bytes).png().toBuffer({ resolveWithObject: true })
+  return { bytes: data, mime: 'image/png', width: info.width, height: info.height }
 }
 
-async function toWav(ffmpeg: Context['dvFfmpeg'], bytes: Buffer, filename: string): Promise<GeneratedAudio> {
-  const dir = await mkdtemp(join(tmpdir(), 'dv-comfyui-aud-'))
+function transcode(ffmpeg: Context['dvFfmpeg'], artifact: DownloadedOutput, audio: true): Promise<GeneratedAudio>
+function transcode(ffmpeg: Context['dvFfmpeg'], artifact: DownloadedOutput, audio: false): Promise<Buffer>
+async function transcode(
+  ffmpeg: Context['dvFfmpeg'], artifact: DownloadedOutput, audio: boolean,
+): Promise<GeneratedAudio | Buffer> {
+  const ext = extname(artifact.filename).toLowerCase()
+  if (!audio && ext === '.mp4') return artifact.bytes
+  const dir = await mkdtemp(join(tmpdir(), 'dv-comfyui-'))
   try {
-    const ext = extname(filename) || '.wav'
-    const input = join(dir, `source${ext}`)
+    const input = join(dir, 'source')
+    const output = audio ? 'clip.wav' : 'clip.mp4'
+    const args = audio ? ['-vn', '-c:a', 'pcm_s16le'] : ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac']
+    const decode: string[] = []
+    let bytes = artifact.bytes
+    // FFmpeg 7 cannot decode animated WebP. ComfyUI writes equally spaced frames.
+    if (ext === '.webp') {
+      const { default: sharp } = await import('sharp')
+      const frames = sharp(bytes, { animated: true })
+      const { width, height, pageHeight, delay } = await frames.metadata()
+      bytes = await frames.removeAlpha().raw().toBuffer()
+      decode.push('-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${pageHeight ?? height}`,
+        '-framerate', `1000/${delay?.[0] || 1000}`)
+    }
     await writeFile(input, bytes)
-    const [output] = (await ffmpeg.run({
-      argv: ['ffmpeg', '-y', '-loglevel', 'error', '-i', '{{in:0}}', '-vn', '-c:a', 'pcm_s16le', '{{out:clip.wav}}'],
-      inputs: [input], outputs: ['clip.wav'], dir,
-    })).outputs
-    const { durationSec } = await ffmpeg.probe(output as string)
+    await ffmpeg.run({
+      argv: ['ffmpeg', '-y', '-loglevel', 'error', ...decode, '-i', '{{in:0}}', ...args, `{{out:${output}}}`],
+      inputs: [input], outputs: [output], dir,
+    })
+    const file = join(dir, output)
+    const result = await readFile(file)
+    if (!audio) return result
+    const { durationSec } = await ffmpeg.probe(file)
     if (durationSec === null || durationSec <= 0) throw new Error('ComfyUI returned an empty audio clip.')
-    return { bytes: await readFile(output as string), mime: 'audio/wav', durationSec }
+    return { bytes: result, mime: 'audio/wav', durationSec }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -415,17 +406,21 @@ export function buildModelEntry(
 ): ModelEntry {
   const { graph, binding } = stored
   const { client, assets, ffmpeg } = deps
+  const common = {
+    provider: 'comfyui', hosting: 'self-hosted', model: binding.id,
+    displayName: binding.displayName, description: binding.description,
+    ...binding.promptSkill === undefined ? {} : { promptSkill: binding.promptSkill },
+  } as const
+  const facts = async () => {
+    await client.checkReady()
+    return { modelId: binding.modelId ?? binding.id }
+  }
+  const promptText = (prompt: string) => replacePromptCitations(prompt, c => c.label)
 
   if (binding.modality === 'image') {
     const bindsSize = binding.inputs.frameWidth !== undefined && binding.inputs.frameHeight !== undefined
     const entry: ModelEntry<'t2i'> = {
-      modality: 'image', task: 't2i', provider: 'comfyui', model: binding.id,
-      displayName: binding.displayName, description: binding.description,
-      ...binding.promptSkill === undefined ? {} : { promptSkill: binding.promptSkill },
-      async facts() {
-        await client.checkReady()
-        return { modelId: binding.modelId ?? binding.id }
-      },
+      modality: 'image', task: 't2i', ...common, facts,
       async schema() {
         await client.checkReady()
         return {
@@ -449,7 +444,7 @@ export function buildModelEntry(
       async render(request, signal) {
         const problems = imageRequestProblems(binding, request)
         if (problems.length > 0) throw new Error(problems.join(' '))
-        const prompt = replacePromptCitations(request.prompt, c => c.label)
+        const prompt = promptText(request.prompt)
         const bound = bindGraph(graph, binding, {
           prompt,
           seed: request.seed,
@@ -458,7 +453,7 @@ export function buildModelEntry(
         })
         const artifact = await client.renderArtifact(bound, binding.output, 'image', signal)
         signal?.throwIfAborted()
-        return await toPng(ffmpeg, artifact.bytes)
+        return await toPng(artifact.bytes)
       },
     }
     return entry
@@ -466,13 +461,7 @@ export function buildModelEntry(
 
   if (binding.modality === 'audio') {
     const entry: ModelEntry<'t2a'> = {
-      modality: 'audio', task: 't2a', provider: 'comfyui', model: binding.id,
-      displayName: binding.displayName, description: binding.description,
-      ...binding.promptSkill === undefined ? {} : { promptSkill: binding.promptSkill },
-      async facts() {
-        await client.checkReady()
-        return { modelId: binding.modelId ?? binding.id }
-      },
+      modality: 'audio', task: 't2a', ...common, facts,
       async schema() {
         await client.checkReady()
         return { extra: schemaExtra(binding) }
@@ -483,7 +472,7 @@ export function buildModelEntry(
       async render(request, signal) {
         const problems = audioRequestProblems(binding, request)
         if (problems.length > 0) throw new Error(problems.join(' '))
-        const prompt = replacePromptCitations(request.prompt, c => c.label)
+        const prompt = promptText(request.prompt)
         const bound = bindGraph(graph, binding, {
           prompt,
           seed: Math.floor(Math.random() * 2_147_483_647),
@@ -491,7 +480,7 @@ export function buildModelEntry(
         })
         const artifact = await client.renderArtifact(bound, binding.output, 'audio', signal)
         signal?.throwIfAborted()
-        return await toWav(ffmpeg, artifact.bytes, artifact.filename)
+        return await transcode(ffmpeg, artifact, true)
       },
     }
     return entry
@@ -499,9 +488,7 @@ export function buildModelEntry(
 
   const videoTask = binding.task as TaskOfPrimitive<'video'>
   const entry: ModelEntry<TaskOfPrimitive<'video'>> = {
-    modality: 'video', task: videoTask, provider: 'comfyui', model: binding.id,
-    displayName: binding.displayName, description: binding.description,
-    ...binding.promptSkill === undefined ? {} : { promptSkill: binding.promptSkill },
+    modality: 'video', task: videoTask, ...common,
     async facts() {
       await client.checkReady()
       return videoModelFacts(binding)
@@ -530,7 +517,7 @@ export function buildModelEntry(
       const lastFramePath = request.lastFrame === null ? undefined : await uploadAsset(client, assets, request.lastFrame, signal)
       const referencePaths = request.references.length === 0 ? undefined
         : await Promise.all(request.references.map(id => uploadAsset(client, assets, id, signal)))
-      const prompt = replacePromptCitations(request.prompt, c => c.label)
+      const prompt = promptText(request.prompt)
       const bound = bindGraph(graph, binding, {
         prompt,
         seed: request.seed,
@@ -543,11 +530,12 @@ export function buildModelEntry(
         extra: request.extra,
       })
       const artifact = await client.renderArtifact(bound, binding.output, 'video', signal)
-      const png = await ffmpeg.lastFrame(artifact.bytes)
+      const bytes = await transcode(ffmpeg, artifact, false)
+      const png = await ffmpeg.lastFrame(bytes)
       signal?.throwIfAborted()
       yield { kind: 'last_frame', png }
       yield { kind: 'video_start', mime: 'video/mp4' }
-      yield { kind: 'chunk', bytes: artifact.bytes }
+      yield { kind: 'chunk', bytes }
       yield { kind: 'done', timings: {} }
     },
   }
@@ -557,7 +545,6 @@ export function buildModelEntry(
 /** Legacy helper for the curated FastH3 V2 workflow, preserved for direct unit tests. */
 export function bindWorkflow(request: RenderRequest): ComfyGraph {
   const fasth3 = builtInWorkflows()[0]
-  if (fasth3 === undefined) throw new Error('Built-in FastH3 V2 workflow is missing.')
   return bindGraph(fasth3.graph, fasth3.binding, {
     prompt: request.prompt,
     seed: request.seed,

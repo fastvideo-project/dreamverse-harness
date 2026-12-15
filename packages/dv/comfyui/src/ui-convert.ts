@@ -53,11 +53,8 @@ interface UiNode {
 }
 
 interface UiLink {
-  id: number
   originId: number | string
   originSlot: number
-  targetId: number | string
-  targetSlot: number
   type: string
 }
 
@@ -88,7 +85,7 @@ interface UiWorkflow {
 
 type ResolvedSource =
   | { kind: 'link'; node: string; slot: number }
-  | { kind: 'value'; value: unknown; provenanceKey?: string }
+  | { kind: 'value'; value: unknown; port?: UiExposedInput }
 
 const SKIP_TYPES = new Set(['Note', 'MarkdownNote', 'Reroute', 'PrimitiveNode'])
 const CONTROL_AFTER_GENERATE_VALUES = new Set(['fixed', 'increment', 'decrement', 'randomize'])
@@ -108,35 +105,20 @@ function normalizeLinks(rawLinks: unknown[] | undefined): Map<number, UiLink> {
   const map = new Map<number, UiLink>()
   for (const item of rawLinks ?? []) {
     if (Array.isArray(item) && item.length >= 5) {
-      const id = Number(item[0])
-      map.set(id, {
-        id,
+      map.set(Number(item[0]), {
         originId: item[1] as number | string,
         originSlot: Number(item[2]),
-        targetId: item[3] as number | string,
-        targetSlot: Number(item[4]),
         type: typeof item[5] === 'string' ? item[5] : '*',
       })
     } else if (isRecord(item) && item['id'] !== undefined) {
-      const id = Number(item['id'])
-      map.set(id, {
-        id,
+      map.set(Number(item['id']), {
         originId: item['origin_id'] as number | string,
         originSlot: Number(item['origin_slot']),
-        targetId: item['target_id'] as number | string,
-        targetSlot: Number(item['target_slot']),
         type: typeof item['type'] === 'string' ? item['type'] : '*',
       })
     }
   }
   return map
-}
-
-function isWidgetSpec(spec: unknown): boolean {
-  if (!Array.isArray(spec) || spec.length === 0) return false
-  const kind: unknown = spec[0]
-  if (Array.isArray(kind)) return true
-  return typeof kind === 'string' && WIDGET_TYPES.has(kind)
 }
 
 function orderedInputs(
@@ -156,6 +138,14 @@ interface WidgetReadState {
   named?: Record<string, unknown> | undefined
 }
 
+function widgetState(node: UiNode): WidgetReadState {
+  return {
+    positional: Array.isArray(node.widgets_values) ? node.widgets_values : [],
+    cursor: 0,
+    named: node.widgets_values_named ?? (isRecord(node.widgets_values) ? node.widgets_values : undefined),
+  }
+}
+
 function readWidgetInputs(
   inputsSpec: Record<string, unknown>,
   inputOrder: { required?: readonly string[]; optional?: readonly string[] } | undefined,
@@ -172,18 +162,19 @@ function readWidgetInputs(
   ]
 
   for (const [rawName, def] of entries) {
-    if (!isWidgetSpec(def) || !Array.isArray(def)) continue
-    const fullName = prefix ? `${prefix}.${rawName}` : rawName
-    const kind: unknown = def[0]
+    if (!Array.isArray(def)) continue
     const opts = isRecord(def[1]) ? def[1] : undefined
-    const isLinked = linkedNames.has(fullName)
+    // Socket-only inputs have no saved widget. Union sockets can declare a concrete widget type.
+    const kind: unknown = opts?.widgetType ?? def[0]
+    if (opts?.forceInput === true || !(Array.isArray(kind) || (typeof kind === 'string' && WIDGET_TYPES.has(kind)))) continue
+    const fullName = prefix ? `${prefix}.${rawName}` : rawName
+    const pos = state.cursor++
+    const val = state.named && Object.hasOwn(state.named, fullName)
+      ? state.named[fullName]
+      : pos < state.positional.length ? state.positional[pos] : opts?.default
+    if (!linkedNames.has(fullName) && val !== undefined) out[fullName] = val
 
     if (kind === 'COMFY_DYNAMICCOMBO_V3') {
-      const val = state.named !== undefined && Object.hasOwn(state.named, fullName)
-        ? state.named[fullName]
-        : state.positional[state.cursor]
-      if (state.cursor < state.positional.length) state.cursor += 1
-      if (!isLinked && val !== undefined) out[fullName] = val
       const options = Array.isArray(opts?.['options']) ? opts['options'] : []
       const chosen: unknown = options.find(opt => isRecord(opt) && opt['key'] === val)
       if (isRecord(chosen) && isRecord(chosen['inputs'])) {
@@ -192,24 +183,10 @@ function readWidgetInputs(
       continue
     }
 
-    let val: unknown
-    if (state.named !== undefined && Object.hasOwn(state.named, fullName)) {
-      val = state.named[fullName]
-      if (state.cursor < state.positional.length) state.cursor += 1
-    } else if (state.cursor < state.positional.length) {
-      val = state.positional[state.cursor]
-      state.cursor += 1
-    } else if (opts !== undefined && Object.hasOwn(opts, 'default')) {
-      val = opts['default']
-    }
-
-    if (!isLinked && val !== undefined) out[fullName] = val
-
     // Skip frontend-only control_after_generate widget value after seed/INT controls.
     const nextPos = state.positional[state.cursor]
     const hasControlAfterGen = opts?.['control_after_generate'] === true
-      || (kind === 'INT' && (rawName === 'seed' || rawName === 'noise_seed')
-        && typeof nextPos === 'string' && CONTROL_AFTER_GENERATE_VALUES.has(nextPos))
+      || (kind === 'INT' && (rawName === 'seed' || rawName === 'noise_seed'))
     if (hasControlAfterGen && typeof nextPos === 'string' && CONTROL_AFTER_GENERATE_VALUES.has(nextPos)) {
       state.cursor += 1
     }
@@ -225,20 +202,17 @@ function readWidgetInputs(
 
 /**
  * Convert a ComfyUI UI-format workflow (`{ nodes, links, definitions, extra }`) into ComfyUI API format using
- * `/object_info`, while preserving Tier 1 (`extra.linearData`) and Tier 2 (top-level subgraph input provenance) hints.
+ * `/object_info`, while preserving Tier 1 (`extra.linearData`) and Tier 2 (top-level subgraph input targets) hints.
  * @throws Error when `/object_info` is missing a required node schema or the workflow has no executable nodes.
  */
 export function convertUiWorkflowWithHints(
   rawUi: UiWorkflow,
   objectInfo: Record<string, unknown>,
 ): { graph: ComfyGraph; hints: UiConversionHints } {
-  const subgraphs = new Map<string, UiSubgraphDef>()
-  for (const sg of rawUi.definitions?.subgraphs ?? []) {
-    if (typeof sg.id === 'string') subgraphs.set(sg.id, sg)
-  }
-
+  const subgraphs = new Map(rawUi.definitions?.subgraphs?.map(sg => [sg.id, sg]))
   const output: ComfyGraph = {}
-  const provenanceEntries = new Map<string, UiExposedInput>()
+  const activeDefinitions = new Set<string>()
+  const ports = new Map<string, UiExposedInput[]>()
 
   interface ExpandedSubgraph {
     resolveOutput: (slotIndex: number) => ResolvedSource | null
@@ -252,13 +226,13 @@ export function convertUiWorkflowWithHints(
     externalInputs: ReadonlyMap<number, ResolvedSource>,
   ): {
     resolveLink: (linkId: number) => ResolvedSource | null
-    nodesById: Map<string, UiNode>
   } {
     const links = normalizeLinks(rawLinks)
     const nodesById = new Map<string, UiNode>()
     for (const node of nodes) nodesById.set(String(node.id), node)
 
     const expandedSubgraphs = new Map<string, ExpandedSubgraph>()
+    const expanding = new Set<string>()
 
     function resolveLink(linkId: number, visited = new Set<number>()): ResolvedSource | null {
       if (visited.has(linkId)) return null
@@ -286,6 +260,8 @@ export function convertUiWorkflowWithHints(
         return matched?.link != null ? resolveLink(matched.link, visited) : null
       }
 
+      // Consumers can precede their producers in a saved workflow.
+      expandNode(originNode)
       const sg = expandedSubgraphs.get(originKey)
       if (sg !== undefined) return sg.resolveOutput(link.originSlot)
 
@@ -293,61 +269,41 @@ export function convertUiWorkflowWithHints(
       return { kind: 'link', node: `${prefix}${originKey}`, slot: link.originSlot }
     }
 
-    // 1. Expand subgraphs first so downstream link resolution can look up their outputs.
-    for (const node of nodes) {
-      if (node.mode === 2 || node.mode === 4) continue
+    function expandNode(node: UiNode): void {
       const sgDef = subgraphs.get(node.type)
-      if (sgDef === undefined) continue
       const nodeKey = String(node.id)
+      if (!sgDef || expandedSubgraphs.has(nodeKey)) return
+      if (expanding.has(nodeKey) || activeDefinitions.has(node.type)) throw new Error('Cyclic ComfyUI subgraph.')
+      expanding.add(nodeKey)
       const sgInputs = sgDef.inputs ?? []
       const parentInputsByName = new Map<string, UiInputSlot>()
       for (const slot of node.inputs ?? []) parentInputsByName.set(slot.name, slot)
-      const positionalWidgets = Array.isArray(node.widgets_values) ? node.widgets_values : []
-      const namedWidgets = node.widgets_values_named
-
+      const { positional, named } = widgetState(node)
       const boundInputs = new Map<number, ResolvedSource>()
+      const exposed: UiExposedInput[] = []
       let widgetIdx = 0
       for (const [slotIdx, port] of sgInputs.entries()) {
         const parentSlot = parentInputsByName.get(port.name)
-        const isWidgetPort = port.type !== undefined && WIDGET_TYPES.has(port.type)
-        const label = parentSlot?.label ?? port.label
-        const provenanceKey = prefix === '' ? `${nodeKey}:${slotIdx}:${port.name}` : undefined
-        const registerProvenance = (): string | undefined => {
-          if (provenanceKey === undefined) return undefined
-          if (!provenanceEntries.has(provenanceKey)) {
-            provenanceEntries.set(provenanceKey, {
-              name: port.name,
-              ...label ? { label } : {},
-              ...port.type ? { type: port.type } : {},
-              targets: [],
-            })
-          }
-          return provenanceKey
-        }
+        const widget = port.type && WIDGET_TYPES.has(port.type) ? positional[widgetIdx++] : undefined
         if (parentSlot?.link != null) {
           const resolved = resolveLink(parentSlot.link)
           if (resolved !== null) boundInputs.set(slotIdx, resolved)
-          if (isWidgetPort && widgetIdx < positionalWidgets.length) widgetIdx += 1
-        } else if (namedWidgets !== undefined && Object.hasOwn(namedWidgets, port.name)) {
-          const key = registerProvenance()
-          boundInputs.set(slotIdx, {
-            kind: 'value',
-            value: namedWidgets[port.name],
-            ...key === undefined ? {} : { provenanceKey: key },
-          })
-          if (isWidgetPort && widgetIdx < positionalWidgets.length) widgetIdx += 1
-        } else if (isWidgetPort && widgetIdx < positionalWidgets.length) {
-          const key = registerProvenance()
-          boundInputs.set(slotIdx, {
-            kind: 'value',
-            value: positionalWidgets[widgetIdx],
-            ...key === undefined ? {} : { provenanceKey: key },
-          })
-          widgetIdx += 1
+          continue
         }
+        const value = named && Object.hasOwn(named, port.name) ? named[port.name] : widget
+        if (value === undefined) continue
+        const source: ResolvedSource = { kind: 'value', value }
+        if (prefix === '') {
+          const label = parentSlot?.label ?? port.label
+          source.port = { name: port.name, ...label && { label }, ...port.type && { type: port.type }, targets: [] }
+          exposed.push(source.port)
+        }
+        boundInputs.set(slotIdx, source)
       }
+      if (exposed.length) ports.set(nodeKey, exposed)
 
       const sgPrefix = `${prefix}${nodeKey}:`
+      activeDefinitions.add(node.type)
       const inner = expandScope(
         sgDef.nodes ?? [],
         sgDef.links,
@@ -355,6 +311,8 @@ export function convertUiWorkflowWithHints(
         sgDef.inputNode !== undefined ? String(sgDef.inputNode.id) : '-10',
         boundInputs,
       )
+      activeDefinitions.delete(node.type)
+      expanding.delete(nodeKey)
       const sgOutputs = sgDef.outputs ?? []
       expandedSubgraphs.set(nodeKey, {
         resolveOutput(slotIndex: number): ResolvedSource | null {
@@ -364,10 +322,12 @@ export function convertUiWorkflowWithHints(
       })
     }
 
-    // 2. Emit every executable non-subgraph node in this scope.
     for (const node of nodes) {
-      if (node.mode === 2 || node.mode === 4) continue
-      if (SKIP_TYPES.has(node.type) || subgraphs.has(node.type)) continue
+      if (node.mode === 2 || node.mode === 4 || SKIP_TYPES.has(node.type)) continue
+      if (subgraphs.has(node.type)) {
+        expandNode(node)
+        continue
+      }
       const nodeDef = objectInfo[node.type]
       if (!isRecord(nodeDef) || !isRecord(nodeDef['input'])) {
         throw new Error(
@@ -388,11 +348,9 @@ export function convertUiWorkflowWithHints(
           apiInputs[slot.name] = [resolved.node, resolved.slot]
         } else {
           apiInputs[slot.name] = resolved.value
-          if (resolved.provenanceKey !== undefined) {
-            const entry = provenanceEntries.get(resolved.provenanceKey)
-            if (entry !== undefined && !entry.targets.some(t => t.node === flattenedId && t.input === slot.name)) {
-              entry.targets.push({ node: flattenedId, input: slot.name })
-            }
+          const targets = resolved.port?.targets
+          if (targets && !targets.some(t => t.node === flattenedId && t.input === slot.name)) {
+            targets.push({ node: flattenedId, input: slot.name })
           }
         }
       }
@@ -402,12 +360,7 @@ export function convertUiWorkflowWithHints(
         ...Array.isArray(rawOrder['required']) ? { required: rawOrder['required'] as string[] } : {},
         ...Array.isArray(rawOrder['optional']) ? { optional: rawOrder['optional'] as string[] } : {},
       }
-      const state: WidgetReadState = {
-        positional: Array.isArray(node.widgets_values) ? node.widgets_values : [],
-        cursor: 0,
-        named: node.widgets_values_named ?? (isRecord(node.widgets_values) ? node.widgets_values : undefined),
-      }
-      readWidgetInputs(nodeDef['input'], inputOrder, state, linkedNames, '', apiInputs)
+      readWidgetInputs(nodeDef['input'], inputOrder, widgetState(node), linkedNames, '', apiInputs)
 
       const apiNode: ComfyGraphNode = {
         class_type: node.type,
@@ -417,7 +370,7 @@ export function convertUiWorkflowWithHints(
       output[flattenedId] = apiNode
     }
 
-    return { resolveLink, nodesById }
+    return { resolveLink }
   }
 
   expandScope(rawUi.nodes, rawUi.links, '', null, new Map())
@@ -429,72 +382,42 @@ export function convertUiWorkflowWithHints(
   const linearOutputs: string[] = []
   const linearInputs: UiExposedInput[] = []
   const linearData = isRecord(rawUi.extra) && isRecord(rawUi.extra['linearData']) ? rawUi.extra['linearData'] : undefined
-  if (linearData !== undefined) {
-    if (Array.isArray(linearData['outputs'])) {
-      for (const item of linearData['outputs']) {
-        const rawId = typeof item === 'string' || typeof item === 'number' ? String(item) : ''
-        if (!rawId) continue
-        if (Object.hasOwn(output, rawId)) {
-          linearOutputs.push(rawId)
-        } else {
-          // Support "<subgraphUuid>:<nodeId>" format by matching trailing node ID segment.
-          const tail = rawId.split(':').at(-1)
-          const match = tail ? Object.keys(output).find(k => k === tail || k.endsWith(`:${tail}`)) : undefined
-          if (match !== undefined) linearOutputs.push(match)
-        }
-      }
+  // App Mode also stores subgraph UUIDs where the API graph uses instance IDs.
+  function matchNode(id: string): string | undefined {
+    if (Object.hasOwn(output, id)) return id
+    const tail = id.split(':').at(-1)
+    return Object.keys(output).find(key => key === tail || key.endsWith(`:${tail}`))
+  }
+  if (Array.isArray(linearData?.outputs)) {
+    for (const item of linearData.outputs) {
+      if (typeof item !== 'string' && typeof item !== 'number') continue
+      const id = matchNode(String(item))
+      if (id !== undefined) linearOutputs.push(id)
     }
-    if (Array.isArray(linearData['inputs'])) {
-      for (const entry of linearData['inputs']) {
-        if (!Array.isArray(entry) || entry.length === 0) continue
-        const rawId = typeof entry[0] === 'string' || typeof entry[0] === 'number' ? String(entry[0]) : ''
-        const label = typeof entry[1] === 'string' && entry[1].trim() ? entry[1].trim() : undefined
-        if (!rawId) continue
-        // Formats: "<nodeId>:<widgetName>", "<subgraphUuid>:<nodeId>:<widgetName>", or "<nodeId>" + label.
-        const parts = rawId.split(':')
-        let nodeId: string | undefined
-        let widgetName: string | undefined
-        if (parts.length >= 2) {
-          widgetName = parts.at(-1)
-          const candidateNode = parts.slice(0, -1).join(':')
-          if (Object.hasOwn(output, candidateNode)) {
-            nodeId = candidateNode
-          } else {
-            const tailNode = parts.at(-2)
-            nodeId = tailNode ? Object.keys(output).find(k => k === tailNode || k.endsWith(`:${tailNode}`)) : undefined
-          }
-        } else if (Object.hasOwn(output, rawId) && label !== undefined) {
-          nodeId = rawId
-          widgetName = label
-        }
-        if (nodeId !== undefined && widgetName !== undefined) {
-          const targetVal = output[nodeId]?.inputs[widgetName]
-          if (targetVal !== undefined && !Array.isArray(targetVal)) {
-            linearInputs.push({
-              name: widgetName,
-              ...label ? { label } : {},
-              targets: [{ node: nodeId, input: widgetName }],
-            })
-          } else {
-            // Also check if linearData pointed at a top-level subgraph exposed widget.
-            const sgMatch = [...provenanceEntries.values()].find(
-              e => e.name === widgetName || (label !== undefined && e.label === label),
-            )
-            if (sgMatch !== undefined && sgMatch.targets.length > 0) {
-              linearInputs.push({
-                name: sgMatch.name,
-                ...label ? { label } : sgMatch.label ? { label: sgMatch.label } : {},
-                ...sgMatch.type ? { type: sgMatch.type } : {},
-                targets: [...sgMatch.targets],
-              })
-            }
-          }
-        }
+  }
+  if (Array.isArray(linearData?.inputs)) {
+    for (const entry of linearData.inputs) {
+      if (!Array.isArray(entry) || (typeof entry[0] !== 'string' && typeof entry[0] !== 'number')) continue
+      const label = typeof entry[1] === 'string' ? entry[1].trim() : ''
+      const parts = String(entry[0]).split(':')
+      const name = parts.length > 1 ? parts.pop() : label
+      if (!name) continue
+      const id = parts.join(':')
+      const port = ports.get(id)?.find(p => p.name === name || p.label === name)
+      if (port?.targets.length) {
+        linearInputs.push({ ...port, ...label && { label } })
+        continue
+      }
+      const node = matchNode(id)
+      if (node === undefined) continue
+      const value = output[node]?.inputs[name]
+      if (value !== undefined && !Array.isArray(value)) {
+        linearInputs.push({ name, ...label && { label }, targets: [{ node, input: name }] })
       }
     }
   }
 
-  const subgraphInputs = [...provenanceEntries.values()].filter(e => e.targets.length > 0)
+  const subgraphInputs = [...ports.values()].flat().filter(e => e.targets.length > 0)
   return { graph: output, hints: { linearOutputs, linearInputs, subgraphInputs } }
 }
 

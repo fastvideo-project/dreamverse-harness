@@ -1,9 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { analyzeWorkflow, extractPromptFromPng, parseWorkflowUpload, parseWorkflowUploadWithHints } from '../src/analyze.ts'
-import { WorkflowStore } from '../src/store.ts'
+import { validateWorkflowBinding, WorkflowStore } from '../src/store.ts'
 import { convertUiWorkflowToApi } from '../src/ui-convert.ts'
 import { bindGraph, validateExtra } from '../src/workflow.ts'
 
@@ -592,4 +592,65 @@ describe('WorkflowStore persistence', () => {
     await store.delete('sdxl-custom')
     expect((await store.list()).map(w => w.id)).toEqual(['fasth3-v2'])
   })
+})
+
+it('validates user bindings before registration and drops empty optional fields', () => {
+  const binding = analyzeWorkflow(IMAGE_GRAPH, { id: 'sample' }).suggested
+  const targets = [{ node: '2', input: 'text' }]
+  const skill = { name: 'test-skill', description: 'Help', content: 'Try this' }
+  const validate = (patch: object) => validateWorkflowBinding({ ...binding, ...patch }, IMAGE_GRAPH)
+  expect(() => validateWorkflowBinding(null, IMAGE_GRAPH)).toThrow('JSON object')
+  for (const patch of [
+    { id: '../bad' }, { displayName: null }, { description: null }, { modality: 'text' }, { task: 'v2v' },
+    { output: {} }, { output: { node: 'absent', field: 'images' } }, { extra: [] },
+    ...[false, [1], [{ node: '9', input: 'text' }], [{ node: '2', input: 'missing' }]].map(prompt => ({ inputs: { prompt } })),
+    ...[false, [{}], [{ mediaType: 'image' }]].map(references => ({ inputs: { references } })),
+    ...[{ '!': {} }, { x: {} }, { x: { type: 'number' } }].map(extra => ({ extra })),
+    { frameSizes: { wide: { width: 2, height: 0 } } }, { numFramesByDurationSec: { 1: -1 } },
+    ...[null, {}, { ...skill, name: 'Bad Skill Name!' }, { ...skill, description: ' ' }, { ...skill, content: 1 }]
+      .map(promptSkill => ({ promptSkill })),
+  ]) expect(() => validate(patch), JSON.stringify(patch)).toThrow()
+  const inputs = { references: [{ mediaType: 'image', targets }] }
+  expect(validate({
+    inputs, modelId: ' example ', durationsSec: [1, -1, 'x'], defaultDurationSec: 1, sizeStep: 8, minReferences: 1,
+    promptSkill: skill, extra: {
+      x: { type: 'integer', required: true, default: 1, values: [1, 'x', null], min: 1, max: 2, targets },
+      other: { type: 'string', targets }, flag: { type: 'boolean', default: true, targets }, text: { type: 'string', default: '', targets },
+    },
+  })).toMatchObject({ inputs, modelId: 'example', promptSkill: skill, durationsSec: [1], extra: { x: { values: [1, 'x'] } } })
+  expect(validate({ inputs: null }).inputs).toEqual({})
+  const empty = validate({ inputs: { references: [], seed: [] }, frameSizes: {}, numFramesByDurationSec: {}, extra: {} })
+  expect(empty.inputs).toEqual({})
+  expect(empty.extra).toBeUndefined()
+})
+
+it('reads legacy pairs, ignores broken entries and keeps old data if replacement fails', async () => {
+  const root = tempDir()
+  const store = new WorkflowStore(root)
+  const binding = analyzeWorkflow(IMAGE_GRAPH, { id: 'legacy' }).suggested
+  for (const id of ['legacy', 'mismatch', 'broken']) {
+    mkdirSync(join(root, id))
+    writeFileSync(join(root, id, 'workflow.api.json'), JSON.stringify(IMAGE_GRAPH))
+    if (id !== 'broken') writeFileSync(join(root, id, 'manifest.json'), JSON.stringify(binding))
+  }
+  const original = await store.save(IMAGE_GRAPH, { ...binding, id: 'new' })
+  const edited = structuredClone(IMAGE_GRAPH)
+  edited['2'].inputs.text = 'a dog'
+  const updated = await store.save(edited, original.binding, { overwrite: true })
+  expect(updated.stamp).not.toBe(original.stamp)
+  // A directory blocking the rename must leave the previous pair intact.
+  const blocker = join(root, 'legacy', 'workflow.json')
+  mkdirSync(blocker)
+  await expect(store.save(edited, binding, { overwrite: true })).rejects.toThrow()
+  rmSync(blocker, { recursive: true })
+  expect((await store.list()).find(w => w.id === 'legacy')?.graph).toEqual(IMAGE_GRAPH)
+  const file = join(root, 'legacy', 'workflow.api.json')
+  await expect(new WorkflowStore(file).list()).rejects.toMatchObject({ code: 'ENOTDIR' })
+  expect((await store.list()).map(w => w.id)).toEqual(['fasth3-v2', 'legacy', 'new'])
+  await expect(store.delete('missing')).rejects.toThrow('does not exist')
+  await expect(store.delete('../')).rejects.toThrow('Invalid')
+  const disabled = new WorkflowStore()
+  expect(await disabled.list()).toHaveLength(1)
+  await expect(disabled.delete('new')).rejects.toThrow('not configured')
+  await expect(disabled.save(edited, binding)).rejects.toThrow('not configured')
 })

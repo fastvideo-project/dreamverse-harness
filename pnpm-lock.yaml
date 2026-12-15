@@ -7455,6 +7455,9 @@ importers:
 
   packages/dv/comfyui:
     dependencies:
+      '@deepseek-ai/dsh-skill':
+        specifier: workspace:*
+        version: link:../../skill/skill
       '@deepseek-ai/schemastery':
         specifier: link:../../../vendor/schemastery
         version: link:../../../vendor/schemastery
@@ -7476,6 +7479,9 @@ importers:
       '@dv/project':
         specifier: workspace:*
         version: link:../project
+      sharp:
+        specifier: ^0.35.3
+        version: 0.35.3(@types/node@22.20.0)
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: workspace:~

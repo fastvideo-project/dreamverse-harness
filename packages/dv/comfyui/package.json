@@ -4,18 +4,21 @@
   "private": true,
   "type": "module",
   "description": "DreamVerse provider for built-in and user-uploaded ComfyUI workflows (video, image t2i, audio t2a) on a configured worker.",
+  "files": ["src"],
   "exports": {
     ".": "./src/index.ts",
     "./types": "./src/types.ts",
     "./package.json": "./package.json"
   },
   "dependencies": {
+    "@deepseek-ai/dsh-skill": "workspace:*",
     "@dv/asset-pool": "workspace:*",
     "@dv/audio-generate": "workspace:*",
     "@dv/ffmpeg": "workspace:*",
     "@dv/image-generate": "workspace:*",
     "@dv/models": "workspace:*",
-    "@dv/project": "workspace:*"
+    "@dv/project": "workspace:*",
+    "sharp": "^0.35.3"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "workspace:~",

@@ -11,6 +11,7 @@
     { "path": "../../../vendor/schemastery" },
     { "path": "../../../vendor/loader" },
     { "path": "../../client/connection/tsconfig.host.json" },
+    { "path": "../../skill/skill" },
     { "path": "../asset-pool" },
     { "path": "../audio-generate" },
     { "path": "../ffmpeg" },

@@ -1,6 +1,6 @@
 /** Boot the shipped provider and replace only the external ComfyUI worker. */
 import { execFile } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { COMFYUI_ROUTES, type ComfyAnalyzeResult } from '@dv/comfyui'
+import { COMFYUI_ROUTES, WorkflowStore, type ComfyAnalyzeResult } from '@dv/comfyui'
 import { servesTask, type ModelEntry, type RenderRequest } from '@dv/models'
 import type { OperationToolValue, ProjectId, RecordId } from '@dv/project'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -160,10 +160,15 @@ function toolCaller(ctx: Bundle['ctx'], timeoutMs = 20_000) {
   }
 }
 
-async function bootComfyUi(): Promise<Bundle & { entry: ModelEntry<'t2v'>; routes: Map<string, ConnectionFetchRoute> }> {
+async function bootComfyUi(legacy = false): Promise<Bundle & { entry: ModelEntry<'t2v'>; routes: Map<string, ConnectionFetchRoute> }> {
   const home = mkdtempSync(join(tmpdir(), 'dv-comfyui-home-'))
   disposers.push(async () => { rmSync(home, { recursive: true, force: true }) })
   vi.stubEnv('DSH_HOME', home)
+  if (legacy) {
+    const dir = join(home, 'dreamverse-comfyui-workflows')
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'settings.json'), '{"baseUrl":""}')
+  }
   const routes = new Map<string, ConnectionFetchRoute>()
   const fakeConnection = {
     name: 'fake-connection',
@@ -358,7 +363,7 @@ describe('ComfyUI in the DreamVerse bundle', () => {
   })
 
   it.each([
-    ['rejected', 'Checkpoint is missing in node 105:6'], ['failed', 'CUDA out of memory'], ['no-output', 'did not save one MP4 at output node 92'],
+    ['rejected', 'Checkpoint is missing in node 105:6'], ['failed', 'CUDA out of memory'], ['no-output', 'did not save one video at output node 92'],
   ] as const)('reports %s renders without downloading another output', async (mode, failure) => {
     const fake = await fakeComfyUi(mode)
     const { entry } = await bootComfyUi()
@@ -501,3 +506,80 @@ it.skipIf(!realUrl)('renders built-in FastH3 V2 and dynamically uploaded t2i, t2
   expect(await ctx.dvFfmpeg.probe(ctx.dvAssetPool.path(i2vVideo))).toMatchObject({ width: 1344, height: 768, hasAudio: true })
   expect((await readFile(ctx.dvAssetPool.path(i2vFrame))).subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
 }, 600_000)
+
+it('uses live Cordis config, rejects invalid skills before saving and discards stale library reads', async () => {
+  const worker = await fakeComfyUi()
+  const { ctx, routes } = await bootComfyUi(true)
+  const provider = [...ctx.loader.entries()].find(row => row.options.id === 'dv-comfyui')!
+  const original = provider.options.config as Record<string, unknown>
+  const update = (patch: object) => provider.update({ config: { ...original, ...patch } })
+  const models = () => ctx.dvModels.list({ provider: 'comfyui' })
+  const call = async (route: keyof typeof COMFYUI_ROUTES, body?: object | string, status = 200) => {
+    const path = COMFYUI_ROUTES[route]
+    const response = await routes.get(path)!.fetch(new Request('http://localhost' + path, body === undefined ? {} : {
+      method: 'POST', body: body instanceof FormData || typeof body === 'string' ? body : Buffer.from(JSON.stringify(body)),
+    }))
+    const data: unknown = await response.json()
+    expect(response.status, JSON.stringify(data).slice(0, 200)).toBe(status)
+    return data
+  }
+  expect(await call('status')).toMatchObject({ reachable: true, deviceCount: 1 })
+  expect(await call('workflows')).toMatchObject({ baseUrl: worker.baseUrl })
+  for (const bad of ['{', [], {}, { baseUrl: 'file:///bad' }]) await call('status', bad, 400)
+  expect(await call('status', { baseUrl: '' })).toMatchObject({ configured: false })
+  const graph = { '1': { class_type: 'SaveImage', inputs: { filename_prefix: 'aaaa' } } }
+  const raw = JSON.stringify(graph)
+  const { suggested: binding } = await call('analyze', { raw, id: 'demo', displayName: 'Demo', baseUrl: '' }) as ComfyAnalyzeResult
+  const form = new FormData()
+  await call('analyze', form, 400)
+  form.set('file', new File([raw], 'custom.json'))
+  expect(await call('analyze', form)).toMatchObject({ suggested: { id: 'custom' } })
+  form.set('baseUrl', worker.baseUrl)
+  form.set('displayName', ' Demo ')
+  form.set('id', ' demo ')
+  expect(await call('analyze', form)).toMatchObject({ suggested: { id: 'demo' } })
+  const oversized = 'x'.repeat(16 * 1024 * 1024 + 1)
+  form.set('file', new File([oversized], 'big.json'))
+  await call('analyze', form, 400)
+  await call('analyze', { raw: oversized }, 400)
+  await call('workflows', { graph, binding: { ...binding,
+    promptSkill: { name: 'Bad Skill Name!', description: 'desc', content: 'text' } } }, 400)
+  expect(await call('workflows')).toMatchObject({ workflows: [{ id: 'fasth3-v2' }] })
+  expect(models()).toHaveLength(1)
+  await call('workflows', { graph, binding }, 201)
+  await call('workflows', { graph, binding }, 409)
+  const before = models().find(m => m.model === 'demo')
+  expect(before).toBeDefined()
+  graph['1'].inputs.filename_prefix = 'bbbb'
+  await call('workflows', { graph, binding, overwrite: true })
+  expect(models().find(m => m.model === 'demo')).not.toBe(before)
+  vi.spyOn(WorkflowStore.prototype, 'delete').mockRejectedValueOnce('storage offline')
+  expect(await call('deleteWorkflow', { id: 'demo' }, 400)).toEqual({ error: 'storage offline' })
+  vi.restoreAllMocks()
+  await call('deleteWorkflow', {}, 400)
+  await call('deleteWorkflow', { id: 'missing' }, 404)
+
+  const held = Promise.withResolvers<Awaited<ReturnType<WorkflowStore['list']>>>()
+  const list = vi.spyOn(WorkflowStore.prototype, 'list').mockReturnValueOnce(held.promise)
+  try {
+    await update({ disabledWorkflows: ['demo'] })
+    expect(list).toHaveBeenCalled()
+    await update({ disabledWorkflows: ['fasth3-v2'] })
+    await vi.waitFor(() => { expect(models().map(m => m.model)).toEqual(['demo']) })
+  } finally {
+    list.mockRestore()
+    held.resolve([])
+  }
+  expect(await call('workflows')).toMatchObject({ disabledWorkflows: ['fasth3-v2'] })
+  expect(models().map(m => m.model)).toEqual(['demo'])
+  await update({ baseUrl: '' })
+  await vi.waitFor(() => { expect(models()).toEqual([]) })
+  expect(await call('workflows')).toMatchObject({ baseUrl: null })
+  await update({ baseUrl: worker.baseUrl })
+  await vi.waitFor(() => { expect(models()).toHaveLength(2) })
+  await worker.close()
+  expect(await call('status')).toMatchObject({ reachable: false })
+  expect(await call('analyze', graph)).toMatchObject({ graph })
+  await provider.fiber!.dispose()
+  expect(models()).toEqual([])
+})

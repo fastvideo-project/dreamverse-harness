@@ -347,6 +347,7 @@
       "@dv/hardware/types": ["./packages/dv/hardware/src/types.ts"],
       "@dv/comfyui": ["./packages/dv/comfyui/src/index.ts"],
       "@dv/comfyui/types": ["./packages/dv/comfyui/src/types.ts"],
+      "@dv/ui-comfyui": ["./packages/dv/ui-comfyui/src/index.ts"],
       "@dv/fastvideo": ["./packages/dv/fastvideo/src/index.ts"],
       "@dv/fastvideo-generation-client": ["./packages/dv/fastvideo-generation-client/src/index.ts"],
       "@dv/ffmpeg": ["./packages/dv/ffmpeg/src/index.ts"],

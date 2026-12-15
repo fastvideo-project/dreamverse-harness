@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "ComfyUI worker and custom workflow management in DreamVerse Settings.",
+  "files": ["src/index.ts", "lib/client.js", "lib/types/**/*.d.ts"],
   "exports": {
     ".": "./src/index.ts",
     "./client": {

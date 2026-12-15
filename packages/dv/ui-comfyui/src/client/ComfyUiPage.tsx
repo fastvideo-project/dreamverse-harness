@@ -1,8 +1,9 @@
 /** Configure a ComfyUI worker URL and upload/manage custom ComfyUI workflows that register directly in the composer. */
-import { useEffect, useRef, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react'
+import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
-  AnalyzedInputCandidate, ComfyAnalyzeResult, ComfyGraph, ComfyModality, ComfySettings, ComfyStatus,
+  AnalyzedInputCandidate, ComfyAnalyzeResult, ComfyGraph, ComfySettings, ComfyStatus,
   ComfyWorkflowSummary, ExtraParamBinding, NodeInputTarget, WorkflowBinding,
 } from '@dv/comfyui/types'
 import { useText } from '@dv/ui-kit/locale.ts'
@@ -17,20 +18,14 @@ export interface ComfyWorkflowListResponse {
 export interface ComfyUiApi {
   status(this: void, baseUrl?: string): Promise<ComfyStatus>
   list(this: void): Promise<ComfyWorkflowListResponse>
-  saveSettings(this: void, patch: Partial<ComfySettings>): Promise<{ baseUrl: string; disabledWorkflows: string[] }>
   analyze(this: void, file: File, baseUrl?: string): Promise<ComfyAnalyzeResult>
-  save(this: void, graph: ComfyGraph, binding: WorkflowBinding, overwrite?: boolean): Promise<ComfyWorkflowSummary>
+  save(this: void, graph: ComfyGraph, binding: WorkflowBinding): Promise<ComfyWorkflowSummary>
   remove(this: void, id: string): Promise<void>
 }
 
 export interface ComfyUiPageProps {
   api: ComfyUiApi
-}
-
-const MODALITY_LABELS: Readonly<Record<ComfyModality, { zh: string; en: string }>> = {
-  video: { zh: '视频', en: 'Video' },
-  image: { zh: '图片', en: 'Image' },
-  audio: { zh: '音频', en: 'Audio' },
+  form: ConfigForm<ComfySettings>
 }
 
 function targetKey(target?: NodeInputTarget): string {
@@ -40,7 +35,6 @@ function targetKey(target?: NodeInputTarget): string {
 function parseTargetKey(value: string): NodeInputTarget[] | undefined {
   if (!value) return undefined
   const idx = value.indexOf('::')
-  if (idx < 0) return undefined
   return [{ node: value.slice(0, idx), input: value.slice(idx + 2) }]
 }
 
@@ -48,75 +42,76 @@ function extraParamKey(candidate: AnalyzedInputCandidate): string {
   return `${candidate.input}_${candidate.node}`.toLowerCase().replace(/[^a-z0-9_]+/gu, '_')
 }
 
-export function ComfyUiPage({ api }: ComfyUiPageProps) {
+interface Draft {
+  analyzed: ComfyAnalyzeResult
+  binding: WorkflowBinding
+}
+
+export function ComfyUiPage({ api, form }: ComfyUiPageProps) {
   const text = useText()
-  const [urlInput, setUrlInput] = useState('')
+  const settings = useSyncExternalStore(useCallback(listener => form.subscribe(listener), [form]),
+    useCallback(() => form.getSnapshot(), [form]))
+  const [editedUrl, setUrlInput] = useState<string>()
+  const disabledSet = new Set(settings.value?.disabledWorkflows)
+  const writable = settings.status === 'ready' && settings.writable
+  const modality = { video: text('视频', 'Video'), image: text('图片', 'Image'), audio: text('音频', 'Audio') }
   const [status, setStatus] = useState<ComfyStatus | null>(null)
+  const urlInput = editedUrl ?? settings.value?.baseUrl ?? status?.baseUrl ?? ''
   const [workflows, setWorkflows] = useState<ComfyWorkflowSummary[]>([])
-  const [disabledWorkflows, setDisabledWorkflows] = useState<string[]>([])
-  const [draft, setDraft] = useState<{ analyzed: ComfyAnalyzeResult; binding: WorkflowBinding } | null>(null)
+  const [draft, setDraft] = useState<Draft | null>(null)
   const [dragging, setDragging] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
-  const disabledSet = new Set(disabledWorkflows)
-
-  const applyList = (res: ComfyWorkflowListResponse): void => {
-    setWorkflows(res.workflows)
-    setDisabledWorkflows(res.disabledWorkflows ?? res.workflows.filter(w => !w.enabled).map(w => w.id))
-    if (res.baseUrl !== null) setUrlInput(res.baseUrl)
-  }
+  const errorText = (err: unknown) => err instanceof Error ? err.message : text('ComfyUI 请求失败。', 'ComfyUI request failed.')
 
   useEffect(() => {
     let active = true
-    void Promise.all([api.status(), api.list()]).then(
-      ([nextStatus, listRes]) => {
-        if (!active) return
-        setStatus(nextStatus)
-        setWorkflows(listRes.workflows)
-        setDisabledWorkflows(listRes.disabledWorkflows ?? listRes.workflows.filter(w => !w.enabled).map(w => w.id))
-        setUrlInput(listRes.baseUrl ?? nextStatus.baseUrl ?? '')
-      },
-      (err: unknown) => {
-        if (!active) return
-        setError(err instanceof Error ? err.message : 'Could not load ComfyUI status.')
-      },
-    )
+    void Promise.all([api.status(), api.list()]).then(([next, list]) => {
+      if (!active) return
+      setStatus(next)
+      setWorkflows(list.workflows)
+    }, (err: unknown) => { if (active) setError(errorText(err)) })
     return () => { active = false }
   }, [api])
 
-  const saveWorker = async (): Promise<void> => {
-    setPending(true); setError(null); setNotice('')
+  const run = async (action: () => Promise<void>): Promise<void> => {
+    setPending(true)
+    setError(null)
+    setNotice('')
     try {
-      const trimmed = urlInput.trim()
-      const checked = await api.status(trimmed)
-      setStatus(checked)
-      await api.saveSettings({ baseUrl: trimmed })
-      applyList(await api.list())
-      if (trimmed === '') setNotice(text('已断开 ComfyUI 工作节点。', 'ComfyUI worker disconnected.'))
-      else if (checked.reachable) setNotice(text('已保存并连接到 ComfyUI 工作节点。', 'Saved and connected to ComfyUI worker.'))
-      else setError(checked.error ?? text('已保存地址，但工作节点当前不可达。', 'Saved URL, but the worker is currently unreachable.'))
+      await action()
     } catch (err) {
-      setError(err instanceof Error ? err.message : text('无法保存 ComfyUI 地址。', 'Could not save ComfyUI URL.'))
+      setError(errorText(err))
     } finally {
       setPending(false)
     }
   }
 
-  const handleUpload = async (file: File | undefined): Promise<void> => {
-    if (file === undefined) return
-    setPending(true); setError(null); setNotice('')
-    try {
-      const analyzed = await api.analyze(file, urlInput.trim() || undefined)
-      setDraft({ analyzed, binding: analyzed.suggested })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : text('无法解析工作流文件。', 'Could not analyze workflow file.'))
-    } finally {
-      setPending(false)
+  const saveSetting = async (field: string, value: string | string[]) => {
+    if (!await form.mutate([{ op: 'set', path: [field], value }], settings.revision)) {
+      throw new Error(text('无法保存 ComfyUI 设置，请重试。', 'Could not save ComfyUI settings. Try again.'))
     }
   }
+
+  const saveWorker = () => run(async () => {
+    const trimmed = urlInput.trim()
+    const checked = await api.status(trimmed)
+    await saveSetting('baseUrl', trimmed)
+    setStatus(checked)
+    setUrlInput(undefined)
+    if (!trimmed) setNotice(text('已断开 ComfyUI 工作节点。', 'ComfyUI worker disconnected.'))
+    else if (checked.reachable) setNotice(text('已保存并连接到 ComfyUI 工作节点。', 'Saved and connected to ComfyUI worker.'))
+    else setError(checked.error ?? text('已保存地址，但工作节点当前不可达。', 'Saved URL, but the worker is currently unreachable.'))
+  })
+
+  const handleUpload = (file?: File) => run(async () => {
+    if (!file) return
+    const analyzed = await api.analyze(file, urlInput.trim() || undefined)
+    setDraft({ analyzed, binding: analyzed.suggested })
+  })
 
   const onDragOver = (event: DragEvent<HTMLElement>): void => {
     event.preventDefault()
@@ -136,92 +131,63 @@ export function ComfyUiPage({ api }: ComfyUiPageProps) {
     void handleUpload(file)
   }
 
-  const updateDraftBinding = (patch: Partial<WorkflowBinding>): void => {
-    setDraft(current => current === null ? null : { ...current, binding: { ...current.binding, ...patch } })
+  const updateDraftBinding = (current: Draft, patch: Partial<WorkflowBinding>): void => {
+    setDraft({ ...current, binding: { ...current.binding, ...patch } })
   }
 
-  const toggleExtraInput = (candidate: AnalyzedInputCandidate): void => {
-    setDraft((current) => {
-      if (current === null) return null
-      const entries = Object.entries(current.binding.extra ?? {})
-      const existingKey = entries.find(([, spec]) =>
-        spec.targets.some(t => t.node === candidate.node && t.input === candidate.input))?.[0]
-      const nextExtra: Record<string, ExtraParamBinding> = existingKey !== undefined
-        ? Object.fromEntries(entries.filter(([k]) => k !== existingKey))
-        : {
-          ...current.binding.extra,
-          [extraParamKey(candidate)]: {
-            type: candidate.valueType,
-            description: `${candidate.title ?? candidate.classType} · ${candidate.input}`,
-            default: candidate.currentValue as string | number | boolean,
-            ...candidate.options === undefined ? {} : { values: candidate.options },
-            ...candidate.min === undefined ? {} : { min: candidate.min },
-            ...candidate.max === undefined ? {} : { max: candidate.max },
-            targets: [{ node: candidate.node, input: candidate.input }],
-          },
-        }
-      const { extra: _removed, ...rest } = current.binding
-      const nextBinding: WorkflowBinding = Object.keys(nextExtra).length > 0 ? { ...rest, extra: nextExtra } : rest
-      return { ...current, binding: nextBinding }
-    })
+  const toggleExtraInput = (current: Draft, candidate: AnalyzedInputCandidate): void => {
+    const entries = Object.entries(current.binding.extra ?? {})
+    const existingKey = entries.find(([, spec]) =>
+      spec.targets.some(t => t.node === candidate.node && t.input === candidate.input))?.[0]
+    const nextExtra: Record<string, ExtraParamBinding> = existingKey !== undefined
+      ? Object.fromEntries(entries.filter(([k]) => k !== existingKey))
+      : {
+        ...current.binding.extra,
+        [extraParamKey(candidate)]: {
+          type: candidate.valueType,
+          description: `${candidate.title ?? candidate.classType} · ${candidate.input}`,
+          default: candidate.currentValue as string | number | boolean,
+          ...candidate.options === undefined ? {} : { values: candidate.options },
+          ...candidate.min === undefined ? {} : { min: candidate.min },
+          ...candidate.max === undefined ? {} : { max: candidate.max },
+          targets: [{ node: candidate.node, input: candidate.input }],
+        },
+      }
+    updateDraftBinding(current, { extra: nextExtra })
   }
 
-  const saveDraft = async (): Promise<void> => {
-    if (draft === null) return
-    setPending(true); setError(null); setNotice('')
-    try {
-      const saved = await api.save(draft.analyzed.graph, draft.binding)
-      setDraft(null)
-      applyList(await api.list())
-      setNotice(text(`已添加工作流“${saved.displayName}”到聊天选择器。`, `Added "${saved.displayName}" to the chat model picker.`))
-    } catch (err) {
-      setError(err instanceof Error ? err.message : text('无法保存工作流。', 'Could not save workflow.'))
-    } finally {
-      setPending(false)
-    }
-  }
+  const saveDraft = (current: Draft) => run(async () => {
+    const saved = await api.save(current.analyzed.graph, current.binding)
+    setDraft(null)
+    setWorkflows((await api.list()).workflows)
+    setNotice(text(`已添加工作流“${saved.displayName}”到聊天选择器。`, `Added "${saved.displayName}" to the chat model picker.`))
+  })
 
-  const toggleEnabled = async (workflow: ComfyWorkflowSummary): Promise<void> => {
-    setPending(true); setError(null); setNotice('')
-    try {
-      const nextDisabled = disabledSet.has(workflow.id)
-        ? [...disabledSet].filter(id => id !== workflow.id)
-        : [...disabledSet, workflow.id]
-      await api.saveSettings({ disabledWorkflows: nextDisabled })
-      applyList(await api.list())
-    } catch (err) {
-      setError(err instanceof Error ? err.message : text('无法更新工作流开关。', 'Could not update workflow setting.'))
-    } finally {
-      setPending(false)
-    }
-  }
+  const toggleEnabled = ({ id }: ComfyWorkflowSummary) => run(async () => {
+    if (disabledSet.has(id)) disabledSet.delete(id)
+    else disabledSet.add(id)
+    await saveSetting('disabledWorkflows', [...disabledSet])
+  })
 
-  const deleteWorkflow = async (workflow: ComfyWorkflowSummary): Promise<void> => {
-    setPending(true); setError(null); setNotice('')
-    try {
-      await api.remove(workflow.id)
-      applyList(await api.list())
-      setNotice(text(`已删除工作流“${workflow.displayName}”。`, `Deleted "${workflow.displayName}".`))
-    } catch (err) {
-      setError(err instanceof Error ? err.message : text('无法删除工作流。', 'Could not delete workflow.'))
-    } finally {
-      setPending(false)
-    }
-  }
+  const deleteWorkflow = (workflow: ComfyWorkflowSummary) => run(async () => {
+    await api.remove(workflow.id)
+    setWorkflows((await api.list()).workflows)
+    setNotice(text(`已删除工作流“${workflow.displayName}”。`, `Deleted "${workflow.displayName}".`))
+  })
 
   const userWorkflows = workflows.filter(w => !w.builtIn)
   const builtInWorkflows = workflows.filter(w => w.builtIn)
 
   const renderRow = (workflow: ComfyWorkflowSummary) => {
-    const enabled = !disabledSet.has(workflow.id)
+    const enabled = settings.value ? !disabledSet.has(workflow.id) : workflow.enabled
     return <li key={workflow.id} className={css.item}>
       <div className={css.itemInfo}>
         <strong>{workflow.displayName}</strong>
-        <p className={css.meta}>{workflow.modality}/{workflow.task}/comfyui/{workflow.id}</p>
+        <p className={css.meta}>{[workflow.modality, workflow.task, 'comfyui', workflow.id].join('/')}</p>
         <p>{workflow.description}</p>
       </div>
       <div className={css.actions}>
-        <Button variant="outline" disabled={pending} onClick={() => { void toggleEnabled(workflow) }}>
+        <Button variant="outline" disabled={pending || !writable} onClick={() => { void toggleEnabled(workflow) }}>
           {enabled ? text('停用', 'Disable') : text('启用', 'Enable')}
         </Button>
         {workflow.builtIn ? null : (
@@ -242,10 +208,10 @@ export function ComfyUiPage({ api }: ComfyUiPageProps) {
       )}</p>
     </header>
 
-    <fieldset disabled={pending} className={css.fields}>
+    <fieldset disabled={pending || !writable} className={css.fields}>
       <label>
         {text('ComfyUI 工作节点地址', 'ComfyUI worker URL')}
-        <Input type="url" placeholder="http://127.0.0.1:8188" value={urlInput}
+        <Input type="url" placeholder={text('例如 http://127.0.0.1:8188', 'e.g. http://127.0.0.1:8188')} value={urlInput}
           onChange={(event) => { setUrlInput(event.target.value) }} />
       </label>
       <div className={css.row}>
@@ -259,6 +225,9 @@ export function ComfyUiPage({ api }: ComfyUiPageProps) {
         ) : null}
       </div>
     </fieldset>
+    {settings.status === 'unavailable'
+      ? <p>{text('当前连接无法编辑 ComfyUI 设置。', 'ComfyUI settings are read-only on this connection.')}</p>
+      : null}
 
     <div className={css.card}>
       <h3>{text('导入工作流', 'Import workflow')}</h3>
@@ -305,7 +274,7 @@ export function ComfyUiPage({ api }: ComfyUiPageProps) {
         )}
         <div className={css.badges} aria-label={text('检测到的工作流类型', 'Detected workflow type')}>
           <span className={css.badge}>
-            {`${text('类型', 'Modality')}: ${text(MODALITY_LABELS[draft.binding.modality].zh, MODALITY_LABELS[draft.binding.modality].en)}`}
+            {`${text('类型', 'Modality')}: ${modality[draft.binding.modality]}`}
           </span>
           <span className={css.badge}>
             {`${text('任务', 'Task')}: ${draft.binding.task}`}
@@ -320,12 +289,12 @@ export function ComfyUiPage({ api }: ComfyUiPageProps) {
         <label>
           {text('显示名称', 'Display name')}
           <Input value={draft.binding.displayName}
-            onChange={(event) => { updateDraftBinding({ displayName: event.target.value }) }} />
+            onChange={(event) => { updateDraftBinding(draft, { displayName: event.target.value }) }} />
         </label>
         <label>
           {text('模型说明（提供给智能体）', 'Description (shown to the agent)')}
           <Input value={draft.binding.description}
-            onChange={(event) => { updateDraftBinding({ description: event.target.value }) }} />
+            onChange={(event) => { updateDraftBinding(draft, { description: event.target.value }) }} />
         </label>
 
         <details className={css.advanced} open={draft.analyzed.warnings.length > 0}>
@@ -334,21 +303,17 @@ export function ComfyUiPage({ api }: ComfyUiPageProps) {
             <label>
               {text('工作流 ID（模型别名）', 'Workflow ID (model alias)')}
               <Input value={draft.binding.id}
-                onChange={(event) => { updateDraftBinding({ id: event.target.value }) }} />
+                onChange={(event) => { updateDraftBinding(draft, { id: event.target.value }) }} />
             </label>
             <label>
               {text('输出节点', 'Output node')}
               <select className={css.select} value={`${draft.binding.output.node}::${draft.binding.output.field}`}
                 onChange={(event) => {
-                  const [node, field] = event.target.value.split('::')
-                  if (node && field) {
-                    const matched = draft.analyzed.availableOutputs.find(o => o.node === node && o.field === field)
-                    const nextModality = matched?.modality ?? draft.binding.modality
-                    const nextTask = nextModality === draft.binding.modality
-                      ? draft.binding.task
-                      : nextModality === 'video' ? 't2v' : nextModality === 'image' ? 't2i' : 't2a'
-                    updateDraftBinding({ output: { node, field }, modality: nextModality, task: nextTask })
-                  }
+                  const out = draft.analyzed.availableOutputs[event.target.selectedIndex]
+                  if (!out) return
+                  const task = out.modality === draft.binding.modality ? draft.binding.task
+                    : out.modality === 'video' ? 't2v' : out.modality === 'image' ? 't2i' : 't2a'
+                  updateDraftBinding(draft, { output: { node: out.node, field: out.field }, modality: out.modality, task })
                 }}>
                 {draft.analyzed.availableOutputs.length > 0
                   ? draft.analyzed.availableOutputs.map(out => (
@@ -367,7 +332,7 @@ export function ComfyUiPage({ api }: ComfyUiPageProps) {
                 onChange={(event) => {
                   const parsed = parseTargetKey(event.target.value)
                   const { prompt: _prev, ...restInputs } = draft.binding.inputs
-                  updateDraftBinding({ inputs: parsed === undefined ? restInputs : { ...restInputs, prompt: parsed } })
+                  updateDraftBinding(draft, { inputs: parsed === undefined ? restInputs : { ...restInputs, prompt: parsed } })
                 }}>
                 <option value="">{text('无', 'None')}</option>
                 {draft.analyzed.availableInputs.filter(i => i.valueType === 'string').map(input => (
@@ -383,7 +348,7 @@ export function ComfyUiPage({ api }: ComfyUiPageProps) {
                 onChange={(event) => {
                   const parsed = parseTargetKey(event.target.value)
                   const { seed: _prev, ...restInputs } = draft.binding.inputs
-                  updateDraftBinding({ inputs: parsed === undefined ? restInputs : { ...restInputs, seed: parsed } })
+                  updateDraftBinding(draft, { inputs: parsed === undefined ? restInputs : { ...restInputs, seed: parsed } })
                 }}>
                 <option value="">{text('无', 'None')}</option>
                 {draft.analyzed.availableInputs.filter(i => i.valueType === 'integer' || i.valueType === 'number').map(input => (
@@ -401,7 +366,7 @@ export function ComfyUiPage({ api }: ComfyUiPageProps) {
                     const checked = Object.values(draft.binding.extra ?? {}).some(spec =>
                       spec.targets.some(t => t.node === candidate.node && t.input === candidate.input))
                     return <label key={`${candidate.node}::${candidate.input}`} className={css.extraRow}>
-                      <input type="checkbox" checked={checked} onChange={() => { toggleExtraInput(candidate) }} />
+                      <input type="checkbox" checked={checked} onChange={() => { toggleExtraInput(draft, candidate) }} />
                       <span>{`${candidate.node} · ${candidate.title ?? candidate.classType}.${candidate.input} (${candidate.valueType})`}</span>
                     </label>
                   })}
@@ -412,7 +377,7 @@ export function ComfyUiPage({ api }: ComfyUiPageProps) {
         </details>
 
         <div className={css.row}>
-          <Button variant="primary" disabled={pending} onClick={() => { void saveDraft() }}>
+          <Button variant="primary" disabled={pending} onClick={() => { void saveDraft(draft) }}>
             {text('保存并添加到聊天选择器', 'Save and add to composer')}
           </Button>
           <Button variant="outline" disabled={pending} onClick={() => { setDraft(null) }}>
