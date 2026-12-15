@@ -14,6 +14,11 @@ function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
+function withTimeout(ms: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(ms)
+  return signal ? AbortSignal.any([signal, timeout]) : timeout
+}
+
 function compactDetail(text: string): string {
   // Trim ComfyUI's giant "not in [ ...200 filenames... ]" combo dump so validation errors stay readable.
   return text.replace(/\s+not in \[[\s\S]*$/u, ' not in [installed options]')
@@ -142,10 +147,16 @@ export class ComfyClient {
     return this.base.href
   }
 
-  private async send(route: string, signal: AbortSignal, body?: unknown): Promise<Response> {
-    const init: RequestInit = { signal, redirect: 'error', ...(body === undefined ? {} : {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-    }) }
+  private async send(route: string, signal: AbortSignal, body?: object): Promise<Response> {
+    const init: RequestInit = { signal, redirect: 'error' }
+    if (body !== undefined) {
+      init.method = 'POST'
+      if (body instanceof FormData) init.body = body
+      else {
+        init.headers = { 'content-type': 'application/json' }
+        init.body = JSON.stringify(body)
+      }
+    }
     const response = await fetch(new URL(route, this.base), init).catch((error: unknown) => {
       signal.throwIfAborted()
       throw new Error(`ComfyUI at ${this.base.href} could not be reached (${route}).`, { cause: error })
@@ -162,30 +173,19 @@ export class ComfyClient {
    * Concurrent calls (such as `dvModels.catalog()` refreshing N workflows in parallel) share one in-flight request.
    * @throws Error when the endpoint is unreachable or does not answer like ComfyUI.
    */
-  async checkReady(options?: { fresh?: boolean | undefined; signal?: AbortSignal | undefined }): Promise<{ deviceCount: number }> {
-    if (options?.fresh !== true && options?.signal === undefined && this.readyFlight !== null) {
-      return await this.readyFlight
+  checkReady(options?: { fresh?: boolean; signal?: AbortSignal | undefined }): Promise<{ deviceCount: number }> {
+    if (options?.fresh || options?.signal) return this.readStatus(options.signal)
+    this.readyFlight ??= this.readStatus().finally(() => { this.readyFlight = null })
+    return this.readyFlight
+  }
+
+  private async readStatus(signal?: AbortSignal): Promise<{ deviceCount: number }> {
+    const response = await this.send('system_stats', withTimeout(this.options.requestTimeoutMs, signal))
+    const data = object(await response.json())
+    if (object(data?.system) === undefined || !Array.isArray(data?.devices)) {
+      throw new Error('ComfyUI returned an invalid system status.')
     }
-    const run = async (): Promise<{ deviceCount: number }> => {
-      const timeout = AbortSignal.timeout(this.options.requestTimeoutMs)
-      const signal = options?.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
-      const response = await this.send('system_stats', signal)
-      const data = object(await response.json())
-      if (object(data?.system) === undefined || !Array.isArray(data?.devices)) {
-        throw new Error('ComfyUI returned an invalid system status.')
-      }
-      return { deviceCount: data.devices.length }
-    }
-    const flight = run()
-    if (options?.fresh !== true && options?.signal === undefined) {
-      this.readyFlight = flight
-      try {
-        return await flight
-      } finally {
-        this.readyFlight = null
-      }
-    }
-    return await flight
+    return { deviceCount: data.devices.length }
   }
 
   /**
@@ -193,9 +193,7 @@ export class ComfyClient {
    * @param signal - optional abort signal.
    */
   async objectInfo(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const timeout = AbortSignal.timeout(this.options.objectInfoTimeoutMs)
-    const run = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
-    const response = await this.send('object_info', run)
+    const response = await this.send('object_info', withTimeout(this.options.objectInfoTimeoutMs, signal))
     const data = object(await response.json())
     if (data === undefined) throw new Error('ComfyUI returned invalid object_info.')
     return data
@@ -206,11 +204,8 @@ export class ComfyClient {
    * Returns `{}` on 404 or older ComfyUI workers so callers can always treat it as optional.
    */
   async nodeReplacements(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const timeout = AbortSignal.timeout(this.options.requestTimeoutMs)
-    const run = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
     try {
-      const response = await fetch(new URL('node_replacements', this.base), { signal: run, redirect: 'error' })
-      if (!response.ok) return {}
+      const response = await this.send('node_replacements', withTimeout(this.options.requestTimeoutMs, signal))
       return object(await response.json()) ?? {}
     } catch {
       return {}
@@ -223,28 +218,15 @@ export class ComfyClient {
    * @returns the path relative to ComfyUI's input directory (e.g. `dreamverse/<hash>.png`).
    */
   async uploadInput(bytes: Uint8Array, ext: string, mime: string, signal?: AbortSignal): Promise<string> {
-    const timeout = AbortSignal.timeout(this.options.requestTimeoutMs * 3)
-    const run = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
     const cleanExt = ext.replace(/[^a-z0-9]/giu, '').toLowerCase() || 'bin'
     const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 24)
     const filename = `${digest}.${cleanExt}`
     const form = new FormData()
-    const payload = new Uint8Array(bytes.byteLength)
-    payload.set(bytes)
-    form.append('image', new Blob([payload], { type: mime || 'application/octet-stream' }), filename)
+    form.append('image', new Blob([new Uint8Array(bytes)], { type: mime || 'application/octet-stream' }), filename)
     form.append('type', 'input')
     form.append('subfolder', 'dreamverse')
     form.append('overwrite', 'true')
-    const response = await fetch(new URL('upload/image', this.base), {
-      method: 'POST', body: form, signal: run, redirect: 'error',
-    }).catch((error: unknown) => {
-      run.throwIfAborted()
-      throw new Error(`ComfyUI at ${this.base.href} could not be reached (upload/image).`, { cause: error })
-    })
-    if (!response.ok) {
-      const message = rejection(await response.text()).trim().slice(0, 1_000)
-      throw new Error(`ComfyUI upload/image returned HTTP ${response.status}${message ? `: ${message}` : '.'}`)
-    }
+    const response = await this.send('upload/image', withTimeout(this.options.requestTimeoutMs * 3, signal), form)
     const data = object(await response.json())
     const name = typeof data?.name === 'string' && data.name.length > 0 ? data.name : filename
     const subfolder = typeof data?.subfolder === 'string' ? data.subfolder : 'dreamverse'
@@ -261,8 +243,7 @@ export class ComfyClient {
   async renderArtifact(
     graph: unknown, output: { node: string; field: string }, modality: ComfyModality, signal?: AbortSignal,
   ): Promise<DownloadedOutput> {
-    const deadline = AbortSignal.timeout(this.options.jobTimeoutMs)
-    const run = signal === undefined ? deadline : AbortSignal.any([signal, deadline])
+    const run = withTimeout(this.options.jobTimeoutMs, signal)
     run.throwIfAborted()
     // ComfyUI 0.36 accepts client-generated job IDs. Keep the ID even if the submit response is lost during abort.
     const id = randomUUID()
@@ -313,17 +294,6 @@ export class ComfyClient {
       }
       throw error
     }
-  }
-
-  /**
-   * Download the original video or animation. The model entry converts it to MP4.
-   * @param graph - the bound graph in ComfyUI's API format.
-   * @param output - the node and history field that describe its saved output.
-   * @param signal - cancels only this render's job.
-   * @returns the downloaded video bytes.
-   */
-  async render(graph: unknown, output: { node: string; field: string }, signal?: AbortSignal): Promise<Buffer> {
-    return (await this.renderArtifact(graph, output, 'video', signal)).bytes
   }
 
   private async waitForOutput(

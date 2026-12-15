@@ -90,7 +90,7 @@ type ResolvedSource =
 const SKIP_TYPES = new Set(['Note', 'MarkdownNote', 'Reroute', 'PrimitiveNode'])
 const CONTROL_AFTER_GENERATE_VALUES = new Set(['fixed', 'increment', 'decrement', 'randomize'])
 const UPLOAD_SENTINELS = new Set(['image', 'audio', 'video'])
-const WIDGET_TYPES = new Set(['INT', 'FLOAT', 'STRING', 'BOOLEAN', 'COMBO', 'COMFY_DYNAMICCOMBO_V3'])
+const WIDGET_TYPES = new Set(['INT', 'FLOAT', 'STRING', 'BOOLEAN', 'COLOR', 'COMBO', 'COMFY_DYNAMICCOMBO_V3'])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -164,9 +164,10 @@ function readWidgetInputs(
   for (const [rawName, def] of entries) {
     if (!Array.isArray(def)) continue
     const opts = isRecord(def[1]) ? def[1] : undefined
-    // Socket-only inputs have no saved widget. Union sockets can declare a concrete widget type.
+    // Socket-only inputs consume no widget. Explicit widget types include custom controls such as Painter.
     const kind: unknown = opts?.widgetType ?? def[0]
-    if (opts?.forceInput === true || !(Array.isArray(kind) || (typeof kind === 'string' && WIDGET_TYPES.has(kind)))) continue
+    const widget = typeof opts?.widgetType === 'string' || Array.isArray(kind) || (typeof kind === 'string' && WIDGET_TYPES.has(kind))
+    if (opts?.forceInput === true || !widget) continue
     const fullName = prefix ? `${prefix}.${rawName}` : rawName
     const pos = state.cursor++
     const val = state.named && Object.hasOwn(state.named, fullName)

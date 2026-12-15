@@ -22,7 +22,7 @@ export { analyzeWorkflow, extractPromptFromPng, parseWorkflowUpload, parseWorkfl
 export { ComfyClient } from './client.ts'
 export { builtInWorkflows, validateWorkflowBinding, WorkflowStore, WORKFLOW_ID_PATTERN, type StoredWorkflow } from './store.ts'
 export { convertUiWorkflowToApi, convertUiWorkflowWithHints, isUiWorkflow, type UiConversionHints, type UiExposedInput } from './ui-convert.ts'
-export { audioRequestProblems, bindGraph, bindWorkflow, buildModelEntry, imageRequestProblems, validateExtra, videoModelFacts, videoRequestProblems } from './workflow.ts'
+export { audioRequestProblems, bindGraph, buildModelEntry, imageRequestProblems, validateExtra, videoModelFacts, videoRequestProblems } from './workflow.ts'
 
 const MAX_UPLOAD_BYTES = 16 * 1024 * 1024
 
@@ -162,12 +162,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
             if (!(file instanceof File)) return jsonResponse({ error: 'Upload a workflow JSON or ComfyUI PNG in the "file" field.' }, 400)
             if (file.size > MAX_UPLOAD_BYTES) return jsonResponse({ error: 'Workflow file exceeds the 16 MB limit.' }, 400)
             filename = file.name
-            const rawDisplay = form.get('displayName')
-            const rawId = form.get('id')
-            const rawBase = form.get('baseUrl')
-            if (typeof rawDisplay === 'string' && rawDisplay.trim()) displayName = rawDisplay.trim()
-            if (typeof rawId === 'string' && rawId.trim()) id = rawId.trim()
-            if (typeof rawBase === 'string' && rawBase.trim()) overrideUrl = rawBase.trim()
+            const field = (name: string) => {
+              const value = form.get(name)
+              return (typeof value === 'string' && value.trim()) || undefined
+            }
+            displayName = field('displayName')
+            id = field('id')
+            overrideUrl = field('baseUrl')
             rawUploadBytes = new Uint8Array(await file.arrayBuffer())
           } else {
             const body = await readJsonBody(request)
@@ -185,20 +186,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           if (targetUrl) {
             try {
               const worker = new ComfyClient(targetUrl, config)
-              const [info, replacements] = await Promise.all([
-                worker.objectInfo(request.signal),
-                worker.nodeReplacements(request.signal),
+              ;[objectInfo, nodeReplacements] = await Promise.all([
+                worker.objectInfo(request.signal), worker.nodeReplacements(request.signal),
               ])
-              objectInfo = info
-              nodeReplacements = replacements
             } catch {
               // Worker offline or unreachable during import: API JSON/PNG still works via heuristics.
             }
           }
 
           const { graph, uiHints } = parseWorkflowUploadWithHints(rawUploadBytes, filename, objectInfo)
-          const result = analyzeWorkflow(graph, { filename, displayName, id, objectInfo, nodeReplacements, uiHints })
-          return jsonResponse(result)
+          return jsonResponse(analyzeWorkflow(graph, { filename, displayName, id, objectInfo, nodeReplacements, uiHints }))
         } catch (error) {
           return jsonResponse({ error: messageOf(error) }, 400)
         }

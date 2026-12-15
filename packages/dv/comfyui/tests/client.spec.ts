@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ComfyClient } from '../src/client.ts'
+import { builtInWorkflows } from '../src/store.ts'
+import { bindGraph } from '../src/workflow.ts'
 
 const output = { node: 'save', field: 'images' }
 const baseUrl = 'http://comfy.test/'
@@ -7,7 +9,6 @@ const baseUrl = 'http://comfy.test/'
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
-  vi.doUnmock('../src/fasth3-v2.manifest.json')
 })
 
 function fetchStub() {
@@ -49,29 +50,29 @@ describe('ComfyUI worker protocol', () => {
     [JSON.stringify({ node_errors: { save: { errors: [{}] } } }), 'returned HTTP 502: node save'],
   ])('keeps the error detail returned by the worker', async (body, expected) => {
     fetchStub().mockResolvedValueOnce(new Response(body, { status: 502 }))
-    await expect(new ComfyClient(baseUrl).render({}, output)).rejects.toThrow(expected)
+    await expect(new ComfyClient(baseUrl).renderArtifact({}, output, 'video')).rejects.toThrow(expected)
   })
 
   it('refuses an unrelated prompt ID', async () => {
     fetchStub().mockResolvedValueOnce(Response.json({ prompt_id: 'elsewhere' }))
-    await expect(new ComfyClient(baseUrl).render({}, output)).rejects.toThrow('unexpected prompt ID')
+    await expect(new ComfyClient(baseUrl).renderArtifact({}, output, 'video')).rejects.toThrow('unexpected prompt ID')
   })
 
   it('refuses history in the wrong format', async () => {
     acceptAndReport(() => [])
-    await expect(new ComfyClient(baseUrl).render({}, output)).rejects.toThrow('invalid job history')
+    await expect(new ComfyClient(baseUrl).renderArtifact({}, output, 'video')).rejects.toThrow('invalid job history')
   })
 
   it('reports a terminal error even when ComfyUI has no node diagnostic', async () => {
     acceptAndReport(id => ({ [id]: { status: { status_str: 'error' } } }))
-    await expect(new ComfyClient(baseUrl).render({}, output)).rejects.toThrow(/job [\w-]+ failed\./)
+    await expect(new ComfyClient(baseUrl).renderArtifact({}, output, 'video')).rejects.toThrow(/job [\w-]+ failed\./)
   })
 
   it('refuses missing bytes even when ComfyUI returned a saved file descriptor', async () => {
     acceptAndReport(id => ({ [id]: { status: { status_str: 'success' }, outputs: {
       save: { images: [{ type: 'output', subfolder: '', filename: 'clip.mp4' }] },
     } } })).mockResolvedValueOnce(new Response())
-    await expect(new ComfyClient(baseUrl).render({}, output)).rejects.toThrow('empty video')
+    await expect(new ComfyClient(baseUrl).renderArtifact({}, output, 'video')).rejects.toThrow('empty video')
   })
 
   it('reports the job deadline even when cancellation loses its connection', async () => {
@@ -81,7 +82,7 @@ describe('ComfyUI worker protocol', () => {
       deadline.abort()
       return Promise.reject(new Error('Request aborted'))
     }).mockRejectedValueOnce(new Error('offline'))
-    await expect(new ComfyClient(baseUrl).render({}, output)).rejects.toThrow('did not finish the render within 1800000 ms')
+    await expect(new ComfyClient(baseUrl).renderArtifact({}, output, 'video')).rejects.toThrow('did not finish the render within 1800000 ms')
     const cancellation = fetchMock.mock.calls[1]?.[0]
     expect(cancellation instanceof URL ? cancellation.href : cancellation).toMatch(/^http:\/\/comfy\.test\/api\/jobs\/[\w-]+\/cancel$/)
   })
@@ -151,16 +152,10 @@ describe('ComfyUI worker protocol', () => {
 })
 
 it.each([{ node: 'missing', input: 'prompt' }, { node: '105:104', input: 'missing' }])(
-  'identifies a binding that the curated graph is missing', async (binding) => {
-    vi.resetModules()
-    vi.doMock('../src/fasth3-v2.manifest.json', async (original) => {
-      const { default: manifest } = await original<{ default: { inputs: Record<string, unknown> } }>()
-      return { default: { ...manifest, inputs: { ...manifest.inputs, prompt: binding } } }
-    })
-    const { bindWorkflow } = await import('../src/workflow.ts')
-    expect(() => bindWorkflow({
-      prompt: 'A ferry', seed: 123, references: [], firstFrame: null, lastFrame: null, extra: {},
-    })).toThrow(`${binding.node}.${binding.input}`)
+  'identifies a binding that the curated graph is missing', (target) => {
+    const [{ graph, binding }] = builtInWorkflows()
+    binding.inputs.prompt = [target]
+    expect(() => bindGraph(graph, binding, { prompt: 'A ferry' })).toThrow(`${target.node}.${target.input}`)
   },
 )
 
@@ -209,11 +204,11 @@ it.each(['webp', 'png', 'gif', 'mov', 'webm', 'mkv'])('downloads a saved %s only
 it('reports missing outputs and worker error locations', async () => {
   const client = new ComfyClient(baseUrl)
   acceptAndReport(id => ({ [id]: { status: { status_str: 'success' } } }))
-  await expect(client.render({}, output)).rejects.toThrow('did not save')
+  await expect(client.renderArtifact({}, output, 'video')).rejects.toThrow('did not save')
   acceptAndReport(id => ({ [id]: { status: { messages: [['execution_error', {
     node_id: '12', node_type: 'VAE', exception_message: 'failed',
   }]] } } }))
-  await expect(client.render({}, output)).rejects.toThrow('VAE #12: failed')
+  await expect(client.renderArtifact({}, output, 'video')).rejects.toThrow('VAE #12: failed')
 })
 
 it('prefers video over the same node’s cover image and refuses ambiguous video results', async () => {

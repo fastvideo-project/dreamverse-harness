@@ -4,7 +4,7 @@
  */
 import { inflateSync } from 'node:zlib'
 import type {
-  AnalyzedInputCandidate, AnalyzedOutputCandidate, ComfyGraph, ComfyGraphNode, ComfyModality, ComfyTask,
+  AnalyzedInputCandidate, AnalyzedOutputCandidate, ComfyAnalyzeResult, ComfyGraph, ComfyGraphNode, ComfyModality, ComfyTask,
   ExtraParamBinding, NodeInputTarget, ReferenceBinding, WorkflowBinding,
 } from './types.ts'
 import { convertUiWorkflowWithHints, isUiWorkflow, type UiConversionHints, type UiExposedInput } from './ui-convert.ts'
@@ -181,14 +181,23 @@ interface ClassifiedOutput {
   isPreview: boolean
 }
 
-function getObjectInfoInputEntries(
-  objectInfo: Record<string, unknown> | undefined, classType: string,
-): Array<[string, unknown]> {
-  const nodeDef = objectInfo?.[classType]
-  if (!isRecord(nodeDef) || !isRecord(nodeDef['input'])) return []
-  const req = isRecord(nodeDef['input']['required']) ? Object.entries(nodeDef['input']['required']) : []
-  const opt = isRecord(nodeDef['input']['optional']) ? Object.entries(nodeDef['input']['optional']) : []
-  return [...req, ...opt]
+function inputSections(nodeDef: unknown) {
+  const input = isRecord(nodeDef) && isRecord(nodeDef.input) ? nodeDef.input : undefined
+  return {
+    required: isRecord(input?.required) ? input.required : {},
+    optional: isRecord(input?.optional) ? input.optional : {},
+  }
+}
+
+function inputSpec(nodeDef: unknown, name: string): readonly unknown[] {
+  const { required, optional } = inputSections(nodeDef)
+  const spec = required[name] ?? optional[name]
+  return Array.isArray(spec) ? spec : []
+}
+
+function inputEntries(nodeDef: unknown) {
+  const { required, optional } = inputSections(nodeDef)
+  return [...Object.entries(required), ...Object.entries(optional)]
 }
 
 /** Tier 3: Classify a terminal media output node from `/object_info` `output_node: true` + input types. */
@@ -198,10 +207,9 @@ function classifyOutputNode(
   const nodeDef = objectInfo?.[node.class_type]
   if (isRecord(nodeDef) && typeof nodeDef['output_node'] === 'boolean') {
     if (!nodeDef['output_node']) return undefined
-    const entries = getObjectInfoInputEntries(objectInfo, node.class_type)
     const types = new Set<string>()
     let hasFilenamePrefix = false
-    for (const [name, spec] of entries) {
+    for (const [name, spec] of inputEntries(nodeDef)) {
       if (name === 'filename_prefix') hasFilenamePrefix = true
       if (Array.isArray(spec) && typeof spec[0] === 'string') types.add(spec[0])
     }
@@ -226,8 +234,7 @@ function classifyOutputNode(
 function classifyLoaderNode(
   node: ComfyGraphNode, objectInfo: Record<string, unknown> | undefined,
 ): { input: string; mediaType: 'image' | 'video' | 'audio' } | undefined {
-  const entries = getObjectInfoInputEntries(objectInfo, node.class_type)
-  for (const [name, spec] of entries) {
+  for (const [name, spec] of inputEntries(objectInfo?.[node.class_type])) {
     if (!Array.isArray(spec) || !isRecord(spec[1])) continue
     const opts = spec[1]
     if (opts['video_upload'] === true) return { input: name, mediaType: 'video' }
@@ -248,15 +255,11 @@ function traceConditioningPrompts(
   const negSeeds: string[] = []
 
   for (const node of Object.values(graph)) {
-    const schemaByInput = new Map<string, string>()
-    for (const [name, spec] of getObjectInfoInputEntries(objectInfo, node.class_type)) {
-      if (Array.isArray(spec) && typeof spec[0] === 'string') schemaByInput.set(name, spec[0])
-    }
     for (const [inputName, value] of Object.entries(node.inputs)) {
       if (!isLink(value)) continue
-      const schemaType = schemaByInput.get(inputName)
+      const [schemaType] = inputSpec(objectInfo?.[node.class_type], inputName)
       const isCondTyped = schemaType === 'CONDITIONING'
-        || (schemaType === undefined && (inputName === 'positive' || inputName === 'negative' || inputName === 'conditioning'))
+        || (typeof schemaType !== 'string' && (inputName === 'positive' || inputName === 'negative' || inputName === 'conditioning'))
       if (!isCondTyped) continue
       const lower = inputName.toLowerCase()
       if (lower === 'positive' || lower === 'conditioning') posSeeds.push(value[0])
@@ -305,46 +308,32 @@ function traceConditioningPrompts(
   }
 }
 
-interface InputSchemaInfo {
-  valueType: 'string' | 'integer' | 'number' | 'boolean'
-  options?: ReadonlyArray<string | number>
-  min?: number
-  max?: number
-}
+type InputSchemaInfo = Pick<AnalyzedInputCandidate, 'valueType' | 'options' | 'min' | 'max'>
 
-function comboOptions(spec: unknown, opts?: Record<string, unknown>): Array<string | number> | undefined {
-  const values = spec === 'COMBO' ? opts?.options : spec
+function comboOptions(spec: unknown, opts: Record<string, unknown>): Array<string | number> | undefined {
+  const values = spec === 'COMBO' ? opts.options : spec
   if (!Array.isArray(values)) return undefined
   return values.filter((v): v is string | number => typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)))
 }
 
-function readObjectInfoInput(
-  objectInfo: Record<string, unknown> | undefined, classType: string, inputName: string, currentValue: unknown,
+function inputInfo(
+  spec: unknown, opts: Record<string, unknown>, options: InputSchemaInfo['options'], value: unknown,
 ): InputSchemaInfo {
-  const fallback: InputSchemaInfo = {
-    valueType: typeof currentValue === 'boolean' ? 'boolean'
-      : typeof currentValue === 'number' ? (Number.isInteger(currentValue) ? 'integer' : 'number')
-        : 'string',
+  if (spec === 'INT' || spec === 'FLOAT') {
+    return {
+      valueType: spec === 'INT' ? 'integer' : 'number',
+      ...typeof opts.min === 'number' && Number.isFinite(opts.min) && { min: opts.min },
+      ...typeof opts.max === 'number' && Number.isFinite(opts.max) && { max: opts.max },
+    }
   }
-  const nodeDef = objectInfo?.[classType]
-  if (!isRecord(nodeDef) || !isRecord(nodeDef['input'])) return fallback
-  const inputDef = (isRecord(nodeDef['input']['required']) ? nodeDef['input']['required'][inputName] : undefined)
-    ?? (isRecord(nodeDef['input']['optional']) ? nodeDef['input']['optional'][inputName] : undefined)
-  if (!Array.isArray(inputDef) || inputDef.length === 0) return fallback
-  const spec: unknown = inputDef[0]
-  const opts = isRecord(inputDef[1]) ? inputDef[1] : undefined
-  const options = comboOptions(spec, opts)
-  const first = options?.[0]
-  if (options && first !== undefined) {
-    return { valueType: typeof first === 'number' ? (Number.isInteger(first) ? 'integer' : 'number') : 'string', options }
-  }
-  const min = typeof opts?.['min'] === 'number' && Number.isFinite(opts['min']) ? opts['min'] : undefined
-  const max = typeof opts?.['max'] === 'number' && Number.isFinite(opts['max']) ? opts['max'] : undefined
-  if (spec === 'INT') return { valueType: 'integer', ...min === undefined ? {} : { min }, ...max === undefined ? {} : { max } }
-  if (spec === 'FLOAT') return { valueType: 'number', ...min === undefined ? {} : { min }, ...max === undefined ? {} : { max } }
   if (spec === 'BOOLEAN') return { valueType: 'boolean' }
   if (spec === 'STRING') return { valueType: 'string' }
-  return fallback
+  const sample = options?.[0] ?? value
+  return {
+    valueType: typeof sample === 'boolean' ? 'boolean'
+      : typeof sample === 'number' ? (Number.isInteger(sample) ? 'integer' : 'number') : 'string',
+    ...options?.length && { options },
+  }
 }
 
 function gcd(a: number, b: number): number {
@@ -380,12 +369,8 @@ interface IntInputSpec {
 function readIntSpec(
   objectInfo: Record<string, unknown> | undefined, classType: string, inputName: string,
 ): IntInputSpec {
-  const nodeDef = objectInfo?.[classType]
-  if (!isRecord(nodeDef) || !isRecord(nodeDef['input'])) return {}
-  const raw = (isRecord(nodeDef['input']['required']) ? nodeDef['input']['required'][inputName] : undefined)
-    ?? (isRecord(nodeDef['input']['optional']) ? nodeDef['input']['optional'][inputName] : undefined)
-  if (!Array.isArray(raw) || !isRecord(raw[1])) return {}
-  const opts = raw[1]
+  const [, opts] = inputSpec(objectInfo?.[classType], inputName)
+  if (!isRecord(opts)) return {}
   const num = (k: string): number | undefined =>
     typeof opts[k] === 'number' && Number.isFinite(opts[k]) ? opts[k] : undefined
   const def = num('default')
@@ -484,10 +469,8 @@ function isLatentAllocatingNode(
   node: ComfyGraphNode, objectInfo: Record<string, unknown> | undefined,
 ): boolean {
   const nodeDef = objectInfo?.[node.class_type]
-  if (isRecord(nodeDef) && Array.isArray(nodeDef['output'])) {
-    if (nodeDef['output'].includes('LATENT')) return true
-  }
-  return /Latent|ToVideo|EmptyImage|ImageToVideo|TextToVideo|Wan|Hunyuan|LTX|MiniMax/iu.test(node.class_type)
+  return (isRecord(nodeDef) && Array.isArray(nodeDef.output) && nodeDef.output.includes('LATENT'))
+    || /Latent|ToVideo|EmptyImage|Wan|Hunyuan|LTX|MiniMax/iu.test(node.class_type)
 }
 
 /** Check whether a linked `width`/`height` source node is a pure size helper (e.g. ResolutionSelector, PrimitiveInt). */
@@ -501,14 +484,9 @@ function isPureSizeHelperSource(
   if (isRecord(nodeDef)) {
     const outputs = Array.isArray(nodeDef['output']) ? nodeDef['output'] : []
     if (!outputs.includes('INT')) return false
-    const entries = getObjectInfoInputEntries(objectInfo, src.class_type)
-    const inputTypes = new Map<string, string>()
-    for (const [name, spec] of entries) {
-      if (Array.isArray(spec) && typeof spec[0] === 'string') inputTypes.set(name, spec[0])
-    }
     for (const [inputName, val] of Object.entries(src.inputs)) {
       if (!isLink(val)) continue
-      const t = inputTypes.get(inputName)
+      const [t] = inputSpec(nodeDef, inputName)
       if (t === 'IMAGE' || t === 'VIDEO' || t === 'MASK' || t === 'LATENT' || t === 'AUDIO') return false
     }
     return true
@@ -534,37 +512,6 @@ function readSizeStep(
   return step !== undefined && step > 1 ? step : undefined
 }
 
-/** Pre-flight COMBO validation: warn when an unlinked COMBO widget selects an option missing from `/object_info`. */
-function validateComboOptions(
-  graph: ComfyGraph, objectInfo: Record<string, unknown> | undefined,
-): string[] {
-  if (objectInfo === undefined) return []
-  const warnings: string[] = []
-  for (const [nodeId, node] of Object.entries(graph)) {
-    const entries = getObjectInfoInputEntries(objectInfo, node.class_type)
-    if (entries.length === 0) continue
-    const specByName = new Map<string, unknown>(entries)
-    for (const [inputName, value] of Object.entries(node.inputs)) {
-      if (isLink(value) || typeof value !== 'string' || value.trim() === '') continue
-      const spec = specByName.get(inputName)
-      if (!Array.isArray(spec) || spec.length === 0) continue
-      const opts = isRecord(spec[1]) ? spec[1] : undefined
-      // Skip media upload inputs so placeholder filenames (e.g. mecha_dragon_lightning.png) do not false-alarm.
-      if (opts?.['image_upload'] === true || opts?.['video_upload'] === true || opts?.['audio_upload'] === true) continue
-      const allowed = comboOptions(spec[0], opts)
-      if (allowed === undefined) continue
-      const isModelSlot = /(?:^|_)(?:ckpt|unet|clip|vae|lora|model|control_net|upscale)_name\d*$/iu.test(inputName)
-      if (allowed.length === 0 && !isModelSlot) continue
-      if (!allowed.includes(value)) {
-        warnings.push(
-          `Missing or unavailable option for ${node.class_type}.${inputName} (node ${nodeId}): "${value}" is not installed on the ComfyUI worker.`,
-        )
-      }
-    }
-  }
-  return warnings
-}
-
 /** Include video splitters that must be pruned along with their source loaders. */
 export function includeVideoComponents(graph: ComfyGraph, loaderNodes: Set<string>): void {
   for (const [id, node] of Object.entries(graph)) {
@@ -585,18 +532,13 @@ function areReferenceSlotsOptional(
   let sawConsumer = false
   for (const [id, targetNode] of Object.entries(graph)) {
     if (loaderNodes.has(id)) continue
-    const nodeDef = objectInfo[targetNode.class_type]
-    const req = isRecord(nodeDef) && isRecord(nodeDef['input']) && isRecord(nodeDef['input']['required'])
-      ? nodeDef['input']['required'] : undefined
-    const opt = isRecord(nodeDef) && isRecord(nodeDef['input']) && isRecord(nodeDef['input']['optional'])
-      ? nodeDef['input']['optional'] : undefined
+    const { required, optional } = inputSections(objectInfo[targetNode.class_type])
     for (const [inputName, val] of Object.entries(targetNode.inputs)) {
       if (!isLink(val) || !loaderNodes.has(val[0])) continue
       sawConsumer = true
       const baseName = inputName.replace(/\..*$/u, '')
-      const isOptional = (opt !== undefined && (Object.hasOwn(opt, inputName) || Object.hasOwn(opt, baseName)))
-        && !(req !== undefined && (Object.hasOwn(req, inputName) || Object.hasOwn(req, baseName)))
-      if (!isOptional) return false
+      if (Object.hasOwn(required, inputName) || Object.hasOwn(required, baseName)) return false
+      if (!Object.hasOwn(optional, inputName) && !Object.hasOwn(optional, baseName)) return false
     }
   }
   return sawConsumer
@@ -613,14 +555,7 @@ export function analyzeWorkflow(
     nodeReplacements?: Record<string, unknown> | undefined
     uiHints?: UiConversionHints | undefined
   },
-): {
-  graph: ComfyGraph
-  suggested: WorkflowBinding
-  warnings: string[]
-  missingNodes: string[]
-  availableOutputs: AnalyzedOutputCandidate[]
-  availableInputs: AnalyzedInputCandidate[]
-} {
+): ComfyAnalyzeResult {
   const warnings: string[] = []
   const objectInfo = options?.objectInfo
   const nodeReplacements = options?.nodeReplacements
@@ -634,7 +569,6 @@ export function analyzeWorkflow(
   if (missingNodes.length > 0) {
     warnings.push(`Worker is missing custom/built-in nodes: ${missingNodes.join(', ')}.`)
   }
-  warnings.push(...validateComboOptions(graph, objectInfo))
 
   // 1. Discover outputs (Tier 3 `/object_info` `output_node: true` + input types) and unlinked primitive inputs.
   const availableOutputs: AnalyzedOutputCandidate[] = []
@@ -651,22 +585,28 @@ export function analyzeWorkflow(
       })
     }
     for (const [inputName, value] of Object.entries(node.inputs)) {
-      if (isLink(value)) continue
       if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') continue
-      const info = readObjectInfoInput(objectInfo, node.class_type, inputName, value)
+      const [spec, rawOptions] = inputSpec(objectInfo?.[node.class_type], inputName)
+      const opts = isRecord(rawOptions) ? rawOptions : {}
+      const choices = comboOptions(spec, opts)
+      // Upload widgets can contain placeholder filenames that the worker hasn't received yet.
+      if (choices && typeof value === 'string' && value.trim() && !choices.includes(value)) {
+        const isUpload = opts.image_upload === true || opts.video_upload === true || opts.audio_upload === true
+        const isModel = /(?:^|_)(?:ckpt|unet|clip|vae|lora|model|control_net|upscale)_name\d*$/iu.test(inputName)
+        if (!isUpload && (choices.length > 0 || isModel)) {
+          warnings.push(`Missing or unavailable option for ${node.class_type}.${inputName} (node ${nodeId}): "${value}" is not installed on the ComfyUI worker.`)
+        }
+      }
       availableInputs.push({
         node: nodeId, classType: node.class_type, ...title ? { title } : {},
-        input: inputName, currentValue: value, ...info,
+        input: inputName, currentValue: value, ...inputInfo(spec, opts, choices, value),
       })
     }
   }
 
   // Pick primary output: Tier 1 (`extra.linearData.outputs`) > non-preview by modality (`video > audio > image`) > preview.
   const modalityPriority: Record<ComfyModality, number> = { video: 0, audio: 1, image: 2 }
-  const linearOutSet = new Set(uiHints?.linearOutputs ?? [])
-  const linearOutput = linearOutSet.size > 0
-    ? availableOutputs.find(c => linearOutSet.has(c.node))
-    : undefined
+  const linearOutput = availableOutputs.find(c => uiHints?.linearOutputs.includes(c.node))
   const taggedOutput = availableOutputs.find(c => /^dv:output\b/iu.test(c.title ?? ''))
   const chosenOutput = linearOutput
     ?? taggedOutput
@@ -742,7 +682,8 @@ export function analyzeWorkflow(
     applyExposedInputs(uiHints.subgraphInputs)
   }
   const hasUiExposedPrompt = promptTargets.length > 0
-  const hasExplicitPrompt = availableInputs.some(i => i.title?.toLowerCase() === 'dv:prompt' && typeof i.currentValue === 'string')
+  const inferPrompt = !hasUiExposedPrompt
+    && !availableInputs.some(i => i.title?.toLowerCase() === 'dv:prompt' && typeof i.currentValue === 'string')
 
   const detectedLoaders: Array<{ node: string; input: string; mediaType: 'image' | 'video' | 'audio'; title: string }> = []
 
@@ -841,7 +782,7 @@ export function analyzeWorkflow(
               targets: [{ node: nodeId, input: inputName }],
             }
           }
-        } else if (!hasExplicitPrompt && !hasUiExposedPrompt && (node.class_type.includes('CLIPTextEncode') || node.class_type.includes('Prompt')
+        } else if (inferPrompt && (node.class_type.includes('Prompt')
           || node.class_type.includes('ToVideo') || node.class_type.includes('Audio')
           || node.class_type.includes('Text') || node.class_type.startsWith('PrimitiveString') || lowerInput === 'prompt')) {
           promptTargets.push({ node: nodeId, input: inputName })
@@ -857,7 +798,7 @@ export function analyzeWorkflow(
   }
 
   // Tier 3: Backward CONDITIONING tracing for raw API JSONs / flat UI JSONs (positive & negative prompts).
-  const condTraced = (!hasExplicitPrompt && !hasUiExposedPrompt) || extra['negative_prompt'] === undefined
+  const condTraced = inferPrompt || extra['negative_prompt'] === undefined
     ? traceConditioningPrompts(graph, objectInfo)
     : { positive: [], negative: [] }
   const firstNeg = condTraced.negative[0]
@@ -870,28 +811,17 @@ export function analyzeWorkflow(
   }
 
   // Final positive prompt target resolution: Tier 1/2 > explicit dv:prompt > Tier 3 CONDITIONING trace > heuristic + fan-out.
-  let finalPromptTargets: NodeInputTarget[]
-  if (hasUiExposedPrompt || hasExplicitPrompt) {
-    finalPromptTargets = [...promptTargets]
-  } else if (condTraced.positive.length > 0) {
-    finalPromptTargets = condTraced.positive
-  } else {
-    finalPromptTargets = promptTargets.slice(0, 1)
-  }
+  const finalPromptTargets = !inferPrompt ? promptTargets
+    : condTraced.positive.length > 0 ? condTraced.positive : promptTargets.slice(0, 1)
   const firstTarget = finalPromptTargets[0]
-  if (!hasExplicitPrompt && !hasUiExposedPrompt && firstTarget !== undefined) {
+  if (inferPrompt && firstTarget !== undefined) {
     const primaryDefault = graph[firstTarget.node]?.inputs[firstTarget.input]
     if (typeof primaryDefault === 'string' && primaryDefault.trim().length > 0) {
-      const seen = new Set(finalPromptTargets.map(t => `${t.node}\0${t.input}`))
-      const negSet = new Set((extra['negative_prompt']?.targets ?? []).map(t => `${t.node}\0${t.input}`))
-      for (const [nodeId, node] of Object.entries(graph)) {
-        if (isNegativeTitle(titleOf(node))) continue
-        for (const [inputName, value] of Object.entries(node.inputs)) {
-          const key = `${nodeId}\0${inputName}`
-          if (value === primaryDefault && !seen.has(key) && !negSet.has(key)) {
-            seen.add(key)
-            finalPromptTargets.push({ node: nodeId, input: inputName })
-          }
+      const bound = [...finalPromptTargets, ...(extra.negative_prompt?.targets ?? [])]
+      const seen = new Set(bound.map(t => `${t.node}\0${t.input}`))
+      for (const { node, input, title, currentValue } of availableInputs) {
+        if (currentValue === primaryDefault && !isNegativeTitle(title ?? '') && !seen.has(`${node}\0${input}`)) {
+          finalPromptTargets.push({ node, input })
         }
       }
     }
@@ -995,7 +925,7 @@ export function analyzeWorkflow(
 
   const rawName = options?.displayName?.trim()
     || (options?.filename ? options.filename.replace(/\.(?:api\.)?json$/iu, '').replace(/\.png$/iu, '') : 'ComfyUI Workflow')
-  const id = options?.id ? slugifyWorkflowId(options.id) : slugifyWorkflowId(rawName)
+  const id = slugifyWorkflowId(options?.id || rawName)
 
   const minReferences: 0 | 1 | undefined = task === 'ref2v' && referenceBindings.length > 0
     ? (areReferenceSlotsOptional(graph, referenceBindings, objectInfo) ? 0 : 1)
@@ -1027,14 +957,12 @@ export function analyzeWorkflow(
   }
 
   if (modality === 'video') {
-    const firstW = widthTargets[0]
-    const firstH = heightTargets[0]
-    const wNode = firstW === undefined ? undefined : graph[firstW.node]
-    const hNode = firstH === undefined ? undefined : graph[firstH.node]
-    const wSpec = firstW !== undefined && wNode !== undefined
-      ? readIntSpec(objectInfo, wNode.class_type, firstW.input) : {}
-    const hSpec = firstH !== undefined && hNode !== undefined
-      ? readIntSpec(objectInfo, hNode.class_type, firstH.input) : {}
+    const specFor = (target?: NodeInputTarget): IntInputSpec => {
+      const node = target && graph[target.node]
+      return node ? readIntSpec(objectInfo, node.class_type, target.input) : {}
+    }
+    const wSpec = specFor(widthTargets[0])
+    const hSpec = specFor(heightTargets[0])
     const effWidth = defaultWidth ?? wSpec.default
     const effHeight = defaultHeight ?? hSpec.default
     if (effWidth !== undefined && effHeight !== undefined) {
@@ -1042,10 +970,8 @@ export function analyzeWorkflow(
       const grid = detectedSizeStep ?? wSpec.step ?? hSpec.step ?? 16
       suggested.frameSizes = buildVideoFrameSizes(effWidth, effHeight, grid, wSpec.min, wSpec.max, hSpec.min, hSpec.max)
     }
-    const firstLen = lengthTargets[0]
-    const lenNode = firstLen === undefined ? undefined : graph[firstLen.node]
-    const lenSpec = firstLen !== undefined && lenNode !== undefined
-      ? readIntSpec(objectInfo, lenNode.class_type, firstLen.input) : {}
+    // An exposed PrimitiveInt can span 64 bits. The video node defines the valid frame counts.
+    const lenSpec = specFor(lengthTargets.find(t => LENGTH_INPUT_NAMES.has(t.input.toLowerCase())) ?? lengthTargets[0])
     const effLength = defaultLength ?? lenSpec.default
     if (effLength !== undefined) suggested.numFramesByDurationSec = buildVideoNumFramesByDuration(effLength, findFps(graph), lenSpec)
     else suggested.defaultDurationSec = 5

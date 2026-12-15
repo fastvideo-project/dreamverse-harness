@@ -12,7 +12,6 @@ import type { ComfyGraph, ComfyModality, ComfyTask, NodeInputTarget, WorkflowBin
 /** Model alias rule shared with `@dv/models`: 1-120 lowercase letters, digits, hyphens starting with alnum. */
 export const WORKFLOW_ID_PATTERN = MODEL_ALIAS_PATTERN
 
-const VALID_MODALITIES = new Set<ComfyModality>(['video', 'image', 'audio'])
 const VALID_TASKS: Record<ComfyModality, ReadonlySet<ComfyTask>> = {
   video: new Set<ComfyTask>(['t2v', 'i2v', 'l2v', 'fl2v', 'ref2v', 'v2v']),
   image: new Set<ComfyTask>(['t2i']),
@@ -62,7 +61,7 @@ export function validateWorkflowBinding(raw: unknown, graph: ComfyGraph): Workfl
   const description = typeof raw['description'] === 'string' ? raw['description'].trim() : ''
   if (!description) throw new Error('Workflow description is required.')
   const modality = raw['modality'] as ComfyModality
-  if (!VALID_MODALITIES.has(modality)) throw new Error('Workflow modality must be video, image, or audio.')
+  if (typeof modality !== 'string' || !Object.hasOwn(VALID_TASKS, modality)) throw new Error('Workflow modality must be video, image, or audio.')
   const task = raw['task'] as ComfyTask
   if (!VALID_TASKS[modality].has(task)) {
     throw new Error(`Task "${task}" is not supported for modality "${modality}".`)
@@ -185,54 +184,26 @@ export function validateWorkflowBinding(raw: unknown, graph: ComfyGraph): Workfl
   }
 }
 
-/** Build the curated built-in FastH3 V2 workflow entry in the generic {@link StoredWorkflow} format. */
+/** Load the curated FastH3 V2 workflow using the same validation as uploaded workflows. */
 export function builtInWorkflows(): [StoredWorkflow] {
   const graph = validateComfyGraph(fasth3Graph)
-  const binding: WorkflowBinding = {
-    id: 'fasth3-v2',
-    modelId: fasth3Manifest.modelId,
-    displayName: fasth3Manifest.displayName,
-    description: 'FastH3 V2 on ComfyUI generates a short video with synchronized sound from a text prompt. '
-      + 'Use it for drafts and quick iterations. It accepts no reference media.',
-    modality: 'video',
-    task: 't2v',
-    resolution: fasth3Manifest.resolution,
-    frameSizes: fasth3Manifest.frameSizes,
-    numFramesByDurationSec: fasth3Manifest.numFramesByDurationSec,
-    inputs: {
-      prompt: [fasth3Manifest.inputs.prompt],
-      seed: [fasth3Manifest.inputs.seed],
-      frameWidth: [fasth3Manifest.inputs.frameWidth],
-      frameHeight: [fasth3Manifest.inputs.frameHeight],
-      numFrames: [fasth3Manifest.inputs.numFrames],
-    },
-    output: fasth3Manifest.output,
-  }
-  return [{
-    id: binding.id,
-    builtIn: true,
-    graph,
-    binding,
-    stamp: `builtin:${JSON.stringify(binding)}`,
-  }]
+  const binding = validateWorkflowBinding(fasth3Manifest, graph)
+  return [storedWorkflow(graph, binding, true)]
 }
 
-function userWorkflow(graph: ComfyGraph, binding: WorkflowBinding): StoredWorkflow {
+function storedWorkflow(graph: ComfyGraph, binding: WorkflowBinding, builtIn = false): StoredWorkflow {
   const stamp = createHash('sha256').update(JSON.stringify([graph, binding])).digest('hex')
-  return { id: binding.id, builtIn: false, graph, binding, stamp }
+  return { id: binding.id, builtIn, graph, binding, stamp }
 }
 
 /** Disk-backed user ComfyUI workflow library combined with built-in curated workflows. */
 export class WorkflowStore {
-  private readonly builtIns: readonly StoredWorkflow[]
+  private readonly builtIns = builtInWorkflows()
 
-  constructor(readonly directory?: string) {
-    this.builtIns = builtInWorkflows()
-  }
+  constructor(readonly directory?: string) {}
 
   /** List all built-in and valid user workflows on disk (built-ins first, then user workflows sorted by id). */
   async list(): Promise<StoredWorkflow[]> {
-    const builtInIds = new Set(this.builtIns.map(w => w.id))
     const rootDir = this.directory
     if (!rootDir) return [...this.builtIns]
     let entries
@@ -243,7 +214,7 @@ export class WorkflowStore {
       throw error
     }
     const loaded = await Promise.all(entries
-      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && WORKFLOW_ID_PATTERN.test(entry.name) && !builtInIds.has(entry.name))
+      .filter(entry => entry.isDirectory() && WORKFLOW_ID_PATTERN.test(entry.name) && !this.builtIns.some(w => w.id === entry.name))
       .map(async (entry): Promise<StoredWorkflow | undefined> => {
         try {
           const dir = join(rootDir, entry.name)
@@ -255,7 +226,7 @@ export class WorkflowStore {
             : await Promise.all([read('workflow.api.json'), read('manifest.json')])
           const graph = validateComfyGraph(rawGraph)
           const binding = validateWorkflowBinding(rawBinding, graph)
-          return binding.id === entry.name ? userWorkflow(graph, binding) : undefined
+          return binding.id === entry.name ? storedWorkflow(graph, binding) : undefined
         } catch {
           return undefined
         }
@@ -287,7 +258,7 @@ export class WorkflowStore {
     } finally {
       await rm(staging, { recursive: true, force: true })
     }
-    return userWorkflow(graph, binding)
+    return storedWorkflow(graph, binding)
   }
 
   /** Delete a user workflow by ID. Built-in workflows cannot be deleted. */

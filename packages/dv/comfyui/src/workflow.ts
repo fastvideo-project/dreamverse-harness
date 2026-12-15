@@ -10,7 +10,7 @@ import type { ModelEntry, RenderModelFacts, RenderRequest, RenderStreamEvent, Ta
 import { replacePromptCitations, type AssetId } from '@dv/project'
 import { includeVideoComponents } from './analyze.ts'
 import type { ComfyClient, DownloadedOutput } from './client.ts'
-import { builtInWorkflows, type StoredWorkflow } from './store.ts'
+import type { StoredWorkflow } from './store.ts'
 import type { ComfyGraph, ComfyVideoTask, ExtraParamBinding, NodeInputTarget, WorkflowBinding } from './types.ts'
 
 const MIME_TO_EXT: Readonly<Record<string, string>> = {
@@ -30,7 +30,7 @@ const MIME_TO_EXT: Readonly<Record<string, string>> = {
 }
 
 function patchTargets(graph: ComfyGraph, targets: readonly NodeInputTarget[] | undefined, value: unknown): void {
-  if (targets === undefined) return
+  if (targets === undefined || value === undefined) return
   for (const { node, input } of targets) {
     const target = graph[node]?.inputs
     if (target === undefined || !Object.hasOwn(target, input)) {
@@ -56,13 +56,11 @@ export interface BoundValues {
 /** Clone a ComfyUI API graph and apply every bound input and extra parameter. */
 export function bindGraph(graph: ComfyGraph, binding: WorkflowBinding, values: BoundValues): ComfyGraph {
   let copy: ComfyGraph = structuredClone(graph)
-  if (values.prompt !== undefined) patchTargets(copy, binding.inputs.prompt, values.prompt)
-  if (values.seed !== undefined) patchTargets(copy, binding.inputs.seed, values.seed)
-  if (values.frameWidth !== undefined) patchTargets(copy, binding.inputs.frameWidth, values.frameWidth)
-  if (values.frameHeight !== undefined) patchTargets(copy, binding.inputs.frameHeight, values.frameHeight)
-  if (values.numFrames !== undefined) patchTargets(copy, binding.inputs.numFrames, values.numFrames)
-  if (values.firstFramePath !== undefined) patchTargets(copy, binding.inputs.firstFrame, values.firstFramePath)
-  if (values.lastFramePath !== undefined) patchTargets(copy, binding.inputs.lastFrame, values.lastFramePath)
+  for (const key of ['prompt', 'seed', 'frameWidth', 'frameHeight', 'numFrames'] as const) {
+    patchTargets(copy, binding.inputs[key], values[key])
+  }
+  patchTargets(copy, binding.inputs.firstFrame, values.firstFramePath)
+  patchTargets(copy, binding.inputs.lastFrame, values.lastFramePath)
   if (binding.inputs.references !== undefined) {
     const supplied = values.referencePaths ?? []
     const unusedLoaderNodes = new Set<string>()
@@ -87,9 +85,7 @@ export function bindGraph(graph: ComfyGraph, binding: WorkflowBinding, values: B
   }
   if (values.extra !== undefined && binding.extra !== undefined) {
     for (const [key, spec] of Object.entries(binding.extra)) {
-      if (Object.hasOwn(values.extra, key) && values.extra[key] !== undefined) {
-        patchTargets(copy, spec.targets, values.extra[key])
-      }
+      if (Object.hasOwn(values.extra, key)) patchTargets(copy, spec.targets, values.extra[key])
     }
   }
   return copy
@@ -166,31 +162,21 @@ export function videoModelFacts(binding: WorkflowBinding): RenderModelFacts {
   const frameSizes = frameEntries.length > 0
     ? Object.fromEntries(frameEntries.map(([ratio, size]) => [ratio, { [resolution]: [size.width, size.height] as [number, number] }]))
     : undefined
-  const numFramesEntries = Object.entries(binding.numFramesByDurationSec ?? {})
-  if (numFramesEntries.length > 0) {
-    const durations = numFramesEntries.map(([sec]) => Number(sec))
-    return {
-      modelId: binding.modelId ?? binding.id,
-      aspectRatios,
-      resolutions: [resolution],
-      ...frameSizes === undefined ? {} : { frameSizes },
-      minDurationSec: Math.min(...durations),
-      maxDurationSec: Math.max(...durations),
-      ...Math.max(...durations) - Math.min(...durations) + 1 !== durations.length && { durationsSec: durations },
-      numFramesByDurationSec: { ...binding.numFramesByDurationSec },
-    }
-  }
-  const durationsSec = binding.durationsSec !== undefined && binding.durationsSec.length > 0
-    ? [...binding.durationsSec]
-    : [binding.defaultDurationSec ?? 5]
+  const mapped = Object.keys(binding.numFramesByDurationSec ?? {}).map(Number)
+  const durationsSec = mapped.length ? mapped
+    : binding.durationsSec?.length ? [...binding.durationsSec] : [binding.defaultDurationSec ?? 5]
+  const minDurationSec = Math.min(...durationsSec)
+  const maxDurationSec = Math.max(...durationsSec)
+  const continuous = mapped.length === maxDurationSec - minDurationSec + 1
   return {
     modelId: binding.modelId ?? binding.id,
     aspectRatios,
     resolutions: [resolution],
     ...frameSizes === undefined ? {} : { frameSizes },
-    minDurationSec: Math.min(...durationsSec),
-    maxDurationSec: Math.max(...durationsSec),
-    durationsSec,
+    minDurationSec,
+    maxDurationSec,
+    ...mapped.length > 0 && { numFramesByDurationSec: { ...binding.numFramesByDurationSec } },
+    ...!continuous && { durationsSec },
   }
 }
 
@@ -540,16 +526,4 @@ export function buildModelEntry(
     },
   }
   return entry
-}
-
-/** Legacy helper for the curated FastH3 V2 workflow, preserved for direct unit tests. */
-export function bindWorkflow(request: RenderRequest): ComfyGraph {
-  const fasth3 = builtInWorkflows()[0]
-  return bindGraph(fasth3.graph, fasth3.binding, {
-    prompt: request.prompt,
-    seed: request.seed,
-    frameWidth: request.frameWidth,
-    frameHeight: request.frameHeight,
-    numFrames: request.numFrames,
-  })
 }

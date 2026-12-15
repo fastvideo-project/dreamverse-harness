@@ -125,6 +125,29 @@ it('uses app controls once when subgraph controls repeat the same fields', () =>
   expect(suggested.numFramesByDurationSec?.['5']).toBe(120)
 })
 
+it('uses the video node’s frame cadence when a generic integer controls length', () => {
+  const { suggested } = analyzeWorkflow({
+    control: node('PrimitiveInt', { value: 121 }), latent: node('Latent', { length: ['control', 0] }), video,
+  }, {
+    uiHints: { linearOutputs: [], subgraphInputs: [], linearInputs: [{ name: 'length', targets: [{ node: 'control', input: 'value' }] }] },
+    objectInfo: {
+      PrimitiveInt: { output: ['INT'], input: { required: { value: ['INT', { min: -(2 ** 63) }] } } },
+      Latent: { input: { required: { length: ['INT', { min: 1, step: 8 }] } } },
+    },
+  })
+  expect(suggested.numFramesByDurationSec).toMatchObject({ 1: 25, 2: 49, 5: 121 })
+})
+
+it('keeps a custom mask widget aligned with the following dimensions', () => {
+  const bytes = Buffer.from(JSON.stringify({ nodes: [{ id: 1, type: 'Painter', widgets_values: ['', 1216, 960, '#000000'] }], links: [] }))
+  const graph = parseWorkflowUpload(bytes, 'mask.json', {
+    Painter: { input: { required: {
+      mask: ['STRING', { widgetType: 'PAINTER', image_upload: true }], width: ['INT'], height: ['INT'], bg_color: ['COLOR'],
+    } } },
+  })
+  expect(graph['1']?.inputs).toEqual({ mask: '', width: 1216, height: 960, bg_color: '#000000' })
+})
+
 it('uses only pure integer helpers for editable sizes', () => {
   const dimensions = { width: ['size', 0], height: ['size', 1], frames: ['size', 2] }
   const size = node('ResolutionSelector', { multiple: 32 })
