@@ -32,12 +32,6 @@ function targetKey(target?: NodeInputTarget): string {
   return target === undefined ? '' : `${target.node}::${target.input}`
 }
 
-function parseTargetKey(value: string): NodeInputTarget[] | undefined {
-  if (!value) return undefined
-  const idx = value.indexOf('::')
-  return [{ node: value.slice(0, idx), input: value.slice(idx + 2) }]
-}
-
 function extraParamKey(candidate: AnalyzedInputCandidate): string {
   return `${candidate.input}_${candidate.node}`.toLowerCase().replace(/[^a-z0-9_]+/gu, '_')
 }
@@ -326,38 +320,27 @@ export function ComfyUiPage({ api, form }: ComfyUiPageProps) {
                   </option>}
               </select>
             </label>
-            <label>
-              {text('提示词输入绑定', 'Prompt input binding')}
-              <select className={css.select} value={targetKey(draft.binding.inputs.prompt?.[0])}
-                onChange={(event) => {
-                  const parsed = parseTargetKey(event.target.value)
-                  const { prompt: _prev, ...restInputs } = draft.binding.inputs
-                  updateDraftBinding(draft, { inputs: parsed === undefined ? restInputs : { ...restInputs, prompt: parsed } })
-                }}>
-                <option value="">{text('无', 'None')}</option>
-                {draft.analyzed.availableInputs.filter(i => i.valueType === 'string').map(input => (
-                  <option key={`${input.node}::${input.input}`} value={`${input.node}::${input.input}`}>
-                    {`${input.node} · ${input.title ?? input.classType}.${input.input}`}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              {text('随机种子绑定', 'Seed input binding')}
-              <select className={css.select} value={targetKey(draft.binding.inputs.seed?.[0])}
-                onChange={(event) => {
-                  const parsed = parseTargetKey(event.target.value)
-                  const { seed: _prev, ...restInputs } = draft.binding.inputs
-                  updateDraftBinding(draft, { inputs: parsed === undefined ? restInputs : { ...restInputs, seed: parsed } })
-                }}>
-                <option value="">{text('无', 'None')}</option>
-                {draft.analyzed.availableInputs.filter(i => i.valueType === 'integer' || i.valueType === 'number').map(input => (
-                  <option key={`${input.node}::${input.input}`} value={`${input.node}::${input.input}`}>
-                    {`${input.node} · ${input.title ?? input.classType}.${input.input}`}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {(['prompt', 'seed'] as const).map((field) => {
+              const choices = draft.analyzed.availableInputs.filter(({ valueType }) =>
+                field === 'prompt' ? valueType === 'string' : valueType === 'integer' || valueType === 'number')
+              return <label key={field}>
+                {field === 'prompt' ? text('提示词输入绑定', 'Prompt input binding') : text('随机种子绑定', 'Seed input binding')}
+                <select className={css.select} value={targetKey(draft.binding.inputs[field]?.[0])}
+                  onChange={(event) => {
+                    const selected = choices.find(input => targetKey(input) === event.target.value)
+                    const { [field]: _prev, ...rest } = draft.binding.inputs
+                    const inputs = selected ? { ...rest, [field]: [{ node: selected.node, input: selected.input }] } : rest
+                    updateDraftBinding(draft, { inputs })
+                  }}>
+                  <option value="">{text('无', 'None')}</option>
+                  {choices.map(input => (
+                    <option key={targetKey(input)} value={targetKey(input)}>
+                      {`${input.node} · ${input.title ?? input.classType}.${input.input}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            })}
             {draft.analyzed.availableInputs.length === 0 ? null : (
               <div>
                 <p className={css.meta}>{text('额外暴露给智能体的参数 (extra)', 'Additional parameters to expose to the agent (extra)')}</p>
