@@ -69,7 +69,7 @@ function run(work: () => Promise<void>): void {
 export function ChatOnlyView(props: ConversationViewsProps): ReactNode {
   return <>{props.renderSlot('conversation.session', {
     view: 'chat',
-    inspectCall: toolCall => dispatchWorkspaceEvent(DV_TRAJECTORY_FOCUS_EVENT, { session: props.sessionId, toolCall }),
+    inspectCall: (toolCall) => { dispatchWorkspaceEvent(DV_TRAJECTORY_FOCUS_EVENT, { session: props.sessionId, toolCall }) },
   })}</>
 }
 

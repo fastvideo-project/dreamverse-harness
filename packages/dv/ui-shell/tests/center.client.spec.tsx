@@ -122,8 +122,11 @@ function ComposerStandIn({ phase, sessionId, useFactorySlot }: FactoryComponentP
   )
 }
 
-function ChatStandIn({ sessionId, view }: PropsRuntime<'conversation.session'> & { view?: string }): ReactNode {
-  return <p data-testid="chat">{`${sessionId}:${view ?? 'stored'}`}</p>
+function ChatStandIn({ sessionId, view, inspectCall }: PropsRuntime<'conversation.session'>): ReactNode {
+  return <>
+    <p data-testid="chat">{`${sessionId}:${view ?? 'stored'}`}</p>
+    <button onClick={() => { inspectCall?.('call-1') }}>Inspect</button>
+  </>
 }
 
 function CenterViewStandIn({ projectId, session, fields, request }: PropsRuntime<'dv.center.view'>): ReactNode {
@@ -446,13 +449,21 @@ describe('the URL restore', () => {
     expect(bench.stand.calls).toContain('goHome()')
   })
 
-  it('waits for the DSH session and Workspace lists', async () => {
-    const bench = await mountCenter({ main: 's0', listsLoading: true })
+  it('waits for both lists and inspects the current chat when navigation supersedes the startup URL', async () => {
+    const bench = await mountCenter({ hash: '#project=p1&session=s1', main: 's0', listsLoading: true })
+    act(() => { bench.store.setShell({ projectId: null }) })
     await bench.refreshProjects()
     await bench.runtime.workspaces.update((draft) => { draft.phase = 'ready' })
     expect(bench.stand.calls.filter(call => call.startsWith('goHome'))).toEqual([])
     act(() => { bench.runtime.sessions.list.update((draft) => { draft.phase = 'ready' }) })
     await waitFor(() => { expect(bench.stand.calls).toContain('goHome()') })
+    const page = bench.view.view
+    const dispatch = vi.spyOn(window, 'dispatchEvent')
+    fireEvent.click(page.getByRole('button', { name: 'Inspect' }))
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'dv:trajectory-focus', detail: { session: 's0', toolCall: 'call-1' },
+    }))
+    expect(page.getByTestId('chat').textContent).toBe('s0:chat')
   })
 
   it('waits for DSH\'s startup session, and proceeds without one after the wait', async () => {
