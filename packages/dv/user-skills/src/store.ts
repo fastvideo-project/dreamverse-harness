@@ -63,6 +63,7 @@ interface SkillBundle {
 }
 
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u
+const EXISTS_CODES = new Set<string | undefined>(['EEXIST', 'ENOTEMPTY'])
 
 /** @throws UserSkillError `400 invalid_skill` with the given message. */
 function invalid(message: string): never {
@@ -74,10 +75,12 @@ function metadata(bytes: Uint8Array): SavedSkill {
   let text: string
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
   catch { return invalid('SKILL.md must be UTF-8 text') }
-  const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/u.exec(text)
-  if (match === null) return invalid('SKILL.md needs YAML frontmatter with name and description')
+  const [, frontmatter, body] = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/u.exec(text) ?? []
+  if (frontmatter === undefined || body === undefined) {
+    return invalid('SKILL.md needs YAML frontmatter with name and description')
+  }
   let data: unknown
-  try { data = parse(match[1] ?? '') }
+  try { data = parse(frontmatter) }
   catch { return invalid('SKILL.md has invalid YAML frontmatter') }
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return invalid('Skill metadata must be a YAML object')
   const fields = data as Record<string, unknown>
@@ -85,7 +88,7 @@ function metadata(bytes: Uint8Array): SavedSkill {
     return invalid('Skill name must use lowercase letters, numbers and hyphens (up to 100 characters)')
   }
   if (typeof fields['description'] !== 'string' || fields['description'].trim() === '') return invalid('Skill description is required')
-  if ((match[2] ?? '').trim() === '') return invalid('Skill instructions cannot be empty')
+  if (body.trim() === '') return invalid('Skill instructions cannot be empty')
   for (const key of ['user-invocable', 'disable-model-invocation']) {
     if (fields[key] !== undefined && typeof fields[key] !== 'boolean') return invalid(`${key} must be a boolean`)
   }
@@ -136,16 +139,18 @@ function isInstruction(path: string): boolean {
 }
 
 /** Partition unpacked files into non-nested skill bundles, normalizing any case of `SKILL.md`. */
-function bundles(files: Record<string, Uint8Array>): SkillBundle[] {
+function bundles(files: Record<string, Uint8Array>): [SkillBundle, ...SkillBundle[]] {
   const instructions = Object.entries(files).filter(([path]) => isInstruction(path)).sort(([a], [b]) => a.localeCompare(b))
-  if (instructions.length === 0) return invalid('SKILL.md is missing')
+  const [firstInstruction, ...restInstructions] = instructions
+  if (firstInstruction === undefined) return invalid('SKILL.md is missing')
   const prefixes = new Set<string>()
-  const items = instructions.map(([path, content]) => {
+  const makeBundle = ([path, content]: [string, Uint8Array]): SkillBundle => {
     const prefix = path.slice(0, path.lastIndexOf('/') + 1)
     if (prefixes.has(prefix)) return invalid('Each skill folder must contain exactly one SKILL.md, regardless of capitalization')
     prefixes.add(prefix)
-    return { skill: metadata(content), prefix, files: [] as SkillBundle['files'] }
-  })
+    return { skill: metadata(content), prefix, files: [] }
+  }
+  const items: [SkillBundle, ...SkillBundle[]] = [makeBundle(firstInstruction), ...restInstructions.map(makeBundle)]
   for (const entry of Object.entries(files)) {
     const owners = items.filter(item => entry[0].startsWith(item.prefix))
     const owner = owners[0]
@@ -231,10 +236,10 @@ export class UserSkillStore {
   async install(filename: string, bytes: Uint8Array): Promise<SavedSkill> {
     const files = unpack(filename, bytes, this.limits, { entries: 0, bytes: 0 })
     const items = bundles(files)
-    const [bundle] = items
-    if (bundle === undefined || items.length !== 1) {
+    if (items.length !== 1) {
       return invalid('Upload one skill bundle containing exactly one SKILL.md')
     }
+    const [bundle] = items
     return this.commit(async () => {
       await this.checkNames([bundle])
       await this.publishStandalone(bundle)
@@ -247,16 +252,20 @@ export class UserSkillStore {
    * @returns saved skills and their plugin name when grouped.
    */
   async import(uploads: readonly { name: string; bytes: Uint8Array }[]): Promise<SkillImport> {
-    if (uploads.length === 0 || uploads.length > this.limits.files
+    const [firstUpload, ...restUploads] = uploads
+    if (firstUpload === undefined || uploads.length > this.limits.files
       || uploads.reduce((sum, file) => sum + file.bytes.length, 0) > this.limits.uploadBytes) {
       return invalid('Invalid number or total size of skill files')
     }
     const budget = { entries: 0, bytes: 0 }
-    const items = uploads.flatMap(file => bundles(unpack(file.name, file.bytes, this.limits, budget)))
+    const [first, ...firstRest] = bundles(unpack(firstUpload.name, firstUpload.bytes, this.limits, budget))
+    const items: [SkillBundle, ...SkillBundle[]] = [
+      first,
+      ...firstRest,
+      ...restUploads.flatMap(file => bundles(unpack(file.name, file.bytes, this.limits, budget))),
+    ]
     return this.commit(async () => {
       await this.checkNames(items)
-      const [first] = items
-      if (first === undefined) return invalid('SKILL.md is missing')
       if (items.length === 1) {
         await this.publishStandalone(first)
         return { skills: [first.skill] }
@@ -334,8 +343,7 @@ export class UserSkillStore {
       await stageFiles(staging)
       try { await rename(staging, target) }
       catch (error) {
-        const code = (error as NodeJS.ErrnoException).code
-        if (code === 'EEXIST' || code === 'ENOTEMPTY') {
+        if (EXISTS_CODES.has((error as NodeJS.ErrnoException).code)) {
           throw new UserSkillError(409, 'A saved skill already uses this name; choose a different name', 'skill_exists')
         }
         throw error

@@ -166,7 +166,13 @@ function SkillList(props: SkillsInjected): ReactNode {
   const fileInput = useRef<HTMLInputElement>(null)
   const generation = useRef(0)
   const [state, setState] = useState<ListState>({ phase: 'loading' })
-  const canUpload = upload !== undefined || importSkills !== undefined
+  const submitUpload = importSkills !== undefined
+    ? (files: File[], first: File) => (upload === undefined || files.length > 1 || first.name.toLowerCase().endsWith('.zip')
+      ? importSkills(files)
+      : upload(first).then(skill => ({ skills: [skill] })))
+    : upload !== undefined
+      ? (_files: File[], first: File) => upload(first).then(skill => ({ skills: [skill] }))
+      : undefined
 
   const load = useCallback(() => {
     setState({ phase: 'loading' })
@@ -197,21 +203,16 @@ function SkillList(props: SkillsInjected): ReactNode {
 
   useEffect(() => { load(); return () => { generation.current += 1 } }, [load])
 
-  const sendFiles = async (files: File[]): Promise<void> => {
+  const sendFiles = async (submit: (files: File[], first: File) => Promise<UserSkillImport>, files: File[]): Promise<void> => {
     const first = files[0]
-    if (!canUpload || first === undefined) return
+    if (first === undefined) return
     setBusy(true)
     setFilename(files.map(file => file.name).join(', '))
     setUploadError(undefined)
     setDeleted(undefined)
     setSaved(undefined)
     try {
-      const result = importSkills !== undefined && (upload === undefined || files.length > 1 || first.name.toLowerCase().endsWith('.zip'))
-        ? await importSkills(files)
-        : upload !== undefined
-          ? { skills: [await upload(first)] }
-          : undefined
-      if (result === undefined) return
+      const result = await submit(files, first)
       setSaved(result)
       setQuery('')
       load()
@@ -223,14 +224,13 @@ function SkillList(props: SkillsInjected): ReactNode {
     }
   }
 
-  const deleteSkill = async (name: string): Promise<void> => {
-    if (remove === undefined || busy) return
+  const deleteSkill = async (doRemove: NonNullable<SkillsInjected['remove']>, name: string): Promise<void> => {
     setBusy(true)
     setDeleteError('')
     setDeleted(undefined)
     setSaved(undefined)
     try {
-      await remove(name)
+      await doRemove(name)
       generation.current += 1
       setState(current => current.phase === 'ready'
         ? { phase: 'ready', skills: current.skills.filter(skill => skill.name !== name) }
@@ -277,12 +277,12 @@ function SkillList(props: SkillsInjected): ReactNode {
               onClick={() => { setDeleteError(''); setPendingDelete(skill.name) }}
             >{t('删除', 'Delete')}</button>}
           </span>
-          {mine && pendingDelete === skill.name && (
+          {mine && remove !== undefined && pendingDelete === skill.name && (
             <div className={css.confirmDelete}>
               <p className={css.note}>{t(`删除技能“${skill.name}”及其资源？`, `Delete "${skill.name}" and its resources?`)}</p>
               <div className={css.confirmActions}>
                 <button type="button" className={css.useButton} disabled={busy}
-                  onClick={() => { void deleteSkill(skill.name) }}>{t('确认删除', 'Confirm delete')}</button>
+                  onClick={() => { void deleteSkill(remove, skill.name) }}>{t('确认删除', 'Confirm delete')}</button>
                 <button type="button" className={css.textButton} disabled={busy}
                   onClick={() => { setPendingDelete(undefined); setDeleteError('') }}>{t('取消', 'Cancel')}</button>
               </div>
@@ -306,7 +306,7 @@ function SkillList(props: SkillsInjected): ReactNode {
         <input type="search" className={css.search} value={query} aria-label={t('搜索技能', 'Search skills')}
           placeholder={t('搜索 Skill', 'Search skills')} onChange={(event) => { setQuery(event.target.value) }} />
       </div>
-      {mine && canUpload && <div className={css.upload}>
+      {mine && submitUpload !== undefined && <div className={css.upload}>
         <div className={css.uploadLabel}>
           <span>{t('上传 Skill', 'Upload skill')}</span>
           <button type="button" className={css.useButton} disabled={busy}
@@ -316,7 +316,7 @@ function SkillList(props: SkillsInjected): ReactNode {
           </span>
           <input ref={fileInput} type="file" accept=".md,.zip" hidden disabled={busy} multiple={importSkills !== undefined}
             aria-label={t('上传 Skill 文件', 'Upload skill file')}
-            onChange={(event) => { void sendFiles(Array.from(event.target.files ?? [])) }} />
+            onChange={(event) => { void sendFiles(submitUpload, Array.from(event.target.files ?? [])) }} />
         </div>
         {uploadError !== undefined && <UploadErrorAlert failure={uploadError} />}
         <p className={css.note}>{importSkills === undefined

@@ -55,7 +55,7 @@ interface MountedProvider {
 
 /** Register one isolated `FileSystemSkillProvider` directly on `owner.skills`. */
 function mountFilesystemProvider(owner: Context, providerName: string, path: string): MountedProvider {
-  let invalidate = (): void => {}
+  let invalidate: (() => void) | undefined
   let provider: FileSystemSkillProvider | undefined
   const unregister = owner.skills.registerProvider((control) => {
     invalidate = control.invalidate
@@ -65,7 +65,7 @@ function mountFilesystemProvider(owner: Context, providerName: string, path: str
     return provider
   })
   return {
-    invalidate: () => { invalidate() },
+    invalidate: () => { invalidate?.() },
     dispose: async () => {
       unregister()
       await provider?.dispose()
@@ -146,7 +146,6 @@ export default class DvUserSkills extends Service {
       }, 'dvUserSkills providers')
       standaloneProvider = mountFilesystemProvider(owner, 'user-skills', this.config.libraryDir)
       const plugins = await this.store.plugins()
-      if (skillsOwner !== owner) return
       for (const { path, name } of plugins) {
         mountedPlugins.set(name, mountFilesystemProvider(owner, `user-skills-${name}`, path))
       }

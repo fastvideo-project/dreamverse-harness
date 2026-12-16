@@ -46,5 +46,19 @@ describe('UserSkillsClient', () => {
     )
     const fallback = new UserSkillsClient(async () => new Response('boom', { status: 500 }))
     await expect(fallback.list()).rejects.toEqual(new DvApiError(500, 'HTTP 500', null))
+    const primitive = new UserSkillsClient(async () => Response.json(null, { status: 400 }))
+    await expect(primitive.list()).rejects.toEqual(new DvApiError(400, 'HTTP 400', null))
+  })
+
+  it('uses global fetch by default when no custom fetchImpl is supplied', async () => {
+    const fetchMock = vi.fn(async () => Response.json([{ name: 'default-fetch', description: 'D', modelInvocable: true }]))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = new UserSkillsClient()
+      expect(await client.list()).toEqual([{ name: 'default-fetch', description: 'D', modelInvocable: true }])
+      expect(fetchMock).toHaveBeenCalledWith('/api/dv/skills', undefined)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
