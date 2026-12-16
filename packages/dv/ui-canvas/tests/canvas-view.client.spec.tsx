@@ -2500,7 +2500,7 @@ describe('linking nodes', () => {
 
   it('refuses a node that takes no links, removes a staged link with its button, and drops it once the target has a new version', async () => {
     let versions = ['g2']
-    const mounted = await mountCanvas({ edit: state => withVersions('g2', versions)(state) })
+    const mounted = await mountCanvas({ edit: (state) => { withVersions('g2', versions)(state) } })
     const { runtime, view, node, server, canvasOf } = mounted
     await waitFor(() => { node('g2') })
     // A character node takes no links: the release says so and opens no menu.
