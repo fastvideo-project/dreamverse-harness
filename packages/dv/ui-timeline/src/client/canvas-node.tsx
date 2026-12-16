@@ -20,7 +20,7 @@ import type { ProjectRecord, WireState } from '@dv/ui-kit/types.ts'
 import { TIMELINE_ID } from './definition.ts'
 import type {} from './locales.ts'
 import { TimelineEditor } from './TimelineEditor.tsx'
-import { placeClips, timelinesOf } from './timelines.ts'
+import { placeClips, timecode, timelinesOf } from './timelines.ts'
 
 /** The node type key of a placed timeline, the kind that `@dv/timeline` registers `timeline.place` under. */
 export const TIMELINE_NODE_KIND = 'timeline'
@@ -120,6 +120,23 @@ export function timelineNodeType(t: TimelineTranslate, show: (timeline: string) 
     open(node: NodeView) {
       const id = placedId(node.record)
       if (id !== null) show(id)
+    },
+    // A link from a node that offers a video adds that video after the last clip of the first video track.
+    linkActions(node, source, state) {
+      const video = source.offers.find(offer => offer.media === 'video')
+      const timeline = placedTimeline(state, node.record)
+      if (video === undefined || timeline === null) return []
+      const placed = placeClips(state, timeline)
+      const ends = placed.clips.filter(clip => clip.track === 0).map(clip => clip.startSec + clip.seconds)
+      const end = Math.round(Math.max(0, ...ends) * 100) / 100
+      const track = placed.tracks <= 1 ? t('track.video') : t('track.videoN', { n: 1 })
+      return [{
+        id: 'add-to-end', label: () => t('link.addToEnd'),
+        request: {
+          operation: 'timeline.clip_add', params: { timeline: timeline.id, asset: video.ref, track: 0, start_sec: end },
+          intent: t('intent.trackClipAdd', { name: track, at: timecode(end) }),
+        },
+      }]
     },
     rename(node: NodeView, name: string) {
       return name === '' ? null : { operation: RENAME, params: { timeline: placedId(node.record), name }, intent: t('intent.rename', { name }) }

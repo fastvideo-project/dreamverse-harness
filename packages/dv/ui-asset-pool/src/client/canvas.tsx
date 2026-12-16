@@ -5,7 +5,7 @@
  * `asset.placeholder` made is a `blank` node of one media type: an upload of a file of that type fills it and makes it
  * an `asset` node, and a generation of that media type fills it and makes it a node of the generation's kind. A click
  * on a selected blank node opens its editor, which offers the upload and the `dv.prompt` composer of the media type's
- * generation.
+ * generation, and a canvas link into a blank node stages an input of that generation.
  *
  * @module @dv/ui-asset-pool/canvas
  */
@@ -18,6 +18,7 @@ import type { DvClient } from '@dv/ui-kit/api.ts'
 import { CARD_SURFACE, mediaSizing, WIDE_RATIO } from '@dv/ui-kit/frame.ts'
 import { pickText, useText } from '@dv/ui-kit/locale.ts'
 import { playerBox } from '@dv/ui-kit/player-box.ts'
+import { withStagedInputs } from '@dv/ui-kit/references.ts'
 import type { WireModelEntry, WireOperation } from '@dv/ui-kit/types.ts'
 import type {} from '@dv/ui-media/contract'
 
@@ -72,15 +73,33 @@ export function generationOf(operations: readonly WireOperation[], media: BlankM
 }
 
 /**
- * The model that a blank node's composer starts with: the first installed catalog entry of the media type whose task
- * takes no references (`t2i`, `t2v`, `t2a`…), else the first installed entry of the media type.
+ * Whether a catalog entry's schema lists every role among the inputs its model takes.
+ * @param entry - the entry.
+ * @param roles - the input roles.
+ * @returns true when the schema's `inputs` names each role.
+ */
+function takesRoles(entry: WireModelEntry, roles: readonly string[]): boolean {
+  const schema = entry.schema
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) return false
+  const inputs: unknown = new Map(Object.entries(schema)).get('inputs')
+  return inputs !== null && typeof inputs === 'object' && !Array.isArray(inputs) && roles.every(role => Object.hasOwn(inputs, role))
+}
+
+/**
+ * The model that a blank node's composer starts with: with staged inputs, the first installed catalog entry of the media
+ * type whose schema takes every staged role; else, and without staged inputs, the first installed entry of the media
+ * type whose task takes no references (`t2i`, `t2v`, `t2a`…), else the first installed entry of the media type.
  * @param models - the model catalog.
  * @param media - the media type.
+ * @param roles - the roles of the staged inputs.
  * @returns the entry, or undefined when the catalog has none of the media type.
  */
-export function startingModel(models: readonly WireModelEntry[], media: BlankMedia): WireModelEntry | undefined {
+export function startingModel(
+  models: readonly WireModelEntry[], media: BlankMedia, roles: readonly string[] = [],
+): WireModelEntry | undefined {
   const usable = models.filter(entry => entry.modality === media && entry.runtime?.installed !== false)
-  return usable.find(entry => entry.task.startsWith('t2')) ?? usable[0]
+  const fitting = roles.length === 0 ? undefined : usable.find(entry => takesRoles(entry, roles))
+  return fitting ?? usable.find(entry => entry.task.startsWith('t2')) ?? usable[0]
 }
 
 /** The canvas menu entries of blank image, video and audio nodes, after the text node's entry. */
@@ -89,6 +108,7 @@ export const assetCreators: readonly NodeCreator[] = BLANK_MEDIA.map((media, ind
   label: BLANK_WORDING[media].item,
   order: 20 + index,
   request: () => ({ operation: BLANK_OPERATION, params: { media }, intent: `add an empty ${media} node` }),
+  linkOperation: operations => generationOf(operations, media)?.name,
 }))
 
 /** The asset node type. */
@@ -115,9 +135,16 @@ export const blankNodeType: NodeType = {
   label: () => pickText('空白节点', 'Blank node'),
   color: 'var(--dv-node-6)',
   opensOnClick: true,
+  linkOperation: ({ record }, operations) => {
+    const media = blankMediaOf(record)
+    return media === null ? undefined : generationOf(operations, media)?.name
+  },
   entry({ record }): TypeEntry {
     const media = blankMediaOf(record)
-    return { title: media === null ? pickText('空白节点', 'Blank node') : BLANK_WORDING[media].title(), assets: [], sizing: mediaSizing(undefined, WIDE_RATIO, 0) }
+    return {
+      title: media === null ? pickText('空白节点', 'Blank node') : BLANK_WORDING[media].title(), assets: [], sizing: mediaSizing(undefined, WIDE_RATIO, 0),
+      ...media === null ? {} : { emptyMedia: media },
+    }
   },
 }
 
@@ -217,16 +244,18 @@ export interface BlankEditorInjected {
  * generation ({@link generationOf}), which starts with no prompt and the {@link startingModel} of the catalog, and whose
  * model chip lists the catalog's models of the media type. A send runs the edited call with the blank node's record as
  * `based_on`, so the generated take fills this node; once it appears the canvas closes the editor and selects the
- * node, and the composer shows a refused request's error. Without a declared generation of the media type, a note says
- * that no model is available.
+ * node, and the composer shows a refused request's error. Inputs that canvas links staged for the node join the call,
+ * and the composer then starts with a model that takes their roles. Without a declared generation of the media type, a
+ * note says that no model is available.
  * @param props - the node, the state, the operations, the editor host, the API client, and the Factory renderer.
  * @returns the element.
  */
 export function BlankEditor(props: PropsRuntime<'dv.canvas.editor'> & PropsRenderFactories & InjectFace<BlankEditorInjected>): ReactNode {
-  const { node, state, operations, host, client, renderFactorySlot } = props
+  const { node, state, operations, host, staged, client, renderFactorySlot } = props
   const pick = useText()
   const media = blankMediaOf(node.record)
-  const generation = media === null ? undefined : generationOf(operations, media)?.name
+  const operation = media === null ? undefined : generationOf(operations, media)
+  const generation = operation?.name
   const [models, setModels] = useState<readonly WireModelEntry[] | null>(null)
   useEffect(() => {
     if (generation === undefined) return
@@ -235,15 +264,15 @@ export function BlankEditor(props: PropsRuntime<'dv.canvas.editor'> & PropsRende
     client.listModels(abort.signal).then(setModels, () => { if (!abort.signal.aborted) setModels([]) })
     return () => { abort.abort() }
   }, [client, generation])
-  // The composer starts over whenever its call changes, so the call changes only when the catalog or the operation does.
+  // The composer starts over whenever the text of its call changes: when the catalog, the operation or the staged inputs do.
   const call = useMemo((): PromptCall | null => {
     if (generation === undefined || media === null || models === null) return null
-    const entry = startingModel(models, media)
+    const entry = startingModel(models, media, [...new Set(staged.map(input => input.role))])
     const model = entry === undefined
       ? { modality: media }
       : { modality: entry.modality, task: entry.task, provider: entry.provider, model: entry.model }
-    return { operation: generation, params: { ...model, prompt: '' }, inputs: [] }
-  }, [generation, media, models])
+    return { operation: generation, params: { ...model, prompt: '' }, inputs: withStagedInputs([], staged, operation) }
+  }, [generation, operation, media, models, staged])
   if (media === null) return null
   const promptHost: PromptHost = {
     pickAssets: (chosen, done) => { host.pickAssets(chosen, { versions: true }, done) },

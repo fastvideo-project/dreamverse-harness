@@ -56,6 +56,43 @@ export interface NodeType {
    * a type whose maker sets `chooseCurrent` in `@dv/canvas`, such as a generation kind; absent offers neither.
    */
   choosesCurrent?: boolean
+  /**
+   * The operation whose next call a link into a node of this type adds an input to, such as `shot.render` for a video
+   * take: the canvas offers the roles of the operation's declared inputs that the linked node can fill, and the node's
+   * editor body receives the staged inputs in `EditorOwner.staged`. Absent, or undefined for one node, takes no links.
+   * @param node - the node.
+   * @param operations - the declared operations.
+   * @returns the operation name.
+   */
+  linkOperation?(node: NodeView, operations: readonly WireOperation[]): string | undefined
+  /**
+   * The writes that a link into a node of this type can run at once, such as adding the linked video to the end of a
+   * timeline; the canvas lists them in the link's menu above the roles of `linkOperation` and runs a picked one as a
+   * canvas write. Absent, or empty for one source, offers none.
+   * @param node - the node under the link.
+   * @param source - what the linked node offers.
+   * @param state - the project state.
+   * @returns the writes, top first.
+   */
+  linkActions?(node: NodeView, source: LinkSource, state: WireState): LinkAction[]
+}
+
+/**
+ * What a node offers through a link: each asset or version it can give, with its media type (`version` for a version
+ * of a reference kind, `<id>@<version>`), in the node's order; an empty node offers nothing yet and names the media type
+ * that fills it in `empty`.
+ */
+export interface LinkSource {
+  offers: ReadonlyArray<{ ref: string; media: string }>
+  empty: string | null
+}
+
+/** A write that a link into a node runs at once when the user picks it. */
+export interface LinkAction {
+  /** Unique within the node type's actions. */
+  id: string
+  label(): string
+  request: CanvasRequest
 }
 
 /** What a type supplies for one node at one version. */
@@ -68,6 +105,11 @@ export interface TypeEntry {
   assets?: readonly string[]
   /** One of `assets` that stands for the node in small views; default `assets[0]`. */
   preview?: string
+  /**
+   * For an empty node that a file or a take of one media type fills, such as a blank image node, that media type: a link
+   * from the node fits the roles of that type and waits for the node to be filled before it adds an input.
+   */
+  emptyMedia?: string
   /** The node's sizing, for the default size of a node without a stored size and the limits of a resize. */
   sizing: NodeSizing
   /** The kernel reference that this node stands for in a prompt, when it is not its record. */
@@ -257,6 +299,13 @@ export interface NodeCreator {
   order: number
   /** The write whose record makes the node: the ID of the record is the ID of the node. */
   request(state: WireState): CanvasRequest
+  /**
+   * The `NodeType.linkOperation` of the node that the write makes, so a link dropped on empty canvas can create the node
+   * linked; absent, or undefined for the declared operations, keeps the entry out of that menu.
+   * @param operations - the declared operations.
+   * @returns the operation name.
+   */
+  linkOperation?(operations: readonly WireOperation[]): string | undefined
 }
 
 /** The registries of the canvas, provided by `@dv/ui-canvas` as `ctx.dvCanvas`. */
@@ -305,12 +354,25 @@ export interface CardOwner {
   host: CardHost
 }
 
+/** One input that a link staged for a node's next call: a role of its `NodeType.linkOperation` and a reference text. */
+export interface StagedInput {
+  role: string
+  /** An asset ID, or `<id>@<version>` for a version of a reference kind. */
+  ref: string
+}
+
 /** Owner props of an editor body; the canvas draws the editor shell around it. */
 export interface EditorOwner<N extends NodeView = NodeView> {
   node: N
   state: WireState
   operations: readonly WireOperation[]
   host: EditorHost
+  /**
+   * The inputs that links into the node staged for its next call, in staging order; empty for a version other than the
+   * newest. A body that composes the call adds them to it. The canvas drops them once a new version joins the node or
+   * the user removes the link.
+   */
+  staged: readonly StagedInput[]
 }
 
 /** Owner props of the asset pool panel inside the canvas's picker. */

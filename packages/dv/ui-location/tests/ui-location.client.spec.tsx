@@ -124,7 +124,7 @@ describe('the location plugin', () => {
       importFiles: vi.fn<EditorHost['importFiles']>(), importInto: vi.fn<EditorHost['importInto']>(),
       openNode: vi.fn<EditorHost['openNode']>(), close: vi.fn<EditorHost['close']>(),
     } satisfies EditorHost
-    const { view } = runtime.renderSlot('dv.canvas.editor', { node, state, operations: [], host }, { entryKey: 'location' })
+    const { view } = runtime.renderSlot('dv.canvas.editor', { staged: [], node, state, operations: [], host }, { entryKey: 'location' })
     fireEvent.click(view.getByRole('button', { name: '移除 ref.png' }))
     expect(host.run).toHaveBeenLastCalledWith({
       operation: 'location.update', params: { location: 'l1' }, inputs: [{ role: 'reference', ref: 'shot1-last.png' }], intent: '在画布上移除 小巷 的一个参考',

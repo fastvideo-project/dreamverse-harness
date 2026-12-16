@@ -12,6 +12,7 @@ import type { Asset, WireModelEntry, WireOperation } from '@dv/ui-kit/types.ts'
 import type { EditorHost, NodeView, RerunRequest } from '../../ui-canvas/src/client/contract/index.ts'
 import { asset, canvasNode, fixtureState, OPERATIONS, record, scriptedFetch } from '../../ui-kit/tests/fixture.client.tsx'
 import { canvasNodes, disposeRuntimes, mountAssetPool, recordingHost } from './runtime.client.tsx'
+import { blankNodeType } from '../src/client/canvas.tsx'
 
 afterEach(async () => {
   cleanup()
@@ -110,7 +111,7 @@ describe('the asset card and editor', () => {
     const { runtime } = await mountAssetPool(({ renderSlot }) => nodes.map(node => (
       <section key={node.id}>
         <div data-testid={`${node.id}:card`}>{renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: byId(state.assets), textScale: 1, host }, { entryKey: node.type })}</div>
-        <div data-testid={`${node.id}:editor`}>{renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host }, { entryKey: node.type })}</div>
+        <div data-testid={`${node.id}:editor`}>{renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host, staged: [] }, { entryKey: node.type })}</div>
       </section>
     )))
     nodes = canvasNodes(runtime, state, IMPORTS)
@@ -138,7 +139,7 @@ describe('the asset card and editor', () => {
     let nodes: NodeView[] = []
     const host = recordingHost([])
     const { runtime } = await mountAssetPool(({ renderSlot }) => nodes.map(node => (
-      <div key={node.id} data-testid={`${node.id}:editor`}>{renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host }, { entryKey: node.type })}</div>
+      <div key={node.id} data-testid={`${node.id}:editor`}>{renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host, staged: [] }, { entryKey: node.type })}</div>
     )))
     nodes = canvasNodes(runtime, state, IMPORTS)
     const view = runtime.renderRoot()
@@ -156,7 +157,7 @@ describe('the asset card and editor', () => {
     const { runtime } = await mountAssetPool(({ renderSlot }) => nodes.map(node => (
       <section key={node.id}>
         <div data-testid="card">{renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: byId(state.assets), textScale: 1, host }, { entryKey: node.type })}</div>
-        <div data-testid="editor">{renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host }, { entryKey: node.type })}</div>
+        <div data-testid="editor">{renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host, staged: [] }, { entryKey: node.type })}</div>
       </section>
     )))
     nodes = canvasNodes(runtime, state, placed('fresh.png')).filter(node => node.type === 'asset')
@@ -195,7 +196,7 @@ describe('disposal of the canvas registrations', () => {
         {nodes.map(node => (
           <section key={node.id}>
             <div data-testid="card">{renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: byId(state.assets), textScale: 1, host }, { entryKey: node.type })}</div>
-            <div data-testid="editor">{renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host }, { entryKey: node.type })}</div>
+            <div data-testid="editor">{renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host, staged: [] }, { entryKey: node.type })}</div>
           </section>
         ))}
         {renderSlot('dv.canvas.picker', { projectId: 'p1', session: 's5', onOpen: () => {} }, { entryKey: 'assets' })}
@@ -244,7 +245,7 @@ describe('the blank node', () => {
     const { runtime } = await mountAssetPool(({ renderSlot }) => nodes.map(node => (
       <section key={node.id}>
         <div data-testid="card">{renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: {}, textScale: 1, host }, { entryKey: node.type })}</div>
-        <div data-testid="editor">{renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host }, { entryKey: node.type })}</div>
+        <div data-testid="editor">{renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host, staged: [] }, { entryKey: node.type })}</div>
       </section>
     )))
     nodes = canvasNodes(runtime, state, { e9: canvasNode('blank', ['e9']) }).filter(node => node.id === 'e9')
@@ -289,7 +290,7 @@ describe('the blank node', () => {
     const host: EditorHost = { ...recordingHost([]), rerun: (request) => { reruns.push(request); return Promise.resolve() } }
     let nodes: NodeView[] = []
     const { runtime } = await mountAssetPool(({ renderSlot }) => nodes.map(node => (
-      <div key={node.id} data-testid="editor">{renderSlot('dv.canvas.editor', { node, state, operations, host }, { entryKey: node.type })}</div>
+      <div key={node.id} data-testid="editor">{renderSlot('dv.canvas.editor', { node, state, operations, host, staged: [] }, { entryKey: node.type })}</div>
     )))
     const calls: PromptCall[] = []
     const still = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
@@ -310,5 +311,41 @@ describe('the blank node', () => {
       operation: 'image.generate', inputs: [], params: { modality: 'image', task: 't2i', provider: 'openrouter', model: 'flux', prompt: 'a red fox' },
       based_on: 'e9', intent: 'Generate into Empty image from the canvas',
     }])
+  })
+
+  it('takes links into the generation of its media type, and starts the composer with the staged inputs on a model that takes their roles', async () => {
+    const render: WireOperation = {
+      name: 'shot.render', version: '1', description: 'One shot.', outputs: [{ role: 'video', type: 'video' }], deterministic: false, resource: 'gpu',
+      inputs: { reference: { type: 'any', description: '', many: true, versioned: true }, first_frame: { type: 'image', description: '' } },
+      params: { modality: { type: 'string', required: true }, model: { type: 'string', required: true }, prompt: { type: 'string', required: true } },
+    }
+    const models: WireModelEntry[] = [
+      { modality: 'video', task: 't2v', provider: 'fastvideo', model: 'plain', description: '', schema: { inputs: {} } },
+      { modality: 'video', task: 'i2v', provider: 'fastvideo', model: 'framed', description: '', schema: { inputs: { first_frame: { min: 0 } } } },
+    ]
+    vi.stubGlobal('fetch', scriptedFetch({ models }).fetch)
+    const state = fixtureState()
+    const placeholder = record({ id: 'e9', operation: 'asset.placeholder', params: { media: 'video' }, outputs: [], surface: 'canvas' })
+    state.components.proj.records.push(placeholder)
+    const operations = [...OPERATIONS.filter(each => each.name !== 'shot.render'), render]
+    let nodes: NodeView[] = []
+    const { runtime } = await mountAssetPool(({ renderSlot }) => nodes.map(node => (
+      <div key={node.id}>{renderSlot('dv.canvas.editor', { node, state, operations, host: recordingHost([]), staged: [{ role: 'first_frame', ref: 'shot1-last.png' }] }, { entryKey: node.type })}</div>
+    )))
+    const calls: PromptCall[] = []
+    const still = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+    const composer = { check: () => Promise.reject(new Error('unused')), reloadModels: () => {}, hooks: { models: still(null), modelsFailure: still(null), paramBars: still([]), versionKinds: still(null) } }
+    runtime.ctx.slots.registerFactory({ name: 'dv.prompt', scope: 'root', inject: () => composer }, ({ call }) => {
+      calls.push(call)
+      return <span>composer</span>
+    })
+    nodes = canvasNodes(runtime, state, { e9: canvasNode('blank', ['e9']) }).filter(node => node.id === 'e9')
+    expect(blankNodeType.linkOperation?.(nodes[0]!, operations)).toBe('shot.render')
+    const view = runtime.renderRoot()
+    await waitFor(() => { view.getByText('composer') })
+    expect(calls.at(-1)).toEqual({
+      operation: 'shot.render', params: { modality: 'video', task: 'i2v', provider: 'fastvideo', model: 'framed', prompt: '' },
+      inputs: [{ role: 'first_frame', ref: 'shot1-last.png' }],
+    })
   })
 })

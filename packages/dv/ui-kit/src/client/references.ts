@@ -12,7 +12,7 @@
  */
 import { formatInputSyntax, splitInputRef } from '@dv/project/grammar'
 import type { VersionKind } from './registries.ts'
-import type { ProjectAsset, ProjectRecord, WireInputRef, WireState } from './types.ts'
+import type { ProjectAsset, ProjectRecord, WireInputRef, WireOperation, WireState } from './types.ts'
 
 /**
  * The kind, ID and version of a stored input reference that names a version of a reference kind.
@@ -50,6 +50,30 @@ export function requestInputsOf(record: Pick<ProjectRecord, 'inputs'>): Array<{ 
     if (!('version' in input.ref) || previous?.role !== input.role || previous.ref !== ref) inputs.push({ role: input.role, ref })
   }
   return inputs
+}
+
+/**
+ * A call's inputs with staged inputs added, such as the ones that canvas links stage: a staged input of a role that takes
+ * one input replaces that role's input, and one of a role that takes several joins the end unless the call has it.
+ * @param inputs - the call's inputs.
+ * @param staged - the staged inputs, in staging order.
+ * @param operation - the call's operation, whose declared inputs say which roles take several; undefined takes several for none.
+ * @returns the inputs.
+ */
+export function withStagedInputs(
+  inputs: ReadonlyArray<{ role: string; ref: string }>, staged: ReadonlyArray<{ role: string; ref: string }>,
+  operation: Pick<WireOperation, 'inputs'> | undefined,
+): Array<{ role: string; ref: string }> {
+  let result = inputs.map(input => ({ role: input.role, ref: input.ref }))
+  for (const input of staged) {
+    if (operation?.inputs[input.role]?.many === true) {
+      const held = result.some(each => each.role === input.role && each.ref === input.ref)
+      if (!held) result = [...result, { role: input.role, ref: input.ref }]
+    } else {
+      result = [...result.filter(each => each.role !== input.role), { role: input.role, ref: input.ref }]
+    }
+  }
+  return result
 }
 
 /**

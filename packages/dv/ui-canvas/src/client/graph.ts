@@ -256,3 +256,17 @@ export function previewOf(entry: Pick<NodeEntry, 'preview' | 'assets'>): string 
 export function isFinished(entry: Pick<CanvasNode, 'flags' | 'record'>): boolean {
   return !entry.flags.rendering && entry.record.outputs.length > 0
 }
+
+/**
+ * The SVG path of an edge from a point on one node's right side to a point on another node's left side: a cubic curve
+ * that leaves and arrives horizontally, bending at least 40 units.
+ * @param x1 - the start's x.
+ * @param y1 - the start's y.
+ * @param x2 - the end's x.
+ * @param y2 - the end's y.
+ * @returns the path data.
+ */
+export function edgePath(x1: number, y1: number, x2: number, y2: number): string {
+  const bend = Math.max(40, Math.abs(x2 - x1) / 2)
+  return `M ${String(x1)} ${String(y1)} C ${String(x1 + bend)} ${String(y1)}, ${String(x2 - bend)} ${String(y2)}, ${String(x2)} ${String(y2)}`
+}

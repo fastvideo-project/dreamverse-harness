@@ -34,8 +34,8 @@ afterEach(async () => {
  * Open the take editor of one record of a state, as the canvas renders it for the node that has the record as a version,
  * at that version; an appended record gets a node of its own.
  * @param id - the record ID.
- * @param options - the record changes, a record to append, the declarations the canvas passes, and what the host's
- *   `rerun` returns.
+ * @param options - the record changes, a record to append, the declarations the canvas passes, what the host's
+ *   `rerun` returns, and the inputs that canvas links staged.
  * @returns the editor's view, the recording host, and `openRecord`, which shows the editor of a record of the same state
  *   in the same slot, with the declarations it is given.
  */
@@ -44,6 +44,7 @@ async function openEditor(id: string, options: {
   append?: ProjectRecord
   operations?: WireOperation[]
   rerun?: () => Promise<void>
+  staged?: Array<{ role: string; ref: string }>
 } = {}) {
   const mounted = await mountKit({ 'dv.canvas.editor': { kind: 'keyed', scope: 'root' } })
   runtime = mounted.runtime
@@ -62,7 +63,7 @@ async function openEditor(id: string, options: {
     const shown = nodeOfRecord(state, recordId)
     if (shown === null) throw new Error(`no node of ${recordId}`)
     const node = nodeAt(mounted.canvas, state, operations, shown, recordId)
-    return mounted.runtime.renderSlot('dv.canvas.editor', { node, state, operations: declared, host }, { entryKey: 'test_take' })
+    return mounted.runtime.renderSlot('dv.canvas.editor', { staged: options.staged ?? [], node, state, operations: declared, host }, { entryKey: 'test_take' })
   }
   return { ...openRecord(id), host, openRecord }
 }
@@ -132,6 +133,15 @@ describe('the take editor', () => {
       params: { modality: 'video', task: 'ref2v', provider: 'fastvideo', model: 'fasth3', prompt: 'hero walks through the rain at night in the city' },
       intent: '在画布上生成 shot.render 的新版本', based_on: 'g1',
     })
+  })
+
+  it('adds the inputs that canvas links staged to the take\'s call and its rerun', async () => {
+    document.documentElement.lang = 'zh-CN'
+    const { container, view, host } = await openEditor('g1', { staged: [{ role: 'reference', ref: 'shot2.mp4' }] })
+    await waitFor(() => { expect(container.querySelector('[data-reference-tile="shot2.mp4"]')).not.toBeNull() })
+    fireEvent.click(await sendButton(view, '生成新版本'))
+    await waitFor(() => { expect(host.rerun).toHaveBeenCalledTimes(1) })
+    expect(host.rerun.mock.calls[0]?.[0].inputs).toEqual([{ role: 'reference', ref: 'hero@1' }, { role: 'reference', ref: 'shot2.mp4' }])
   })
 
   it('sends a param that a chip of the composer changed', async () => {
