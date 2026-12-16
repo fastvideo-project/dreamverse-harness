@@ -9,7 +9,6 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import type { HistoryRow } from '@dv/ui-history/contract'
 import { createRegistry } from '@dv/ui-kit/registries.ts'
-import type { WireOperation } from '@dv/ui-kit/types.ts'
 import type { EditorHost, NodeView } from '../../ui-canvas/src/client/contract/index.ts'
 import { createDvCanvas } from '../../ui-canvas/src/client/dv-canvas.ts'
 import { buildCanvasGraph } from '../../ui-canvas/src/client/graph.ts'
@@ -177,10 +176,10 @@ describe('the shot render takes', () => {
     const takes = shotsOf(canvas, state)
     const chipsOf = (container: HTMLElement): (string | null)[] => [...container.querySelectorAll('[data-param-chip]')]
       .map(chip => chip.getAttribute('data-param-chip'))
-    const editor = mounted.renderSlot('dv.canvas.editor', { node: takes.get('g1')!, state, operations, host: host() }, { entryKey: 'shot' })
+    const editor = mounted.renderSlot('dv.canvas.editor', { staged: [], node: takes.get('g1')!, state, operations, host: host() }, { entryKey: 'shot' })
     await waitFor(() => { expect(chipsOf(editor.container)).toContain('duration_sec') })
     expect(chipsOf(editor.container)).not.toContain('continuation_seconds')
-    editor.update({ node: takes.get('g2')!, state, operations, host: host() }, { entryKey: 'shot' })
+    editor.update({ staged: [], node: takes.get('g2')!, state, operations, host: host() }, { entryKey: 'shot' })
     await waitFor(() => { expect(chipsOf(editor.container)).toContain('continuation_seconds') })
     expect(editor.container.querySelector<HTMLInputElement>('input[data-param-chip="continuation_seconds"]')?.value).toBe('3')
   })

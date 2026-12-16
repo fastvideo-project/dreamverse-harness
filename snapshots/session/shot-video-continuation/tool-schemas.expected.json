@@ -98,7 +98,7 @@
     },
     {
       "name": "dv_models_list",
-      "description": "List the models you can generate with, each with its key (modality, task, provider, model), its description and the name of its prompt skill, if it has one.",
+      "description": "List the models you can generate with, each with its key (modality, task, provider, model), its description, its hosting, and its display name, worker selection and prompt skill when available.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -139,6 +139,10 @@
             "type": "string",
             "description": "The model from dv_models_list."
           },
+          "worker": {
+            "type": "string",
+            "description": "The exact ID of an enabled worker. Omit for provider-wide status or automatic load placement. Specify worker to unload only that device."
+          },
           "reason": {
             "type": "string",
             "description": "Why you call this, in the user's words or your own summary; recorded as the intent of the record."
@@ -166,17 +170,21 @@
     },
     {
       "name": "dv_models_select",
-      "description": "Choose the video model for subsequent generations in this conversation. Pass empty provider and model strings to let the operator choose. Existing renders keep their model. Selecting does not download weights; the model loads when generation starts. The choice is not a project history step: dv_proj_undo and dv_proj_redo do not change it; to go back, select the earlier model again.",
+      "description": "Choose the model of one modality (video, image or audio) for subsequent generations in this conversation. Pass empty provider and model strings to let the operator choose. Existing generations keep their model. Selecting does not download weights; the model loads when generation starts. The choice is not a project history step: dv_proj_undo and dv_proj_redo do not change it; to go back, select the earlier model again.",
       "parameters": {
         "type": "object",
         "properties": {
+          "modality": {
+            "type": "string",
+            "description": "The modality from dv_models_list, such as video or image."
+          },
           "provider": {
             "type": "string",
             "description": "The provider from dv_models_list, or empty for Auto."
           },
           "model": {
             "type": "string",
-            "description": "The video model from dv_models_list, or empty for Auto."
+            "description": "The model from dv_models_list, or empty for Auto."
           },
           "reason": {
             "type": "string",
@@ -195,6 +203,7 @@
           }
         },
         "required": [
+          "modality",
           "provider",
           "model",
           "reason"
@@ -222,6 +231,10 @@
           "model": {
             "type": "string",
             "description": "The model from dv_models_list."
+          },
+          "worker": {
+            "type": "string",
+            "description": "The exact ID of an enabled worker. Omit for provider-wide status or automatic load placement. Specify worker to unload only that device."
           },
           "reason": {
             "type": "string",
@@ -258,6 +271,10 @@
           "model": {
             "type": "string",
             "description": "The model from dv_models_list."
+          },
+          "worker": {
+            "type": "string",
+            "description": "The exact ID of an enabled worker. Omit for provider-wide status or automatic load placement. Specify worker to unload only that device."
           },
           "reason": {
             "type": "string",
@@ -397,7 +414,7 @@
     },
     {
       "name": "dv_shot_render",
-      "description": "Render one take of a shot with a model from dv_models_list; modality, task, provider and model name it and are required. Task ref2v renders from reference media through the reference input: imported assets, or versions with reference assets (<id>@<version>, such as c1@1); the prompt cites each reference image as @[<label>](dv:asset/<asset ID>). dv_models_get lists the inputs, media types and counts each model accepts. Task i2v renders from one first_frame image, with no reference or last_frame input. Task l2v renders toward one last_frame image, with no reference or first_frame input. Task fl2v renders between image inputs first_frame and last_frame; both are required, with no reference input. Pass continue_from to start from the last still of an earlier shot when the model takes a first frame. Pass continue_video_from to guide ongoing motion or audio with a previous shot's tail as a video reference; cite it as @[previous clip](dv:input/continuation_video). Audio continuity depends on the model's audio conditioning. The model's own parameters go in extra (see dv_models_get). Outputs: the video, then its last still. Every call is a new take; a changed prompt for the same shot passes based_on. Uses the GPU.",
+      "description": "Render one take of a shot with a model from dv_models_list; modality, task, provider and model name it and are required. Task ref2v renders from reference media through the reference input: imported assets, or versions with reference assets (<id>@<version>, such as c1@1); the prompt cites each reference image as @[<label>](dv:asset/<asset ID>). dv_models_get lists the inputs, media types and counts each model accepts. Task i2v renders from one first_frame image, with no reference or last_frame input. Task l2v renders toward one last_frame image, with no reference or first_frame input. Task fl2v renders between image inputs first_frame and last_frame; both are required, with no reference input. Task v2v regenerates one existing take, passed as its one reference input (<record>#0, the take's video output), with no frame input, such as upscaling a draft to 2K; reuse that take's prompt unchanged. Pass continue_from to start from the last still of an earlier shot when the model takes a first frame. Pass continue_video_from to guide ongoing motion or audio with a previous shot's tail as a video reference; cite it as @[previous clip](dv:input/continuation_video). Audio continuity depends on the model's audio conditioning. The model's own parameters go in extra (see dv_models_get). A model whose catalog entry reports hosting: managed runs on the provider's servers and uses no local GPU. Outputs: the video, then its last still. Every call is a new take; a changed prompt for the same shot passes based_on. Uses the GPU.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -421,9 +438,13 @@
             "type": "string",
             "description": "The complete prompt; follow the prompt skill that dv_models_list names for the model, if any."
           },
+          "worker": {
+            "type": "string",
+            "description": "The exact ID of an enabled worker. Omit for automatic placement. A pinned render never falls back to another worker."
+          },
           "duration_sec": {
-            "type": "integer",
-            "description": "Whole seconds within the model range; default the model minimum."
+            "type": "number",
+            "description": "Duration in seconds. Use a value the model supports. Defaults to the shortest."
           },
           "aspect_ratio": {
             "type": "string",

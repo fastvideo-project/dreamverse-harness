@@ -7,6 +7,7 @@ export const inject = ['dvModels']
 export function apply(ctx) {
   const entry = {
     modality: 'video', task: 'ref2v', provider: 'snapshot', model: 'video-reference',
+    hosting: 'self-hosted',
     description: 'Video references with audio conditioning.',
     facts: async () => ({
       modelId: 'video-reference', aspectRatios: ['16:9'], resolutions: ['720p'],
