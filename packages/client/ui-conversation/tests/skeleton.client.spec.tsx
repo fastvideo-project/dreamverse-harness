@@ -843,7 +843,7 @@ describe('ConversationRoot resident composer', () => {
 
 describe('ConversationSession owner focus', () => {
   /** Mount the strict Session body with a pinned View and record the owner props its View receives. */
-  function mountPinned(owner: { view?: string; focus?: string }) {
+  function mountPinned(owner: Pick<ConversationSessionSlotProps, 'view' | 'focus' | 'inspectCall'>, fallback?: (callId: string) => void) {
     const useSession = bindSnapshotSelector(createSnapshotStore<SessionSnapshot>(sessionSnapshotOf()))
     const useConversation = bindSnapshotSelector(createSnapshotStore<ConversationSnapshot>(EMPTY_CONVERSATION_SNAPSHOT))
     const store = createConversationStore().create()
@@ -853,7 +853,7 @@ describe('ConversationSession owner focus', () => {
       viewOwners.push({ only: opts?.only, owner: viewOwner })
       return null
     }) as ConversationSessionSlotProps['renderSlot']
-    const element = (props: { view?: string; focus?: string }) => (
+    const element = (props: typeof owner) => (
       <ConversationSession
         {...props}
         sessionId={SID}
@@ -861,7 +861,7 @@ describe('ConversationSession owner focus', () => {
         useSession={useSession}
         useConversation={useConversation}
         useConversationViews={selector => selector([{ id: 'chat', label: 'Chat' }, { id: 'trajectory', label: 'Trajectory' }])}
-        useInspectCall={selector => selector(undefined)}
+        useInspectCall={selector => selector(fallback)}
         useChat={useChat}
         useTrajectory={useTrajectory}
         useSessions={bindSnapshotSelector(createSnapshotStore<SessionListState>({ ids: [], byId: {}, phase: 'ready', projectionsBySession: {} }))}
@@ -883,6 +883,18 @@ describe('ConversationSession owner focus', () => {
     const view = render(element(owner))
     return { view, store, viewOwners, element, last: () => viewOwners[viewOwners.length - 1] }
   }
+
+  it('forwards the pinned owner’s Inspect action and falls back when the owner removes it', () => {
+    const inspectCall = vi.fn()
+    const fallback = vi.fn()
+    const b = mountPinned({ view: 'chat', inspectCall }, fallback)
+    b.last()?.owner.inspectCall?.('call-1')
+    expect(inspectCall).toHaveBeenCalledExactlyOnceWith('call-1')
+    expect(fallback).not.toHaveBeenCalled()
+    b.view.rerender(b.element({ view: 'chat' }))
+    b.last()?.owner.inspectCall?.('call-2')
+    expect(fallback).toHaveBeenCalledExactlyOnceWith('call-2')
+  })
 
   it('addresses an owner focus to the pinned View until the View acknowledges it', () => {
     const b = mountPinned({ view: 'trajectory', focus: 'call-1' })

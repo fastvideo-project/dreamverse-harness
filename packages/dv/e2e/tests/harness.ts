@@ -1,6 +1,6 @@
 /**
  * Boot the shipped `video-harness` profile for a browser test: a fake FastVideo backend and a scripted model server
- * started in this process, an isolated harness home with the profile manifest, and `dsh web` on a free port. The
+ * started in this process, an isolated harness home with the profile manifest, and `dsh web` on a loopback port. The
  * returned handle carries the token URL, a cookie-aware JSON client for `/api/dv/*`, and the teardown.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -181,12 +181,13 @@ function awaitTokenUrl(child: ChildProcess, output: string[]): Promise<string> {
     const scan = (chunk: Buffer): void => {
       const text = chunk.toString('utf8')
       output.push(text)
-      const match = /dsh web: (http:\/\/\S+)/.exec(text)
+      const match = /dsh web: (http:\/\/\S+)\r?\n/u.exec(output.join(''))
       if (match !== null) { clearTimeout(timer); resolve(match[1] ?? '') }
     }
     child.stdout?.on('data', scan)
     child.stderr?.on('data', scan)
-    child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`dsh web exited with ${String(code)} before printing its URL:\n${output.join('')}`)) })
+    child.once('error', (error) => { clearTimeout(timer); reject(error) })
+    child.once('close', (code) => { clearTimeout(timer); reject(new Error(`dsh web exited with ${String(code)} before printing its URL:\n${output.join('')}`)) })
   })
 }
 
@@ -207,12 +208,27 @@ async function sessionCookie(tokenUrl: string): Promise<string> {
  * @param options - `modelBaseUrl` points the agent's OpenAI-compatible route (with `/v1`) at a test model, such as
  *   `startScriptedModel` from `scripted-model.ts`; by default the route points at the Messages mock.
  *   `playableVideos` makes the fake backend encode VP9 videos with a per-prompt color, which Chromium can play.
+ *   `prepareHome` lets a test seed Sessions before the profile discovers their Workspaces.
+ *   `patch` is the path to an optional launcher overlay.
  * @returns the booted harness; call `close` in teardown even on failure.
  */
 export async function bootHarness(
-  options: { modelBaseUrl?: string; playableVideos?: boolean } = {},
+  options: {
+    modelBaseUrl?: string
+    playableVideos?: boolean
+    prepareHome?: (paths: { harnessHome: string; projectsFolder: string }) => Promise<void>
+    patch?: string
+  } = {},
 ): Promise<BootedHarness> {
   const scratch = mkdtempSync(join(tmpdir(), 'dv-e2e-'))
+  const home = join(scratch, 'dsh-home')
+  const projectsFolder = join(scratch, 'DreamVerse')
+  try {
+    await options.prepareHome?.({ harnessHome: home, projectsFolder })
+  } catch (error) {
+    rmSync(scratch, { recursive: true, force: true })
+    throw error
+  }
   const backend = await startFakeBackend(join(scratch, 'backend'), { playable: options.playableVideos === true })
   const model = await startMockLlmServer({
     port: 0,
@@ -223,7 +239,6 @@ export async function bootHarness(
   // a profile patch, and a link to this checkout's bundle package. The profile patch mounts the bundle's disabled
   // `dv-fastvideo` row with the fake backend as its config and disables the `dv-uniserve` row, so fasth3 renders only
   // for task ref2v, on the fake backend.
-  const home = join(scratch, 'dsh-home')
   const profileDir = join(home, 'profiles', 'video-harness')
   mkdirSync(join(profileDir, 'node_modules', '@dv'), { recursive: true })
   writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
@@ -235,15 +250,18 @@ export async function bootHarness(
     `          baseUrl: ${backend.url}`, `          modelFacts: ${JSON.stringify(MODEL_FACTS)}`, '- id: dv-uniserve', '  disabled: true', '',
   ].join('\n'))
   symlinkSync(join(REPO_ROOT, 'packages/bundle/dv'), join(profileDir, 'node_modules', '@dv', 'bundle'))
-  const port = await freePort()
-  const projectsFolder = join(scratch, 'DreamVerse')
   const output: string[] = []
-  const child = spawn(process.execPath, ['--import', 'tsx/esm', 'apps/cli/src/bin.ts', '--profile', 'video-harness', '--port', String(port), '--no-open'], {
+  const child = spawn(process.execPath, [
+    '--import', 'tsx/esm', 'apps/cli/src/bin.ts', '--profile', 'video-harness',
+    ...options.patch === undefined ? [] : ['--patch', options.patch],
+    '--port', '0', '--no-open',
+  ], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
       PATH: `${dirname(process.execPath)}:${process.env['PATH'] ?? ''}`,
       DSH_HOME: home,
+      DSH_TELEMETRY_DISABLED: '1',
       DV_PROJECTS_FOLDER: projectsFolder,
       DV_FFMPEG: FFMPEG,
       DV_PUBLIC_URL: '',
@@ -253,18 +271,30 @@ export async function bootHarness(
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
+  const exited = new Promise<void>((resolve) => { child.once('close', () => { resolve() }) })
+  const close = async (): Promise<void> => {
+    let forced = false
+    const force = setTimeout(() => { forced = child.kill('SIGKILL') }, 10_000)
+    try {
+      child.kill('SIGTERM')
+      await exited
+    } finally {
+      clearTimeout(force)
+      try { await Promise.all([backend.close(), model.close()]) }
+      finally { rmSync(scratch, { recursive: true, force: true }) }
+    }
+    if (forced) throw new Error('dsh web did not stop after SIGTERM.')
+  }
   let tokenUrl: string
+  let cookie: string
   try {
     tokenUrl = await awaitTokenUrl(child, output)
+    cookie = await sessionCookie(tokenUrl)
   } catch (error) {
-    child.kill('SIGKILL')
-    await backend.close()
-    await model.close()
-    rmSync(scratch, { recursive: true, force: true })
+    await close()
     throw error
   }
   const origin = new URL(tokenUrl).origin
-  const cookie = await sessionCookie(tokenUrl)
   const call = async (path: string, init: RequestInit): Promise<unknown> => {
     const response = await fetch(`${origin}${path}`, { ...init, headers: { ...init.headers, cookie, 'content-type': 'application/json' } })
     const text = await response.text()
@@ -282,32 +312,8 @@ export async function bootHarness(
       get: path => call(path, { method: 'GET' }),
       post: (path, body) => call(path, { method: 'POST', body: JSON.stringify(body) }),
     },
-    close: async () => {
-      child.kill('SIGTERM')
-      const exited = new Promise<void>((resolve) => { child.once('exit', () => { resolve() }) })
-      const forced = new Promise<void>((resolve) => { setTimeout(() => { child.kill('SIGKILL'); resolve() }, 10_000) })
-      await Promise.race([exited, forced])
-      await backend.close()
-      await model.close()
-      rmSync(scratch, { recursive: true, force: true })
-    },
+    close,
   }
-}
-
-/**
- * An OS-assigned free port, released before use: `dsh web` needs a concrete `--port`.
- * @returns the port number.
- */
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer()
-    probe.once('error', reject)
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address()
-      if (address === null || typeof address === 'string') { probe.close(() => { reject(new Error('port probe returned no address')) }); return }
-      probe.close(() => { resolve(address.port) })
-    })
-  })
 }
 
 /**
