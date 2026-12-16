@@ -29,6 +29,11 @@ export interface NodeType {
   color: string
   /** The words that the canvas draws over the body of a running node and inside the frame of a failed node. */
   status?: NodeStatusText
+  /**
+   * Whether a click on a selected node of this type opens its editor, so a first click selects the node and a second one
+   * opens it at any pace; a double click opens it as it opens any node. Absent means false.
+   */
+  opensOnClick?: boolean
   /** The parts of one node that vary by type, from the node and one of its versions; a pending version has no outputs. */
   entry(node: NodeInput): TypeEntry
   /**
@@ -159,10 +164,15 @@ export interface NodeHost {
   openNode(nodeId: string): void
   /** Close the editor and clear the selection. */
   close(): void
+  /**
+   * Import a local file as a canvas import whose record is `based_on` record `basedOn`, so it becomes the next version
+   * of the node that shows that record, such as an empty asset node. The canvas shows the error of a refused import.
+   */
+  importInto(basedOn: string, file: File): void
 }
 
 /** What the canvas lends a card body: the writes of the node host. */
-export type CardHost = Pick<NodeHost, 'run' | 'rerun'>
+export type CardHost = Pick<NodeHost, 'run' | 'rerun' | 'importInto'>
 
 /**
  * What the canvas lends an editor body: the node host with the editor's asset picker and file import, and a rerun that
@@ -235,6 +245,20 @@ export interface NodeAction<N extends NodeView = NodeView> {
   run(node: N, host: NodeHost): void
 }
 
+/**
+ * One node entry of the canvas's right-click menu, under Upload: a write that makes a blank node, which the user fills
+ * afterwards. The canvas runs the write as a canvas write and moves the new node to the point of the right click.
+ * Registry `dvCanvas.creators`, keyed by `id`; the menu lists the entries by `order`.
+ */
+export interface NodeCreator {
+  /** Unique, such as '@dv/ui-text-node:text'; the owner is the part before ':'. */
+  id: string
+  label(): string
+  order: number
+  /** The write whose record makes the node: the ID of the record is the ID of the node. */
+  request(state: WireState): CanvasRequest
+}
+
 /** The registries of the canvas, provided by `@dv/ui-canvas` as `ctx.dvCanvas`. */
 export interface DvCanvas {
   /** Keyed by `type`. */
@@ -246,6 +270,7 @@ export interface DvCanvas {
   /** Keyed by `id`. */
   actions: Registry<NodeAction>
   /** Keyed by `id`. */
+  creators: Registry<NodeCreator>
   addMenu: Registry<AddMenuSection>
 }
 

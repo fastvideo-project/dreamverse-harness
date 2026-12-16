@@ -58,3 +58,30 @@ it('stores an imported file as an asset.import record with the caller\'s surface
   expect(await post({ ...canvas, project: 'missing' }, new Uint8Array(lastFrame)))
     .toMatchObject({ status: 404, json: { error: expect.any(String), code: 'unknown_project' } })
 })
+
+it('fills an empty asset node with an import based on its record, and refuses a file of another media type', async () => {
+  const fixture = await startBase()
+  fixtures.push(fixture)
+  const origin = { actor: 'user', surface: 'canvas', session: null, turn: null, tool_call: null } as const
+  const projectId = (await fixture.project.createProject(await fixture.project.newProjectFolder('fill'), 'fill', { ...origin, intent: 'test' })).id
+  const [route] = assetImportRoutes({ project: fixture.project, assets: fixture.assets })
+  if (route === undefined) throw new Error('no asset import route')
+  const post = async (query: Record<string, string>): Promise<{ status: number; json: unknown }> => {
+    const url = `http://localhost${ASSET_IMPORT_ROUTE}?${new URLSearchParams(query).toString()}`
+    const response = await route.fetch(new Request(url, { method: 'POST', body: new Uint8Array([1, 2, 3]) }))
+    return { status: response.status, json: await response.json() }
+  }
+  const { record: empty } = await fixture.project.run({
+    ...origin, project: projectId, operation: 'asset.placeholder', params: { media: 'audio' }, inputs: [], intent: 'add an empty audio node',
+  })
+  if (empty === null) throw new Error('no placeholder record')
+  const query = { project: projectId, surface: 'canvas', based_on: empty.id }
+  expect(await post({ ...query, name: 'still.png', mime: 'image/png' })).toEqual({
+    status: 400, json: { error: 'This node takes an audio file; still.png is image/png.', code: 'invalid_params' },
+  })
+  const filled = await post({ ...query, name: 'voice.wav', mime: 'audio/wav' })
+  expect(filled).toMatchObject({ status: 200, json: { record: { based_on: empty.id, operation: 'asset.import', status: 'done', params: { place: true } } } })
+  const { asset } = filled.json as { asset: AssetId }
+  const canvas = fixture.project.getState(projectId).components.canvas
+  expect(canvas.assets[asset]).toBe(empty.id)
+})

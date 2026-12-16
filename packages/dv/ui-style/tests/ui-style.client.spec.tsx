@@ -90,7 +90,7 @@ function nodeOf(runtime: SlotTestRuntime, state: WireState, id: string): NodeVie
 const assetsOf = (state: WireState, node: NodeView): Record<string, Asset> =>
   Object.fromEntries(state.assets.filter(entry => node.assets.includes(entry.id)).map(entry => [entry.id, entry]))
 
-const cardHost = (): CardHost => ({ run: vi.fn<CardHost['run']>(), rerun: vi.fn<CardHost['rerun']>() })
+const cardHost = (): CardHost => ({ run: vi.fn<CardHost['run']>(), rerun: vi.fn<CardHost['rerun']>(), importInto: vi.fn<CardHost['importInto']>() })
 
 async function candidates(sources: readonly MentionSource[]) {
   return await sources[0]?.candidates({} as never, { query: '', signal: new AbortController().signal } as never) ?? []
@@ -121,7 +121,7 @@ describe('the style plugin', () => {
 
     const host = {
       run: vi.fn<EditorHost['run']>(), rerun: vi.fn<EditorHost['rerun']>(), pickAssets: vi.fn<EditorHost['pickAssets']>(), preview: vi.fn<EditorHost['preview']>(),
-      importFiles: vi.fn<EditorHost['importFiles']>(),
+      importFiles: vi.fn<EditorHost['importFiles']>(), importInto: vi.fn<EditorHost['importInto']>(),
       openNode: vi.fn<EditorHost['openNode']>(), close: vi.fn<EditorHost['close']>(),
     } satisfies EditorHost
     const { view } = runtime.renderSlot('dv.canvas.editor', { node, state, operations: [], host }, { entryKey: 'style' })

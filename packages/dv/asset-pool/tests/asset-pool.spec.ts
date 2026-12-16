@@ -18,7 +18,7 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
-import DvCanvasNodes from '@dv/canvas'
+import DvCanvasNodes, { type NodeId } from '@dv/canvas'
 import DvFfmpeg, { FfmpegError } from '@dv/ffmpeg'
 import DvProject, {
   ProjectError, type AssetId, type OperationToolValue, type ProjectId, type ProjectRecord, type ProjectState, type RecordId,
@@ -225,9 +225,10 @@ describe('dvAssetPool', () => {
     const specs = fixture.ctx.dvProject.listOperations().filter(spec => spec.component === 'asset')
     expect(specs.map(spec => [spec.name, spec.deterministic, spec.resource])).toEqual([
       ['asset.import', true, 'none'], ['asset.grab_still', true, 'cpu'], ['asset.cut_segment', true, 'cpu'], ['asset.place', false, 'none'],
+      ['asset.placeholder', false, 'none'],
     ])
     expect(fixture.ctx.tools.get('dv_asset_unplace')).toBeUndefined()
-    for (const tool of ['dv_asset_import', 'dv_asset_grab_still', 'dv_asset_cut_segment', 'dv_asset_place']) {
+    for (const tool of ['dv_asset_import', 'dv_asset_grab_still', 'dv_asset_cut_segment', 'dv_asset_place', 'dv_asset_placeholder']) {
       expect(fixture.ctx.tools.get(tool)).toBeDefined()
     }
     expect(fixture.web.routes.has('/dv/assets')).toBe(true)
@@ -256,6 +257,30 @@ describe('dvAssetPool', () => {
     const spec = fixture.ctx.dvProject.listOperations().find(entry => entry.name === 'asset.import')
     expect(spec?.summarize(inline)).toBe('imported note.txt')
     expect(spec?.summarize(bare)).toBe('imported bytes')
+  })
+
+  it('makes a blank node that an import based on it fills with a file of its media type as an asset node, and undo empties it again', async () => {
+    const fixture = await start()
+    const canvas = () => fixture.ctx.dvProject.getState(fixture.project).components.canvas
+    const empty = await fixture.run('asset.placeholder', { media: 'image' })
+    expect(fixture.ctx.dvProject.listOperations().find(spec => spec.name === 'asset.placeholder')?.summarize(empty))
+      .toBe('added an empty image node to the canvas')
+    const node = brandString<NodeId>(empty.id)
+    expect(canvas().nodes[node]).toMatchObject({ kind: 'blank', versions: [empty.id] })
+    expect(canvas().assets).toEqual({})
+    const fill = (name: string, mime: string): Promise<unknown> => fixture.ctx.dvProject.run({
+      project: fixture.project, operation: 'asset.import', params: { base64: Buffer.from(name).toString('base64'), mime, name, place: true },
+      inputs: [], based_on: empty.id, actor: 'user', surface: 'canvas', session: null, turn: null, tool_call: null, intent: `import ${name}`,
+    })
+    await expect(fill('clip.mp4', 'video/mp4'))
+      .rejects.toMatchObject({ code: 'invalid_params', message: 'This node takes an image file; clip.mp4 is video/mp4.' })
+    const { record } = await fill('face.png', 'image/png') as { record: ProjectRecord }
+    const asset = record.outputs[0] as AssetId
+    expect(canvas().order).toEqual([node])
+    expect(canvas().nodes[node]).toMatchObject({ kind: 'asset', versions: [record.id] })
+    expect(canvas().assets[asset]).toBe(node)
+    await fixture.ctx.dvProject.undo(fixture.project)
+    expect([canvas().nodes[node]?.kind, canvas().nodes[node]?.versions, canvas().assets]).toEqual(['blank', [empty.id], {}])
   })
 
   it('puts assets on the canvas as records, refuses a call that changes nothing, keeps a removed node\'s asset in the pool, and undo takes a placement back', async () => {

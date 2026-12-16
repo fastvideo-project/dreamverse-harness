@@ -423,7 +423,9 @@ function EditorPanel(props: NodeEditorProps): ReactNode {
   const version = node.versions.includes(chosen) ? chosen : node.record.id
   const view = version === node.record.id ? props.view : props.viewAt(version)
   const title = view.title
-  const type = `${node.nodeType.label()} · ${t('node.version', { n: String(node.versions.length) })}`
+  // The version count shows once the node has more than one version, as on the card.
+  const count = node.versions.length
+  const type = count > 1 ? `${node.nodeType.label()} · ${t('node.version', { n: String(count) })}` : node.nodeType.label()
   const staleRecord = view.flags.stale ? view.record : null
   const placement = useEditorPlacement(props.area)
   const [picking, setPicking] = useState<Picking | null>(null)

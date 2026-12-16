@@ -129,6 +129,7 @@ export function recordingHost(rerun: () => Promise<void> = () => Promise.resolve
     pickAssets: vi.fn<EditorHost['pickAssets']>(),
     preview: vi.fn<EditorHost['preview']>(),
     importFiles: vi.fn<EditorHost['importFiles']>(files => Promise.resolve(files.map(file => file.name))),
+    importInto: vi.fn<EditorHost['importInto']>(),
     openNode: vi.fn<EditorHost['openNode']>(),
     close: vi.fn<EditorHost['close']>(),
   }

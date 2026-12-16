@@ -43,6 +43,7 @@ kind: "package-reference"
 | `asset.grab_still` | `dv_asset_grab_still` | 输入 `video`，参数 `at`：`first`、`last`（默认）或以秒计的时间 | `still`（PNG） |
 | `asset.cut_segment` | `dv_asset_cut_segment` | 输入 `video`，参数 `in_sec` 和 `out_sec`（都必填，从视频开头起的秒数）；不满足 `0 <= in_sec < out_sec` 时返回 `invalid_params`；区间内没有视频帧时记录失败 | `segment`（MP4，带声音、像素尺寸和时长） |
 | `asset.place` | `dv_asset_place` | 输入 `asset`（一个或多个）；素材既不是项目的任何记录（包括被丢弃的记录）导入的、也不是当前状态中某一步生成的时返回 `invalid_inputs`，全部素材已在画布上（即某个画布节点持有它：作为放置的素材，或作为它某个版本的产出）时返回 `invalid_params` | 无 |
+| `asset.placeholder` | `dv_asset_placeholder` | 参数 `media`（必填，`image`、`video` 或 `audio`）；完成的记录生成一个 kind 为 `blank` 的空白节点。`based_on` 为该记录的 `asset.import` 成为该节点的下一个版本，显示其素材并让它变成 `asset` 节点；`based_on` 为该记录的生成（例如 `image.generate`）成为它的下一个版本，并让它变成该生成的 kind；它的前置检查在写入任何记录之前以 `invalid_params` 拒绝不以 `<media>/` 开头的 `mime`，例如 "This node takes an image file; clip.mp4 is video/mp4." | 无 |
 
 | 方法 | 行为 |
 | --- | --- |
@@ -88,7 +89,7 @@ kind: "package-reference"
 
 #### 模型看到什么
 
-四个工具 `dv_asset_import`、`dv_asset_grab_still`、`dv_asset_cut_segment` 和 `dv_asset_place`（最后一个在 `@dv/canvas` 加载期间才有），采用 `@dv/project` 给每个操作工具的格式。`dv_asset_import` 的描述是 "Bring a file into the asset pool: a path on this machine, or base64 bytes. Returns the asset ID to reference later."，参数为 `path`、`base64`、`mime`（必填）、`name` 和 `place`（"Also put the asset on the canvas."）。`dv_asset_grab_still` 的描述是 "Grab one frame of a video as a PNG still, to look at it or to use it as a reference." 和 "Runs on the CPU."，接受输入 `video` 和参数 `at`（`'first'`、`'last'` 或以秒计的时间；默认 last）。`dv_asset_cut_segment` 的描述是 "Cut the part of a video between two times into a new video asset with its sound, for example to use it as a reference." 和 "Runs on the CPU."，接受输入 `video` 和必填参数 `in_sec`、`out_sec`（从视频开头起的秒数）。这三个描述都以 "Repeating a call with the same inputs and params reuses the earlier result." 结尾。`dv_asset_place` 的描述是 "Put assets of the project on the canvas, where the user sees each one as a node. The assets must come from a record in the current state of the project."，接受输入 `asset`。
+五个工具 `dv_asset_import`、`dv_asset_grab_still`、`dv_asset_cut_segment`、`dv_asset_place` 和 `dv_asset_placeholder`（最后两个在 `@dv/canvas` 加载期间才有），采用 `@dv/project` 给每个操作工具的格式。`dv_asset_import` 的描述是 "Bring a file into the asset pool: a path on this machine, or base64 bytes. Returns the asset ID to reference later."，参数为 `path`、`base64`、`mime`（必填）、`name` 和 `place`（"Also put the asset on the canvas."）。`dv_asset_grab_still` 的描述是 "Grab one frame of a video as a PNG still, to look at it or to use it as a reference." 和 "Runs on the CPU."，接受输入 `video` 和参数 `at`（`'first'`、`'last'` 或以秒计的时间；默认 last）。`dv_asset_cut_segment` 的描述是 "Cut the part of a video between two times into a new video asset with its sound, for example to use it as a reference." 和 "Runs on the CPU."，接受输入 `video` 和必填参数 `in_sec`、`out_sec`（从视频开头起的秒数）。这三个描述都以 "Repeating a call with the same inputs and params reuses the earlier result." 结尾。`dv_asset_place` 的描述是 "Put assets of the project on the canvas, where the user sees each one as a node. The assets must come from a record in the current state of the project."，接受输入 `asset`。`dv_asset_placeholder` 的描述是 "Put an empty node on the canvas that the user fills by uploading one image, video or audio file into it. Use it when the user asks for an empty node to upload into."，接受 `media`。
 
 #### Token 影响
 

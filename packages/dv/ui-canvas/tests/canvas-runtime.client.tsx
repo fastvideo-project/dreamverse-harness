@@ -157,13 +157,16 @@ const CANVAS_WRITES = new Set(['canvas.node_position', 'canvas.node_rename', 'as
 /**
  * Replace the global `fetch` and `EventSource` with a server of the fixture project and its `test_ref` noun. An
  * imported file becomes an asset created by an `asset.import` record and shown by an `asset` node of that record. An
- * accepted canvas write changes the canvas slice of every later state and announces a project change.
+ * accepted canvas write changes the canvas slice of every later state and announces a project change; an accepted
+ * `asset.placeholder` adds an empty `blank` node under the ID of the record it answered.
  * @param options - what the server serves.
  * @returns the server's records and its change announcement.
  */
 export function serveCanvas(options: ServerOptions = {}): CanvasServer {
   const imports: ImportRequest[] = []
   const accepted: OperationRequest[] = []
+  // The blank nodes that accepted `asset.placeholder` writes made, by the ID of the record the server answered.
+  const placeholders: Array<{ id: string; media: string }> = []
   const state = (): FixtureState => {
     const served = withTestRef(fixtureState())
     imports.forEach((file, index) => {
@@ -175,6 +178,11 @@ export function serveCanvas(options: ServerOptions = {}): CanvasServer {
       served.components.canvas.order.push(id)
       served.components.canvas.assets[file.name] = id
     })
+    for (const { id, media } of placeholders) {
+      served.components.proj.records.push(record({ id, operation: 'asset.placeholder', params: { media }, outputs: [], surface: 'canvas' }))
+      served.components.canvas.nodes[id] = canvasNode('blank', [id], 0, 0)
+      served.components.canvas.order.push(id)
+    }
     options.edit?.(served)
     accepted.forEach((request, index) => { applyCanvasWrite(served, request, index) })
     return served
@@ -234,6 +242,14 @@ export function serveCanvas(options: ServerOptions = {}): CanvasServer {
       if (request !== null && refused === null && CANVAS_WRITES.has(request.operation)) {
         accepted.push(request)
         queueMicrotask(notify)
+      }
+      if (request?.operation === 'asset.placeholder' && refused === null) {
+        return response.then(async (answer) => {
+          const { id } = await answer.clone().json() as { id: string }
+          placeholders.push({ id, media: String(request.params?.['media']) })
+          queueMicrotask(notify)
+          return answer
+        })
       }
       return response
     }

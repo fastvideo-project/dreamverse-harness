@@ -173,12 +173,12 @@ function nodeOf(runtime: SlotTestRuntime, state: WireState, id: string): NodeVie
 const assetsOf = (state: WireState, node: NodeView): Record<string, Asset> =>
   Object.fromEntries(state.assets.filter(entry => node.assets.includes(entry.id)).map(entry => [entry.id, entry]))
 
-const cardHost = (): CardHost => ({ run: vi.fn<CardHost['run']>(), rerun: vi.fn<CardHost['rerun']>() })
+const cardHost = (): CardHost => ({ run: vi.fn<CardHost['run']>(), rerun: vi.fn<CardHost['rerun']>(), importInto: vi.fn<CardHost['importInto']>() })
 
 function hostMock() {
   return {
     run: vi.fn<EditorHost['run']>(), rerun: vi.fn<EditorHost['rerun']>(), pickAssets: vi.fn<EditorHost['pickAssets']>(), preview: vi.fn<EditorHost['preview']>(),
-    importFiles: vi.fn<EditorHost['importFiles']>(),
+    importFiles: vi.fn<EditorHost['importFiles']>(), importInto: vi.fn<EditorHost['importInto']>(),
     openNode: vi.fn<EditorHost['openNode']>(), close: vi.fn<EditorHost['close']>(),
   } satisfies EditorHost
 }
@@ -198,7 +198,8 @@ describe('the plugin of a reference noun', () => {
     ]
     await vi.waitFor(() => {
       expect(registered()).toEqual([
-        ['asset', 'test_ref'], ['test_ref'], ['@dv/ui-test-ref'], ['@dv/ui-test-ref'], ['test_ref.'], ['asset', 'test_ref'], ['asset', 'test_ref'],
+        ['asset', 'blank', 'test_ref'], ['test_ref'], ['@dv/ui-test-ref'], ['@dv/ui-test-ref'], ['test_ref.'],
+        ['asset', 'blank', 'test_ref'], ['asset', 'blank', 'test_ref'],
       ])
     })
     const state = withTestRef(fixtureState())
@@ -207,7 +208,7 @@ describe('the plugin of a reference noun', () => {
     expect(container.textContent).toContain('参考')
 
     await plugin.dispose()
-    expect(registered()).toEqual([['asset'], [], [], [], [], ['asset'], ['asset']])
+    expect(registered()).toEqual([['asset', 'blank'], [], [], [], [], ['asset', 'blank'], ['asset', 'blank']])
     expect([container.textContent, container.querySelector('img')]).toEqual(['', null])
     await runtime.dispose()
   })
@@ -329,7 +330,7 @@ describe('the editor of a reference noun', () => {
 
     slot.update({ node: nodeOf(runtime, state, 'e1'), state, operations: [], host }, { entryKey: 'test_ref' })
     await plugin.dispose()
-    expect(runtime.slots.entries('dv.canvas.editor').map(entry => entry.options.key)).toEqual(['asset'])
+    expect(runtime.slots.entries('dv.canvas.editor').map(entry => entry.options.key)).toEqual(['asset', 'blank'])
     expect(container.textContent).toBe('')
     await runtime.dispose()
   })
