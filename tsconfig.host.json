@@ -488,6 +488,7 @@
     { "path": "./packages/dv/text-node" },
     { "path": "./packages/dv/workflow-story" },
     { "path": "./packages/dv/minimax-skills/tsconfig.host.json" },
+    { "path": "./packages/dv/user-skills" },
     { "path": "./apps/cli" },
     { "path": "./apps/desktop-host" },
     { "path": "./apps/desktop/tsconfig.host.json" }

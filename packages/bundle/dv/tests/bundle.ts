@@ -29,6 +29,7 @@ import DvTextNode from '@dv/text-node'
 import DvTimeline from '@dv/timeline'
 import DvApi from '@dv/api'
 import DvChatReferences from '@dv/chat-references'
+import DvUserSkills from '@dv/user-skills'
 import DvHardware from '@dv/hardware'
 import DvModels, { type ModelEntry } from '@dv/models'
 import * as DvMiniMaxSkills from '@dv/minimax-skills'
@@ -87,7 +88,7 @@ const PLUGINS: Record<string, object> = {
   '@dv/ffmpeg': DvFfmpeg, '@dv/asset-pool': DvAssetPool, '@dv/canvas': DvCanvasNodes, '@dv/inspector': DvInspector,
   '@dv/character': DvCharacter, '@dv/location': DvLocation, '@dv/style': DvStyle,
   '@dv/shot-render': DvShotRender, '@dv/text-node': DvTextNode, '@dv/timeline': DvTimeline,
-  '@dv/api': DvApi, '@dv/chat-references': DvChatReferences,
+  '@dv/api': DvApi, '@dv/chat-references': DvChatReferences, '@dv/user-skills': DvUserSkills,
   '@dv/hardware': DvHardware, '@deepseek-ai/dsh-credentials-memory': MemoryCredentials,
   '@dv/models': DvModels, '@dv/comfyui': ComfyUi, '@dv/fastvideo': FakeFastVideo, '@dv/uniserve': FakeUniserve, '@dv/workflow-story': WorkflowStory,
   '@dv/sglang-diffusion': SglangDiffusion, '@dv/image-generate': DvImageGenerate,

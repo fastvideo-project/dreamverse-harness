@@ -1,9 +1,10 @@
 /**
  * Browser half of the Skills page: the 技能 / Skills entry in the left navigator (a DSH `sidebar.panellist` entry that
  * `@dv/ui-shell` lists below 首页) and the page it opens in the main column. The page reads the skills a creator can
- * start with `/name` through DSH's `skills` Remote. 使用 / Use writes `/name` into the draft of the launching composer's
- * session (else the right panel's session) before closing the page; without a ready session input, the `dv:compose`
- * queue handles the first composer mount.
+ * start with `/name` through DSH's `skills` Remote and manages persistent user uploads through `@dv/user-skills`'s
+ * `/api/dv/skills*` routes. 使用 / Use writes `/name` into the draft of the launching composer's session (else the right
+ * panel's session) before closing the page; without a ready session input, the `dv:compose` queue handles the first
+ * composer mount.
  *
  * @module @dv/ui-skills/client
  */
@@ -16,12 +17,13 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { DvClient } from '@dv/ui-kit/api.ts'
 import { dispatchCompose } from '@dv/ui-kit/compose.ts'
 import { pickText } from '@dv/ui-kit/locale.ts'
 import { SkillsLauncher, SkillsPage, SkillsPanelIcon, type SkillsInjected } from './SkillsPage.tsx'
+import { UserSkillsClient } from './user-skills.ts'
 
 export { SkillsPage, type SkillsInjected } from './SkillsPage.tsx'
+export { UserSkillsClient, type UserSkillEntry, type UserSkillImport } from './user-skills.ts'
 
 /** The id shared by the sidebar entry and the main panel it opens; Plugins (order 0) stays above it. */
 export const SKILLS_PANEL_ID = 'skills' as MainPanelId
@@ -60,11 +62,13 @@ export function apply(ctx: ClientContext): void {
   }
   // The launching composer's session, valid until the next navigation aborts its signal.
   let source: { sessionId: SessionId; signal: AbortSignal } | undefined
-  const api = new DvClient()
+  const userSkills = new UserSkillsClient()
   const injected: SkillsInjected = {
     list,
-    listMine: () => api.listUserSkills(),
-    upload: (file: File) => api.uploadUserSkill(file),
+    listMine: () => userSkills.list(),
+    upload: (file: File) => userSkills.upload(file),
+    importSkills: (files: readonly File[]) => userSkills.importSkills(files),
+    remove: (name: string) => userSkills.remove(name),
     use: (name) => {
       // The launcher belongs to a session-scoped composer, which need not be the right panel.
       const sessionId = source !== undefined && !source.signal.aborted ? source.sessionId : ctx.sidebarRight.mounted.getSnapshot()

@@ -7,7 +7,7 @@ kind: "package-bundle"
 
 [English](README.md) | 中文
 
-DreamVerse 预设还会扫描 `$DSH_HOME/dreamverse-skills`（默认 `~/.dsh/dreamverse-skills`），这是技能页面和 `@dv/api` 管理的持久上传目录。预设保持 `includeDefaultRoots: false`，并在内置 `video-directing` 目录前列出此目录。
+`dv-user-skills` 行将 [`@dv/user-skills`](../../dv/user-skills/README.zh.md) 挂载到 `$DSH_HOME/dreamverse-skills`（默认 `~/.dsh/dreamverse-skills`），为技能页面提供 `/api/dv/skills*` 路由，并将独立上传技能与多技能插件统一挂载到全局 `ctx.skills` 作用域。
 
 ## 概要
 
