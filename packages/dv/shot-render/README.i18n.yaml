@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/dv/shot-render/README.md
-README.md: 7ea6db92f599f880194ff9ffaf2c42ce9bd4335d
-README.zh.md: 39c1dd8e83475f3a0f67984f33f3a2f3b3d3f267
+README.md: 9a56849923b02d5d5b3dca75fdaa8d6139f4e46b
+README.zh.md: c6ed61f3d5742fa408240160bd523b35d173f8af

@@ -1,7 +1,7 @@
 [
   {
     "name": "dv_shot_render",
-    "description": "Render one take of a shot with a model from dv_models_list; modality, task, provider and model name it and are required. Task ref2v renders from reference media through the reference input: imported assets, or versions with reference assets (<id>@<version>, such as c1@1); the prompt cites each reference image as @[<label>](dv:asset/<asset ID>). dv_models_get lists the inputs, media types and counts each model accepts. Task i2v renders from one first_frame image, with no reference or last_frame input. Task l2v renders toward one last_frame image, with no reference or first_frame input. Task fl2v renders between image inputs first_frame and last_frame; both are required, with no reference input. Task v2v regenerates one existing take, passed as its one reference input (<record>#0, the take's video output), with no frame input, such as upscaling a draft to 2K; reuse that take's prompt unchanged. Pass continue_from to start from the last still of an earlier shot when the model takes a first frame. The model's own parameters go in extra (see dv_models_get). A model whose catalog entry reports hosting: managed runs on the provider's servers and uses no local GPU. Outputs: the video, then its last still. Every call is a new take; a changed prompt for the same shot passes based_on. Uses the GPU.",
+    "description": "Render one take of a shot with a model from dv_models_list; modality, task, provider and model name it and are required. Task ref2v renders from reference media through the reference input: imported assets, or versions with reference assets (<id>@<version>, such as c1@1); the prompt cites each reference image as @[<label>](dv:asset/<asset ID>). dv_models_get lists the inputs, media types and counts each model accepts. Task i2v renders from one first_frame image, with no reference or last_frame input. Task l2v renders toward one last_frame image, with no reference or first_frame input. Task fl2v renders between image inputs first_frame and last_frame; both are required, with no reference input. Task v2v regenerates one existing take, passed as its one reference input (<record>#0, the take's video output), with no frame input, such as upscaling a draft to 2K; reuse that take's prompt unchanged. Pass continue_from to start from the last still of an earlier shot when the model takes a first frame. Pass continue_video_from to guide ongoing motion or audio with a previous shot's tail as a video reference; cite it as @[previous clip](dv:input/continuation_video). Audio continuity depends on the model's audio conditioning. The model's own parameters go in extra (see dv_models_get). A model whose catalog entry reports hosting: managed runs on the provider's servers and uses no local GPU. Outputs: the video, then its last still. Every call is a new take; a changed prompt for the same shot passes based_on. Uses the GPU.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -41,6 +41,10 @@
           "type": "string",
           "description": "One of the model resolutions; default the first."
         },
+        "continuation_seconds": {
+          "type": "number",
+          "description": "Positive tail duration for video continuation; default 2 seconds, capped at the source duration."
+        },
         "seed": {
           "type": "integer",
           "description": "Fixed seed; omitted, a random seed is drawn and recorded."
@@ -54,13 +58,17 @@
           "type": "string",
           "description": "A render record whose last_still (output #1) this shot starts from; only when the model takes a first frame."
         },
+        "continue_video_from": {
+          "type": "string",
+          "description": "A render record whose video tail (output #0) guides continuing motion or audio. Requires video-reference support; uses continuation_seconds (default 2). This supplies a video reference; do not also put its source in inputs.reference. Cannot combine with continue_from or first_frame. No output overlap is trimmed."
+        },
         "reason": {
           "type": "string",
           "description": "Why you call this, in the user's words or your own summary; recorded as the intent of the record."
         },
         "inputs": {
           "type": "object",
-          "description": "Input references by role: <asset> (an asset ID), <record>#<output> (an output of an earlier record), or <id>@<version> (a character, location or style version; dv_proj_state lists IDs); a list for roles marked []. Roles: reference?: any[] (<asset> or <id>@<version>); first_frame?: image; last_frame?: image.",
+          "description": "Input references by role: <asset> (an asset ID), <record>#<output> (an output of an earlier record), or <id>@<version> (a character, location or style version; dv_proj_state lists IDs); a list for roles marked []. Roles: reference?: any[] (<asset> or <id>@<version>); first_frame?: image; last_frame?: image; continuation_video?: video.",
           "additionalProperties": true
         },
         "supersedes": {
