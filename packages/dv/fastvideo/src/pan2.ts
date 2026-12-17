@@ -4,7 +4,6 @@
  * @module @dv/fastvideo/pan2
  */
 import type { TaskId } from '@dv/models'
-import { assignFasth3ReferenceLabels } from './fasth3.ts'
 import type { ServedTask } from './types.ts'
 
 /** The prompt skill both models share: PAN 2's structured caption format. */
@@ -21,6 +20,9 @@ const CAPTION_RULE = 'The prompt must be a PAN 2 structured caption: one-line JS
   + 'perspective_view, subjects_lifecycle, init_frame_visual_description, timed events with camera tags and '
   + '<|SubjectN|> actions, and quality; load the prompt skill first. No cuts, sound or on-screen text.'
 
+/** PAN 2 reads no reference labels; return null so citations render as plain text instead of `<Picture N>` tags. */
+const NO_REFERENCE_LABELS: ServedTask['assignReferenceLabels'] = media => media.map(() => null)
+
 /**
  * The tasks of one PAN 2 model.
  * @param name - the creator-facing model name in the entry descriptions.
@@ -33,7 +35,7 @@ function pan2Tasks(name: string): { [T in TaskId]?: ServedTask } {
         + 'keeps its look only through identical wording.',
       inputs: {},
       extra: {},
-      assignReferenceLabels: assignFasth3ReferenceLabels,
+      assignReferenceLabels: NO_REFERENCE_LABELS,
       skill: PAN2_SKILL,
     },
     i2v: {
@@ -41,7 +43,7 @@ function pan2Tasks(name: string): { [T in TaskId]?: ServedTask } {
         + `${CAPTION_RULE} The first-frame description must describe only what the image shows.`,
       inputs: { first_frame: { min: 1, mediaTypes: ['image'] } },
       extra: {},
-      assignReferenceLabels: assignFasth3ReferenceLabels,
+      assignReferenceLabels: NO_REFERENCE_LABELS,
       skill: PAN2_SKILL,
     },
   }

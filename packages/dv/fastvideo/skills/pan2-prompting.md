@@ -44,7 +44,7 @@ Write English for all descriptive text. Keep the whole caption under about 1,000
 - Base `init_frame_visual_description` and `subjects_lifecycle` only on what is visible in the image, in the same words you would use to describe it; do not invent off-frame subjects.
 - Continue plausibly from that state: the first event begins from the pose and camera position in the image.
 - FastPAN2 can show a small visible jump from the image to the first generated frame. Keep the first half second calm: a static or slow camera and a gentle start to the action, then the main motion.
-- To continue a shot, pass the previous shot's last still as `first_frame` with `continue_from`, and describe that still.
+- To continue a shot, pass `continue_from` (it supplies the previous shot's last still as `first_frame` automatically; do not set both), and describe that still.
 
 ## Template (5 s)
 
