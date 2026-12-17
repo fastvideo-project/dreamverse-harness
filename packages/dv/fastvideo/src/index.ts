@@ -10,7 +10,8 @@
  * accepts, and checks the inputs and `extra` in `validateGenerationRequest`. Each entry carries the prompt skill of its
  * model and task, which the catalog registers.
  *
- * Served models: `fasth3` (MiniMax H3 as FastH3), for task `ref2v` (FastH3 Ref2VA) and task `t2v` (FastH3 8-Step V2).
+ * Served models: `fasth3` (MiniMax H3 as FastH3), for task `ref2v` (FastH3 Ref2VA) and task `t2v` (FastH3 8-Step V2);
+ * `pan2` (PAN 2) and `fastpan2` (FastPAN2, its 8-step distilled student) for tasks `t2v` and `i2v`.
  *
  * @module @dv/fastvideo
  */
@@ -29,6 +30,7 @@ import type { WorkerConnection } from '@dv/hardware'
 import { WorkerPool, type WorkerClient } from './worker-pool.ts'
 import type { ModelEntry, ModelExecutionTarget, RenderModelFacts, RenderRequest, RenderStreamEvent, TaskId } from '@dv/models'
 import { FASTH3 } from './fasth3.ts'
+import { FASTPAN2, PAN2 } from './pan2.ts'
 import { OPEN_H3_REGENERATE_2K } from './open-h3-regenerate-2k.ts'
 import { PIKA_H3_FLEX } from './pika-h3-flex.ts'
 import { modelPrompt } from './reference-labels.ts'
@@ -69,8 +71,21 @@ type TaskInputLimits = Partial<Record<InputRole, InputLimits>>
 /** The models this plugin can serve, with the tasks it can serve each for. */
 const SERVED: Record<string, { [T in TaskId]?: ServedTask }> = {
   fasth3: FASTH3,
+  pan2: PAN2,
+  fastpan2: FASTPAN2,
   'pika-h3-flex': PIKA_H3_FLEX,
   'open-h3-regenerate-2k': OPEN_H3_REGENERATE_2K,
+}
+
+/**
+ * The tasks of a configured model: the served model its name names, else the one its server's `modelFacts.modelId`
+ * names, so several aliases (such as one per server instance) can serve the same model.
+ * @param model - the configured model name.
+ * @param server - one of its task servers, or undefined for a model without tasks.
+ * @returns the model's tasks, or undefined when neither name is a served model.
+ */
+function servedModel(model: string, server: TaskServer | undefined): { [T in TaskId]?: ServedTask } | undefined {
+  return SERVED[model] ?? (server === undefined ? undefined : SERVED[server.modelFacts.modelId])
 }
 
 /** Plugin name. */
@@ -89,8 +104,11 @@ export const inject = ['dvModels', 'dvAssetPool', 'dvFfmpeg']
  */
 function checkConfig(config: Config): void {
   for (const [model, tasks] of Object.entries(config.models)) {
-    const served = SERVED[model]
-    if (served === undefined) throw new Error(`dv-fastvideo serves no model "${model}"; it serves: ${Object.keys(SERVED).join(', ')}.`)
+    const served = servedModel(model, Object.values(tasks)[0])
+    if (served === undefined) {
+      throw new Error(`dv-fastvideo serves no model "${model}"; it serves: ${Object.keys(SERVED).join(', ')} `
+        + '(an alias may name another model through its modelFacts.modelId).')
+    }
     if (Object.keys(tasks).length === 0) throw new Error(`dv-fastvideo: model "${model}" names no task.`)
     for (const task of Object.keys(tasks)) {
       if (!Object.hasOwn(served, task)) {
@@ -321,7 +339,7 @@ function backendOrderLabels(assign: AssignReferenceLabels): AssignReferenceLabel
 function modelEntry(
   ctx: Context, model: string, task: TaskId, server: TaskServer, useHardware: () => boolean, pool: WorkerPool,
 ): ModelEntry {
-  const served = SERVED[model]?.[task]
+  const served = servedModel(model, server)?.[task]
   /* v8 ignore next -- checkConfig refuses unknown models and tasks before any entry is built. */
   if (served === undefined) throw new Error(`dv-fastvideo serves no model "${model}" for task "${task}".`)
   const { inputs, extra, assignReferenceLabels, skill } = served
