@@ -1,0 +1,28 @@
+{
+  "name": "@dv/user-skills",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Persistent user-uploaded skills for DreamVerse: validates, stores, deletes, serves authenticated HTTP routes, and mounts standalone skills and multi-skill plugins into the skill registry.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-skill": "workspace:*",
+    "@deepseek-ai/dsh-skill-filesystem": "workspace:*",
+    "fflate": "^0.8.2",
+    "yaml": "^2.8.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "workspace:~",
+    "@deepseek-ai/schemastery": "workspace:~"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "workspace:~",
+    "@deepseek-ai/dsh-agent-preset-registry": "workspace:*",
+    "@deepseek-ai/dsh-client-connection": "workspace:*",
+    "@deepseek-ai/schemastery": "workspace:~",
+    "@types/node": "^22.20.0"
+  }
+}

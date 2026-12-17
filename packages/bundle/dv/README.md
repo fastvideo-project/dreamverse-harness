@@ -7,7 +7,7 @@ kind: "package-bundle"
 
 English | [中文](README.zh.md)
 
-The DreamVerse preset also scans `$DSH_HOME/dreamverse-skills` (default `~/.dsh/dreamverse-skills`), the persistent upload library managed by the Skills page and `@dv/api`. The preset keeps `includeDefaultRoots: false` and lists this directory before the bundled `video-directing` root.
+The `dv-user-skills` row mounts [`@dv/user-skills`](../../dv/user-skills/README.md) over `$DSH_HOME/dreamverse-skills` (default `~/.dsh/dreamverse-skills`), serving `/api/dv/skills*` for the Skills page and mounting both standalone user skills and multi-skill plugins into the global `ctx.skills` scope.
 
 ## Summary
 
