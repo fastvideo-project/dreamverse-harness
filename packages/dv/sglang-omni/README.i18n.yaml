@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/dv/sglang-omni/README.md
-README.md: 0f41e98d6f68227177aaa56816a902cab7c04375
-README.zh.md: d0072548ee60b53b6c6277dac93118da19485f13
+README.md: 5f2365d9cca93da263da62bcb193d273b45ec79b
+README.zh.md: 2fc16e5b7b229a34b4ef3ce2c5fdd6e5d29c51ab

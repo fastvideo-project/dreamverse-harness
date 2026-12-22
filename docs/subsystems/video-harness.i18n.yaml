@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/subsystems/video-harness.md
-video-harness.md: ea706add796811d21a5990ccb3a42b4f3e26cdfa
-video-harness.zh.md: 8e0868ebaa930cad73e44c05a611e8cbbb5b8017
+video-harness.md: 6b719d0efae4fcf21b1ca61565a4cde1eb3e208b
+video-harness.zh.md: 6ee15cf32ba7b42cd7446cf197c518ee37783995

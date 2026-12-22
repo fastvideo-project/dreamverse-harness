@@ -549,7 +549,7 @@ describe('dv-fastvideo', () => {
     const [reference, text] = await Promise.all([startFakeServer(REFERENCE_FACTS), startFakeServer(TEXT_FACTS)])
     const ctx = await start({ t2v: text.server })
     const server = { ...reference.server, modelFacts: { ...REFERENCE_FACTS, ...update } }
-    expect(() => { FastVideo.apply(ctx, { models: { fasth3: { ref2v: server } } }) }).toThrow(message)
+    expect(() => { FastVideo.apply(ctx, { models: { fasth3: { ref2v: server } }, audioModels: {} }) }).toThrow(message)
   })
 
   it.each([
@@ -565,7 +565,7 @@ describe('dv-fastvideo', () => {
     const [reference, text] = await Promise.all([startFakeServer(REFERENCE_FACTS), startFakeServer(TEXT_FACTS)])
     const ctx = await start({ t2v: text.server }, 'pika-h3-flex')
     const server = { ...reference.server, modelFacts: { ...REFERENCE_FACTS, ...update } }
-    expect(() => { FastVideo.apply(ctx, { models: { 'pika-h3-flex': { [task]: server } } }) }).toThrow(message)
+    expect(() => { FastVideo.apply(ctx, { models: { 'pika-h3-flex': { [task]: server } }, audioModels: {} }) }).toThrow(message)
   })
 
   it.each([
@@ -627,11 +627,11 @@ describe('dv-fastvideo', () => {
     const reference = await startFakeServer(REFERENCE_FACTS)
     const ctx = await start({ ref2v: reference.server })
     const { server } = reference
-    expect(() => { FastVideo.apply(ctx, { models: { wan: { t2v: server } } }) }).toThrow('dv-fastvideo serves no model "wan"; it serves: fasth3, pan2, fastpan2, pika-h3-flex, open-h3-regenerate-2k (an alias may name another model through its modelFacts.modelId).')
-    expect(() => { FastVideo.apply(ctx, { models: { wan: {} } }) }).toThrow('dv-fastvideo serves no model "wan"; it serves: fasth3, pan2, fastpan2, pika-h3-flex, open-h3-regenerate-2k (an alias may name another model through its modelFacts.modelId).')
-    expect(() => { FastVideo.apply(ctx, { models: { fasth3: { reference: server } } }) })
+    expect(() => { FastVideo.apply(ctx, { models: { wan: { t2v: server } }, audioModels: {} }) }).toThrow('dv-fastvideo serves no model "wan"; it serves: fasth3, pan2, fastpan2, pika-h3-flex, open-h3-regenerate-2k (an alias may name another model through its modelFacts.modelId).')
+    expect(() => { FastVideo.apply(ctx, { models: { wan: {} }, audioModels: {} }) }).toThrow('dv-fastvideo serves no model "wan"; it serves: fasth3, pan2, fastpan2, pika-h3-flex, open-h3-regenerate-2k (an alias may name another model through its modelFacts.modelId).')
+    expect(() => { FastVideo.apply(ctx, { models: { fasth3: { reference: server } }, audioModels: {} }) })
       .toThrow('dv-fastvideo serves model "fasth3" for no task "reference"; its tasks: ref2v, t2v.')
-    expect(() => { FastVideo.apply(ctx, { models: { fasth3: {} } }) }).toThrow('dv-fastvideo: model "fasth3" names no task.')
+    expect(() => { FastVideo.apply(ctx, { models: { fasth3: {} }, audioModels: {} }) }).toThrow('dv-fastvideo: model "fasth3" names no task.')
     expect(ctx.dvModels.list().map(entry => entry.task)).toEqual(['ref2v'])
   })
 
@@ -658,7 +658,7 @@ describe('dv-fastvideo', () => {
       ['fastpan2-b', 't2v', 'pan2-prompting'],
     ])
     expect(await ctx.dvModels.list()[0]!.facts()).toMatchObject({ modelId: 'fastpan2' })
-    expect(() => { FastVideo.apply(ctx, { models: { 'fastpan2-c': { ref2v: a.server } } }) })
+    expect(() => { FastVideo.apply(ctx, { models: { 'fastpan2-c': { ref2v: a.server } }, audioModels: {} }) })
       .toThrow('dv-fastvideo serves model "fastpan2-c" for no task "ref2v"; its tasks: t2v, i2v.')
   })
 

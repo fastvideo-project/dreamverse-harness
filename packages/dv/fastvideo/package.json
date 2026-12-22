@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Provider plugin fastvideo of DreamVerse for models on local FastVideo servers: registers one dvModels entry per configured model (fasth3) and task (ref2v, t2v), each with its input and extra parameter schema and request validation, plus the prompt skill of each entry.",
+  "description": "Provider plugin fastvideo of DreamVerse for models on local FastVideo servers: registers one dvModels entry per configured model (fasth3) and task (ref2v, t2v), each with its input and extra parameter schema and request validation, plus the prompt skill of each entry, and one t2a entry per configured audio model (stable-audio-open-1.0).",
   "exports": {
     ".": "./src/index.ts",
     "./package.json": "./package.json"
@@ -13,6 +13,7 @@
     "@deepseek-ai/dsh-tools": "workspace:*",
     "@deepseek-ai/dsh-util-values": "workspace:*",
     "@dv/asset-pool": "workspace:*",
+    "@dv/audio-generate": "workspace:*",
     "@dv/fastvideo-generation-client": "workspace:*",
     "@dv/ffmpeg": "workspace:*",
     "@dv/models": "workspace:*",

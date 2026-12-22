@@ -52,7 +52,7 @@ describe.skipIf(SPEECH_SERVER === undefined)('dv-sglang-omni against a running s
     const bytes = fixture.ctx.dvAssetPool.read(asset)
     expect(bytes.subarray(0, 4).toString('latin1')).toBe('RIFF')
     expect(fixture.ctx.dvAssetPool.get(asset)).toMatchObject({ mime: 'audio/wav', duration_sec: headerDuration(bytes) })
-    expect(record.report).toEqual({ model_id: 'fishaudio/drama-3', duration_sec: headerDuration(bytes) })
+    expect(record.report).toEqual({ seed: expect.any(Number) as number, model_id: 'fishaudio/drama-3', duration_sec: headerDuration(bytes) })
     const probed = await probedDuration(fixture.ctx.dvAssetPool.path(asset))
     if (probed !== null) expect(Math.abs(probed - headerDuration(bytes))).toBeLessThan(0.05)
     console.info(`clip ${String(headerDuration(bytes))} s, ffprobe ${String(probed)} s, wall ${String(record.cost?.wall_seconds)} s`)

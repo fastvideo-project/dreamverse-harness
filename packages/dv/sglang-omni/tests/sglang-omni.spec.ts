@@ -27,7 +27,7 @@ async function boot(): Promise<{ fake: FakeOmni; fixture: Fixture }> {
 }
 
 function speech(prompt: string, extra: Record<string, unknown> = {}) {
-  return { prompt, extra }
+  return { prompt, seed: 1, extra }
 }
 
 describe('dv-sglang-omni', () => {
