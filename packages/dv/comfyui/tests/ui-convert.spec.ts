@@ -40,6 +40,19 @@ it('resolves parent connections in subgraphs and leaves unbound virtual inputs d
   expect(graph['3:5']?.inputs).toEqual({ vae: ['1', 0] })
 })
 
+it('rejects a virtual connection that feeds a subgraph output back into itself', () => {
+  expect(() => convertUiWorkflowToApi({
+    nodes: [
+      { id: 1, type: 'SetNode', widgets_values: ['x'], inputs: [{ name: 'image', link: 1 }] },
+      { id: 2, type: 'group' },
+      { id: 3, type: 'Sink', inputs: [{ name: 'image', link: 2 }] },
+    ],
+    links: [[1, 2, 0, 1, 0], [2, 2, 0, 3, 0]],
+    definitions: { subgraphs: [{ id: 'group', outputs: [{ name: 'image', linkIds: [1] }],
+      nodes: [{ id: 4, type: 'GetNode', widgets_values: ['x'] }], links: [[1, 4, 0, -20, 0]] }] },
+  }, info)).toThrow('Cyclic ComfyUI virtual connection')
+})
+
 it('skips forceInput sockets and consumes the LTX frame-rate widget before batch size', () => {
   const graph = convertUiWorkflowToApi({
     nodes: [

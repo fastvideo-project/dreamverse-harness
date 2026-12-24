@@ -206,7 +206,7 @@ function readWidgetInputs(
 /**
  * Convert a ComfyUI UI-format workflow (`{ nodes, links, definitions, extra }`) into ComfyUI API format using
  * `/object_info`, while preserving Tier 1 (`extra.linearData`) and Tier 2 (top-level subgraph input targets) hints.
- * @throws Error when `/object_info` is missing a required node schema or the workflow has no executable nodes.
+ * @throws Error for cyclic subgraphs or virtual connections, missing node schemas, or no executable nodes.
  */
 export function convertUiWorkflowWithHints(
   rawUi: UiWorkflow,
@@ -242,11 +242,16 @@ export function convertUiWorkflowWithHints(
       if (typeof name === 'string' && name && !setters.has(name)) setters.set(name, node)
     }
 
-    function resolveSetter(name: string, visited?: Set<number>): ResolvedSource | null {
+    const resolving = new Set<string>()
+    function resolveSetter(name: string): ResolvedSource | null {
       const setter = setters.get(name)
       if (!setter) return parentSetter?.(name) ?? null
+      if (resolving.has(name)) throw new Error('Cyclic ComfyUI virtual connection.')
+      resolving.add(name)
       const id = setter.inputs?.[0]?.link
-      return id == null ? null : resolveLink(id, visited)
+      const source = id == null ? null : resolveLink(id)
+      resolving.delete(name)
+      return source
     }
 
     const expandedSubgraphs = new Map<string, ExpandedSubgraph>()
@@ -267,7 +272,7 @@ export function convertUiWorkflowWithHints(
       if (originNode === undefined || originNode.mode === 2) return null
       if (originNode.type === 'GetNode') {
         const name = widgetState(originNode).positional[0]
-        return typeof name === 'string' ? resolveSetter(name, visited) : null
+        return typeof name === 'string' ? resolveSetter(name) : null
       }
 
       if (originNode.type === 'PrimitiveNode') {
@@ -446,7 +451,7 @@ export function convertUiWorkflowWithHints(
 
 /**
  * Convert a ComfyUI UI-format workflow (`{ nodes, links, definitions }`) into ComfyUI API format using `/object_info`.
- * @throws Error when `/object_info` is missing a required node schema or the workflow has no executable nodes.
+ * @throws Error for cyclic subgraphs or virtual connections, missing node schemas, or no executable nodes.
  */
 export function convertUiWorkflowToApi(rawUi: UiWorkflow, objectInfo: Record<string, unknown>): ComfyGraph {
   return convertUiWorkflowWithHints(rawUi, objectInfo).graph
