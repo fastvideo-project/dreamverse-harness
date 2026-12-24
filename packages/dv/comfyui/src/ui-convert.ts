@@ -1,7 +1,7 @@
 /**
  * Lightweight ComfyUI UI-format (`{ nodes, links }`) to API-format (`POST /prompt`) converter using `/object_info`.
  * Supports standard widgets, `control_after_generate`, upload button sentinels, V3 dynamic combos, autogrow links,
- * muted/bypassed nodes, Reroute/Note/PrimitiveNode pass-throughs, and recursive `definitions.subgraphs` flattening.
+ * muted/bypassed nodes, KJNodes named links, Reroute/Note/PrimitiveNode pass-throughs, and recursive `definitions.subgraphs` flattening.
  */
 import type { ComfyGraph, ComfyGraphNode, NodeInputTarget } from './types.ts'
 
@@ -87,7 +87,9 @@ type ResolvedSource =
   | { kind: 'link'; node: string; slot: number }
   | { kind: 'value'; value: unknown; port?: UiExposedInput }
 
-const SKIP_TYPES = new Set(['Note', 'MarkdownNote', 'Reroute', 'PrimitiveNode'])
+const SKIP_TYPES = new Set([
+  'Note', 'MarkdownNote', 'Reroute', 'PrimitiveNode', 'SetNode', 'GetNode', 'Fast Groups Bypasser (rgthree)',
+])
 const CONTROL_AFTER_GENERATE_VALUES = new Set(['fixed', 'increment', 'decrement', 'randomize'])
 const UPLOAD_SENTINELS = new Set(['image', 'audio', 'video'])
 const WIDGET_TYPES = new Set(['INT', 'FLOAT', 'STRING', 'BOOLEAN', 'COLOR', 'COMBO', 'COMFY_DYNAMICCOMBO_V3'])
@@ -225,12 +227,27 @@ export function convertUiWorkflowWithHints(
     prefix: string,
     inputNodeId: string | null,
     externalInputs: ReadonlyMap<number, ResolvedSource>,
+    parentSetter?: (name: string) => ResolvedSource | null,
   ): {
     resolveLink: (linkId: number) => ResolvedSource | null
   } {
     const links = normalizeLinks(rawLinks)
     const nodesById = new Map<string, UiNode>()
-    for (const node of nodes) nodesById.set(String(node.id), node)
+    // KJNodes looks up a named connection in the current graph first, then in its parents.
+    const setters = new Map<string, UiNode>()
+    for (const node of nodes) {
+      nodesById.set(String(node.id), node)
+      if (node.type !== 'SetNode' || node.mode === 2) continue
+      const name = widgetState(node).positional[0]
+      if (typeof name === 'string' && name && !setters.has(name)) setters.set(name, node)
+    }
+
+    function resolveSetter(name: string, visited?: Set<number>): ResolvedSource | null {
+      const setter = setters.get(name)
+      if (!setter) return parentSetter?.(name) ?? null
+      const id = setter.inputs?.[0]?.link
+      return id == null ? null : resolveLink(id, visited)
+    }
 
     const expandedSubgraphs = new Map<string, ExpandedSubgraph>()
     const expanding = new Set<string>()
@@ -248,13 +265,17 @@ export function convertUiWorkflowWithHints(
 
       const originNode = nodesById.get(originKey)
       if (originNode === undefined || originNode.mode === 2) return null
+      if (originNode.type === 'GetNode') {
+        const name = widgetState(originNode).positional[0]
+        return typeof name === 'string' ? resolveSetter(name, visited) : null
+      }
 
       if (originNode.type === 'PrimitiveNode') {
         const val = Array.isArray(originNode.widgets_values) ? originNode.widgets_values[0] : undefined
         return val === undefined ? null : { kind: 'value', value: val }
       }
 
-      if (originNode.type === 'Reroute' || originNode.mode === 4) {
+      if (originNode.type === 'Reroute' || originNode.type === 'SetNode' || originNode.mode === 4) {
         const inputs = originNode.inputs ?? []
         const matched = inputs.find(slot => slot.link != null && (slot.type === link.type || slot.type === '*'))
           ?? inputs.find(slot => slot.link != null)
@@ -311,6 +332,7 @@ export function convertUiWorkflowWithHints(
         sgPrefix,
         sgDef.inputNode !== undefined ? String(sgDef.inputNode.id) : '-10',
         boundInputs,
+        resolveSetter,
       )
       activeDefinitions.delete(node.type)
       expanding.delete(nodeKey)

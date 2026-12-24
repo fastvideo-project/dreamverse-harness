@@ -4,6 +4,42 @@ import { convertUiWorkflowToApi, convertUiWorkflowWithHints } from '../src/ui-co
 
 const info = { Source: { input: {} }, Sink: { input: {} } }
 
+it('resolves named KJNodes connections and direct Set outputs without sending editor controls to the worker', () => {
+  const graph = convertUiWorkflowToApi({
+    nodes: [
+      { id: 1, type: 'Source' },
+      { id: 2, type: 'GetNode', widgets_values: ['start_image'] },
+      { id: 3, type: 'Sink', inputs: [{ name: 'image', link: 2 }, { name: 'copy', link: 3 }, { name: 'end', link: 4 }] },
+      { id: 4, type: 'SetNode', widgets_values: ['start_image'], inputs: [{ name: 'IMAGE', link: 1 }] },
+      { id: 5, type: 'Fast Groups Bypasser (rgthree)' },
+      { id: 6, type: 'GetNode', widgets_values: ['end_image'] },
+    ],
+    links: [[1, 1, 1, 4, 0], [2, 2, 0, 3, 0], [3, 4, 0, 3, 1], [4, 6, 0, 3, 2]],
+  }, info)
+  expect(Object.keys(graph)).toEqual(['1', '3'])
+  expect(graph['3']?.inputs).toEqual({ image: ['1', 1], copy: ['1', 1] })
+})
+
+it('resolves parent connections in subgraphs and leaves unbound virtual inputs disconnected', () => {
+  const graph = convertUiWorkflowToApi({
+    nodes: [
+      { id: 1, type: 'Source' },
+      { id: 2, type: 'SetNode', widgets_values: ['vae'], inputs: [{ name: 'VAE', link: 1 }] },
+      { id: 3, type: 'group' },
+      { id: 4, type: 'SetNode' },
+    ],
+    links: [[1, 1, 0, 2, 0]],
+    definitions: { subgraphs: [{ id: 'group', nodes: [
+      { id: 1, type: 'GetNode', widgets_values: ['vae'] },
+      { id: 2, type: 'GetNode', widgets_values: ['image'] },
+      { id: 3, type: 'SetNode', widgets_values: ['image'] },
+      { id: 4, type: 'GetNode' },
+      { id: 5, type: 'Sink', inputs: [{ name: 'vae', link: 1 }, { name: 'image', link: 2 }, { name: 'unused', link: 3 }] },
+    ], links: [[1, 1, 0, 5, 0], [2, 2, 0, 5, 1], [3, 4, 0, 5, 2]] }] },
+  }, info)
+  expect(graph['3:5']?.inputs).toEqual({ vae: ['1', 0] })
+})
+
 it('skips forceInput sockets and consumes the LTX frame-rate widget before batch size', () => {
   const graph = convertUiWorkflowToApi({
     nodes: [

@@ -103,7 +103,8 @@ Catalog reads and render results append ordinary tool results to the conversatio
 
 - Image and audio imports currently support `t2i` and `t2a` respectively; full multi-input tasks (`t2v`, `i2v`, `l2v`, `fl2v`, `ref2v`, `v2v`) are supported for video.
 - Worker setup, custom node installation, and model weight provisioning are managed on the ComfyUI worker; missing nodes and missing COMBO weights are reported at import time.
-- Dual-mode templates whose `LoadImage` node is bypassed (`mode: 4`) register only the active mode (`t2v`), and community workflows using browser-only virtual link nodes (`SetNode`/`GetNode`) require exporting API-format JSON from ComfyUI.
+- Dual-mode templates whose `LoadImage` node is bypassed (`mode: 4`) register only the active mode (`t2v`).
+- The importer resolves each KJNodes `GetNode` by name in the current graph, then in its parents. If no matching `SetNode` exists, the input stays disconnected.
 - The default job deadline is 30 minutes, including queue time. The WebP decoder uses the first frame delay for all frames, as produced by ComfyUI.
 - Cordis owns the worker URL and disabled workflows. The provider ignores old `settings.json` files. Reapply any preferences stored only there in Settings. The store still reads `workflow.api.json` and `manifest.json` pairs until the next overwrite.
 
