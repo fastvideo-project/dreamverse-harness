@@ -49,7 +49,8 @@ export interface BoundValues {
   numFrames?: number | undefined
   firstFramePath?: string | undefined
   lastFramePath?: string | undefined
-  referencePaths?: readonly string[] | undefined
+  /** Uploaded paths in loader order, with unused slots left empty. */
+  referencePaths?: readonly (string | undefined)[] | undefined
   extra?: Readonly<Record<string, unknown>> | undefined
 }
 
@@ -214,7 +215,12 @@ export function videoRequestProblems(
   request: RenderRequest,
   mediaTypeOf?: (asset: AssetId) => string,
 ): string[] {
+  return prepareVideoRequest(binding, request, mediaTypeOf).problems
+}
+
+function prepareVideoRequest(binding: WorkflowBinding, request: RenderRequest, mediaTypeOf?: (asset: AssetId) => string) {
   const problems: string[] = []
+  let references: (AssetId | undefined)[] = request.references
   if (!request.prompt.trim()) problems.push('A non-blank prompt is required.')
   const task = binding.task as ComfyVideoTask
   if (task === 't2v') {
@@ -265,11 +271,12 @@ export function videoRequestProblems(
       problems.push(`This workflow accepts at most ${slots.length} reference asset(s).`)
     }
     if (mediaTypeOf !== undefined) {
+      references = Array.from({ length: slots.length })
       for (const [index, asset] of request.references.entries()) {
-        const expected = slots[index]?.mediaType
-        if (expected !== undefined && mediaTypeOf(asset) !== expected) {
-          problems.push(`Reference #${index + 1} must be a ${expected} asset.`)
-        }
+        const type = mediaTypeOf(asset)
+        const slot = slots.findIndex((s, i) => s.mediaType === type && references[i] === undefined)
+        if (slot < 0) problems.push(`No available ${type} input for reference #${index + 1}.`)
+        else references[slot] = asset
       }
     }
     if (request.firstFrame !== null && binding.inputs.firstFrame === undefined) {
@@ -301,7 +308,7 @@ export function videoRequestProblems(
   }
   if (!Number.isSafeInteger(request.seed) || request.seed < 0) problems.push('Seed must be a nonnegative safe integer.')
   problems.push(...validateExtra(binding, request.extra))
-  return problems
+  return { problems, references }
 }
 
 /** Validate a `t2i` `ImageRequest` against a ComfyUI workflow binding. */
@@ -497,12 +504,12 @@ export function buildModelEntry(
       return Promise.resolve(videoRequestProblems(binding, request, id => assets.mediaType(id)))
     },
     async *render(request, signal): AsyncGenerator<RenderStreamEvent> {
-      const problems = videoRequestProblems(binding, request, id => assets.mediaType(id))
+      const { problems, references } = prepareVideoRequest(binding, request, id => assets.mediaType(id))
       if (problems.length > 0) throw new Error(problems.join(' '))
       const firstFramePath = request.firstFrame === null ? undefined : await uploadAsset(client, assets, request.firstFrame, signal)
       const lastFramePath = request.lastFrame === null ? undefined : await uploadAsset(client, assets, request.lastFrame, signal)
-      const referencePaths = request.references.length === 0 ? undefined
-        : await Promise.all(request.references.map(id => uploadAsset(client, assets, id, signal)))
+      const referencePaths = await Promise.all(references.map(id =>
+        id === undefined ? Promise.resolve(undefined) : uploadAsset(client, assets, id, signal)))
       const prompt = promptText(request.prompt)
       const bound = bindGraph(graph, binding, {
         prompt,

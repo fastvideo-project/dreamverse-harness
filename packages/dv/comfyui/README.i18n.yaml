@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/dv/comfyui/README.md
-README.md: 635740af2301609d14cdd94b1cbeaa8986f51c50
-README.zh.md: e0e5ba60880ebe1ad65d8ea5fb2171104933a661
+README.md: c1d6a35c4f947b4bf876decbd7a44408aea9e14b
+README.zh.md: 34fc4dc4a50a1c300bfc44544fc8c9eed6f6c76c

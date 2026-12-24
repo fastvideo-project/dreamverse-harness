@@ -125,6 +125,34 @@ it('uses app controls once when subgraph controls repeat the same fields', () =>
   expect(suggested.numFramesByDurationSec?.['5']).toBe(120)
 })
 
+it('follows the output frame rate and binds only audio sharing the video frame count', () => {
+  const { suggested } = analyzeWorkflow({
+    unrelated: node('Preview', { fps: 30, frames_number: ['count', 0] }),
+    rate: node('PrimitiveInt', { value: 25 }),
+    pass: node('ComfyMathExpression', { expression: 'a', 'values.a': ['rate', 0] }),
+    count: node('ComfyMathExpression', { expression: 'a * b + 1' }),
+    audio: node('AudioLatent', { frames_number: ['count', 1] }),
+    latent: node('VideoLatent', { length: ['count', 1] }),
+    create: node('CreateVideo', { fps: ['pass', 0] }), video: node('SaveVideo', { video: ['create', 0] }),
+  }, { objectInfo: {
+    ComfyMathExpression: { output: ['FLOAT', 'INT'] },
+    VideoLatent: { input: { required: { length: ['INT', { default: 97, min: 1, step: 8 }] } } },
+  } })
+  expect(suggested.numFramesByDurationSec?.['6']).toBe(153)
+  expect(suggested.inputs.numFrames).toEqual([{ node: 'latent', input: 'length' }, { node: 'audio', input: 'frames_number' }])
+})
+
+it('resolves a linked FPS constant and skips cyclic or computed rates', () => {
+  const { suggested } = analyzeWorkflow({
+    loop: node('PrimitiveInt', { value: ['loop', 0], fps: ['loop', 0] }),
+    math: node('ComfyMathExpression', { expression: 'a * 2', frame_rate: ['math', 0] }),
+    rate: node('PrimitiveFloat', { value: 16 }), count: node('PrimitiveInt', { value: 81 }),
+    latent: node('Latent', { length: ['count', 0] }),
+    video: node('SaveVideo', { fps: ['rate', 0] }),
+  }, { objectInfo: { Latent: { input: { required: { length: ['INT', { default: 25, min: 1, step: 4 }] } } } } })
+  expect(suggested.numFramesByDurationSec?.['2']).toBe(33)
+})
+
 it('uses the video node’s frame cadence when a generic integer controls length', () => {
   const { suggested } = analyzeWorkflow({
     control: node('PrimitiveInt', { value: 121 }), latent: node('Latent', { length: ['control', 0] }), video,

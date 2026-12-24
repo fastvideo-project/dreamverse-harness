@@ -12,7 +12,7 @@ import { expect, it, vi } from 'vitest'
 import { FFMPEG, FFPROBE } from '../../api/tests/support.ts'
 import {
   analyzeWorkflow, bindGraph, buildModelEntry, ComfyClient, imageRequestProblems, validateExtra, videoModelFacts,
-  videoRequestProblems, type ComfyVideoTask, type WorkflowBinding,
+  videoRequestProblems, type ComfyGraph, type ComfyVideoTask, type WorkflowBinding,
 } from '../src/index.ts'
 
 const graph = { '1': { class_type: 'EmptyLatentVideo', inputs: { length: 49, width: 640, height: 640 } },
@@ -30,16 +30,16 @@ function videoEntry(entry: ModelEntry): ModelEntry<ComfyVideoTask> {
 function fixture(ffmpeg?: Context['dvFfmpeg']) {
   const client = new ComfyClient('http://worker')
   vi.spyOn(client, 'checkReady').mockResolvedValue({ deviceCount: 1 })
-  vi.spyOn(client, 'uploadInput').mockResolvedValue('uploaded')
+  vi.spyOn(client, 'uploadInput').mockImplementation((_bytes, _ext, mime) => Promise.resolve(mime))
   const render = vi.spyOn(client, 'renderArtifact').mockResolvedValue({
     filename: 'clip.mp4', bytes: Buffer.alloc(0), contentType: '', subfolder: '',
   })
   const assets = {
-    mediaType: (id: string) => id, get: () => ({ mime: 'unknown' }),
-    path: (id: string) => id === 'image' ? import.meta.filename : process.execPath,
+    mediaType: (id: string) => id, get: (id: string) => ({ mime: id }),
+    path: (id: string) => id === 'image' ? import.meta.filename : join(import.meta.dirname, '../../../../LICENSE'),
   }
-  const entry = (patch: Partial<WorkflowBinding>) => buildModelEntry({
-    id: 'clip', graph, binding: { ...binding, ...patch }, builtIn: false, stamp: 'test',
+  const entry = (patch: Partial<WorkflowBinding>, source: ComfyGraph = graph) => buildModelEntry({
+    id: 'clip', graph: source, binding: { ...binding, ...patch }, builtIn: false, stamp: 'test',
   }, { client, assets: assets as never, ffmpeg: ffmpeg ?? { lastFrame: vi.fn() } as never })
   return { entry, render }
 }
@@ -85,6 +85,28 @@ it('validates frame roles, reference counts and typed uploads for each video tas
   expect(videoRequestProblems({ ...binding, task: 'ref2v' }, { ...request, ...both })).toHaveLength(3)
   expect(await entry({ task: 'ref2v' }).schema()).toMatchObject({ inputs: { reference: { max: 0 } } })
   expect(videoRequestProblems(binding, { ...request, firstFrame: image })).toHaveLength(1)
+})
+
+it('matches mixed references by type and prunes an omitted image before a video', async () => {
+  const { entry, render } = fixture()
+  const image = 'image' as AssetId
+  const video = 'video' as AssetId
+  const source = { ...graph, still: { class_type: 'LoadImage', inputs: { image: '' } },
+    clip: { class_type: 'LoadVideo', inputs: { file: '' } } }
+  const item = videoEntry(entry({ task: 'ref2v', minReferences: 0, inputs: { references: [
+    { mediaType: 'image', targets: [{ node: 'still', input: 'image' }] },
+    { mediaType: 'video', targets: [{ node: 'clip', input: 'file' }] },
+  ] } }, source))
+  for (const references of [[video], [video, image], [image, video]]) {
+    const req = { ...request, references }
+    expect(await item.validateGenerationRequest(req)).toEqual([])
+    await Array.fromAsync(item.render(req))
+    const bound = render.mock.lastCall?.[0]
+    expect(bound).toHaveProperty('clip.inputs.file', video)
+    if (references.includes(image)) expect(bound).toHaveProperty('still.inputs.image', image)
+    else expect(bound).not.toHaveProperty('still')
+  }
+  await expect(item.validateGenerationRequest({ ...request, references: [video, video] })).resolves.toHaveLength(1)
 })
 
 it('removes unused Wan VACE video loaders and their component links before submission', () => {
