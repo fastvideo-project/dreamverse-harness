@@ -48,6 +48,8 @@ python main.py --listen 127.0.0.1 --port 8188
 
 Either set `DV_COMFYUI_URL` when launching the [DreamVerse bundle](../../bundle/dv/README.md) or configure the worker URL directly in **Settings → ComfyUI workflows** (provided by `@dv/ui-comfyui`). Drag and drop any `.json` (UI or API format) or ComfyUI `.png` file to import it.
 
+For `ref2v`, you can supply different media types in any order. References of the same type fill matching inputs in request order. Reimport a saved workflow to refresh its inferred frame rate and shared audio and video frame counts.
+
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `baseUrl` | `""` | HTTP(S) URL for the prestarted worker, such as `http://127.0.0.1:8188` |

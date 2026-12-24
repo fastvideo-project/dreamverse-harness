@@ -48,6 +48,8 @@ python main.py --listen 127.0.0.1 --port 8188
 
 在启动 [DreamVerse 组合包](../../bundle/dv/README.zh.md) 时设置 `DV_COMFYUI_URL`，或在 **设置 → ComfyUI 工作流**（由 `@dv/ui-comfyui` 提供）中直接填写工作节点地址。拖放任意 `.json`（UI 或 API 格式）或 ComfyUI 生成的 `.png` 文件即可导入。
 
+使用 `ref2v` 时，不同类型的参考素材可以按任意顺序提交。同类型的素材按请求顺序填入对应的输入。重新导入已保存的工作流即可更新自动推断的帧率和音视频共用的帧数。
+
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `baseUrl` | `""` | 预启动 ComfyUI 工作节点的 HTTP(S) 地址，例如 `http://127.0.0.1:8188` |

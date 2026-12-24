@@ -424,20 +424,21 @@ function buildVideoFrameSizes(
 
 /** Synthesize whole-second frame counts (1s..maxSec) respecting the node's `/object_info` cadence (`min + k * step`). */
 function buildVideoNumFramesByDuration(
-  defaultLength: number,
+  defaultLength: number | undefined,
   fps: number,
   spec: IntInputSpec,
   maxDurationSec = 10,
 ): Record<string, number> {
-  const defaultSec = Math.max(1, Math.round(defaultLength / fps))
   const base = spec.min ?? 1
-  const cadence = spec.step ?? ((defaultLength - base) >= 0 && (defaultLength - base) % 4 === 0 ? 4 : 1)
+  const cadence = spec.step ?? (defaultLength !== undefined && defaultLength >= base && (defaultLength - base) % 4 === 0 ? 4 : 1)
   const maxFrames = spec.max ?? 16384
-  const table: Record<string, number> = { [defaultSec]: defaultLength }
-  const usedFrames = new Set([defaultLength])
+  const table: Record<string, number> = {}
+  // A linked input overrides the node schema's default frame count.
+  if (defaultLength !== undefined) table[Math.max(1, Math.round(defaultLength / fps))] = defaultLength
+  const usedFrames = new Set(Object.values(table))
 
   for (let sec = 1; sec <= maxDurationSec; sec += 1) {
-    if (sec === defaultSec) continue
+    if (Object.hasOwn(table, sec)) continue
     const raw = Math.round(sec * fps)
     const k = Math.max(0, Math.round((raw - base) / cadence))
     const frames = base + k * cadence
@@ -456,9 +457,21 @@ function isNegativeTitle(title: string): boolean {
   return /\bnegative\b/iu.test(title)
 }
 
-function findFps(graph: ComfyGraph): number {
-  for (const node of Object.values(graph)) {
-    const fps = node.inputs['fps'] ?? node.inputs['frame_rate']
+function findFps(graph: ComfyGraph, output: string): number {
+  const video = graph[output]?.inputs.video
+  const encoder = isLink(video) && graph[video[0]]
+  const nodes = Object.values(graph)
+  if (encoder) nodes.unshift(encoder)
+  for (const node of nodes) {
+    let fps = node.inputs.fps ?? node.inputs.frame_rate
+    const seen = new Set<string>()
+    while (isLink(fps) && !seen.has(fps[0])) {
+      seen.add(fps[0])
+      const source = graph[fps[0]]
+      if (source?.class_type === 'PrimitiveFloat' || source?.class_type === 'PrimitiveInt') fps = source.inputs.value
+      else if (source?.class_type === 'ComfyMathExpression' && source.inputs.expression === 'a') fps = source.inputs['values.a']
+      else break
+    }
     if (typeof fps === 'number' && Number.isFinite(fps) && fps > 0 && fps <= 120) return fps
   }
   return 24
@@ -972,9 +985,17 @@ export function analyzeWorkflow(
     }
     // An exposed PrimitiveInt can span 64 bits. The video node defines the valid frame counts.
     const lenSpec = specFor(lengthTargets.find(t => LENGTH_INPUT_NAMES.has(t.input.toLowerCase())) ?? lengthTargets[0])
-    const effLength = defaultLength ?? lenSpec.default
-    if (effLength !== undefined) suggested.numFramesByDurationSec = buildVideoNumFramesByDuration(effLength, findFps(graph), lenSpec)
-    else suggested.defaultDurationSec = 5
+    if (defaultLength !== undefined || lenSpec.default !== undefined) {
+      suggested.numFramesByDurationSec = buildVideoNumFramesByDuration(defaultLength, findFps(graph, chosenOutput.node), lenSpec)
+    } else suggested.defaultDurationSec = 5
+    // Keep audio in sync when it uses the same frame count as the video.
+    for (const [node, { inputs }] of Object.entries(graph)) {
+      const frames = inputs.frames_number
+      if (isLink(frames) && lengthTargets.some((t) => {
+        const length = graph[t.node]?.inputs[t.input]
+        return isLink(length) && length[0] === frames[0] && length[1] === frames[1]
+      })) lengthTargets.push({ node, input: 'frames_number' })
+    }
   } else if (modality === 'image') {
     if (defaultWidth !== undefined && defaultHeight !== undefined) {
       suggested.defaultImageSize = { width: defaultWidth, height: defaultHeight }
