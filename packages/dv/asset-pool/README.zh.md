@@ -42,7 +42,8 @@ kind: "package-reference"
 | `asset.import` | `dv_asset_import` | 参数 `path`（本机上的文件）或 `base64`（字节）、`mime`（必填）、`name`（默认：文件名）、`place`（为 true 时同时把素材放到画布上） | `asset` |
 | `asset.grab_still` | `dv_asset_grab_still` | 输入 `video`，参数 `at`：`first`、`last`（默认）或以秒计的时间 | `still`（PNG） |
 | `asset.cut_segment` | `dv_asset_cut_segment` | 输入 `video`，参数 `in_sec` 和 `out_sec`（都必填，从视频开头起的秒数）；不满足 `0 <= in_sec < out_sec` 时返回 `invalid_params`；区间内没有视频帧时记录失败 | `segment`（MP4，带声音、像素尺寸和时长） |
-| `asset.place` | `dv_asset_place` | 输入 `asset`（一个或多个）；素材既不是项目的任何记录（包括被丢弃的记录）导入的、也不是当前状态中某一步生成的时返回 `invalid_inputs`，全部素材已在画布上（即已有画布节点显示它）时返回 `invalid_params` | 无 |
+| `asset.place` | `dv_asset_place` | 输入 `asset`（一个或多个）；素材既不是项目的任何记录（包括被丢弃的记录）导入的、也不是当前状态中某一步生成的时返回 `invalid_inputs`，全部素材已在画布上（即某个画布节点持有它：作为放置的素材，或作为它某个版本的产出）时返回 `invalid_params` | 无 |
+| `asset.placeholder` | `dv_asset_placeholder` | 参数 `media`（必填，`image`、`video` 或 `audio`）；完成的记录生成一个 kind 为 `blank` 的空白节点。`based_on` 为该记录的 `asset.import` 成为该节点的下一个版本，显示其素材并让它变成 `asset` 节点；`based_on` 为该记录的生成（例如 `image.generate`）成为它的下一个版本，并让它变成该生成的 kind；它的前置检查在写入任何记录之前以 `invalid_params` 拒绝不以 `<media>/` 开头的 `mime`，例如 "This node takes an image file; clip.mp4 is video/mp4." | 无 |
 
 | 方法 | 行为 |
 | --- | --- |
@@ -55,7 +56,7 @@ kind: "package-reference"
 | `url(asset)` | `<publicBaseUrl>/dv/assets/<AssetId>` |
 | `grabStill(video, at, dir)` | 把视频的一帧写成 `dir` 中的 `still.png` 并返回其路径；由操作导入 |
 
-读取只需素材 ID，在持有这些字节的任一项目文件夹里找到它们。对没有任何项目文件夹持有的素材，`get`、`hasAudio`、`mediaType`、`path` 和 `read` 抛出代码为 `unknown_asset` 的 `ProjectError`。`GET /dv/assets/<AssetId>` 返回整个文件及其媒体类型和不可变缓存头；`/dv/assets` 下其他路径或方法返回 404。
+读取只需素材 ID，在持有这些字节的任一项目文件夹里找到它们。对没有任何项目文件夹持有的素材，`get`、`hasAudio`、`mediaType`、`path` 和 `read` 抛出代码为 `unknown_asset` 的 `ProjectError`。`GET /dv/assets/<AssetId>` 返回文件及其媒体类型、`Accept-Ranges: bytes`、作为强 ETag 的素材 ID，以及 `Cache-Control: public, max-age=31536000, immutable, no-transform`；`no-transform` 让 web server 不做 gzip，因此同一 ETag 下的每个响应都是文件本身的字节，字节范围也按这些字节计算。列出该 ETag 或 `*` 的 `If-None-Match` 得到 304。文件大小取自打开的文件；打不开或读不出大小的文件会写入日志并关闭，文件不存在时返回 404，其他情况返回 500。`range-parser` 读成一个字节范围的 `Range` 头（重叠或相邻的范围先合并）得到 206 和这些字节，因此浏览器可以从文件中间开始播放声音或视频；比文件更长的后缀表示整个文件。没有任何范围落在文件内的 `Range` 得到 416，包括末字节在首字节之前的范围。分开的多个范围、其他单位、格式错误的值、不等于该 ETag 的 `If-Range`，以及空文件的任何范围，都得到整个文件。`HEAD` 返回与整文件 `GET` 相同的头且没有正文。`/dv/assets` 下其他路径或方法返回 404。客户端取消请求（无论在传输前还是传输中）或读取失败时，文件都会关闭；在文件打开前取消请求的客户端得不到响应，发出头之后读取失败会写入日志，正文在那里中断。
 
 -----
 
@@ -88,7 +89,7 @@ kind: "package-reference"
 
 #### 模型看到什么
 
-四个工具 `dv_asset_import`、`dv_asset_grab_still`、`dv_asset_cut_segment` 和 `dv_asset_place`（最后一个在 `@dv/canvas` 加载期间才有），采用 `@dv/project` 给每个操作工具的格式。`dv_asset_import` 的描述是 "Bring a file into the asset pool: a path on this machine, or base64 bytes. Returns the asset ID to reference later."，参数为 `path`、`base64`、`mime`（必填）、`name` 和 `place`（"Also put the asset on the canvas."）。`dv_asset_grab_still` 的描述是 "Grab one frame of a video as a PNG still, to look at it or to use it as a reference." 和 "Runs on the CPU."，接受输入 `video` 和参数 `at`（`'first'`、`'last'` 或以秒计的时间；默认 last）。`dv_asset_cut_segment` 的描述是 "Cut the part of a video between two times into a new video asset with its sound, for example to use it as a reference." 和 "Runs on the CPU."，接受输入 `video` 和必填参数 `in_sec`、`out_sec`（从视频开头起的秒数）。这三个描述都以 "Repeating a call with the same inputs and params reuses the earlier result." 结尾。`dv_asset_place` 的描述是 "Put assets of the project on the canvas, where the user sees each one as a node. The assets must come from a record in the current state of the project."，接受输入 `asset`。
+五个工具 `dv_asset_import`、`dv_asset_grab_still`、`dv_asset_cut_segment`、`dv_asset_place` 和 `dv_asset_placeholder`（最后两个在 `@dv/canvas` 加载期间才有），采用 `@dv/project` 给每个操作工具的格式。`dv_asset_import` 的描述是 "Bring a file into the asset pool: a path on this machine, or base64 bytes. Returns the asset ID to reference later."，参数为 `path`、`base64`、`mime`（必填）、`name` 和 `place`（"Also put the asset on the canvas."）。`dv_asset_grab_still` 的描述是 "Grab one frame of a video as a PNG still, to look at it or to use it as a reference." 和 "Runs on the CPU."，接受输入 `video` 和参数 `at`（`'first'`、`'last'` 或以秒计的时间；默认 last）。`dv_asset_cut_segment` 的描述是 "Cut the part of a video between two times into a new video asset with its sound, for example to use it as a reference." 和 "Runs on the CPU."，接受输入 `video` 和必填参数 `in_sec`、`out_sec`（从视频开头起的秒数）。这三个描述都以 "Repeating a call with the same inputs and params reuses the earlier result." 结尾。`dv_asset_place` 的描述是 "Put assets of the project on the canvas, where the user sees each one as a node. The assets must come from a record in the current state of the project."，接受输入 `asset`。`dv_asset_placeholder` 的描述是 "Put an empty node on the canvas that the user fills by uploading one image, video or audio file into it. Use it when the user asks for an empty node to upload into."，接受 `media`。
 
 #### Token 影响
 
@@ -116,7 +117,6 @@ kind: "package-reference"
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **不支持 `Range` 请求**：路由发送整个文件；通过该路由在长视频里跳转会从头下载。
 - **不删除**：项目中未被引用的素材留在磁盘上；垃圾回收延后到项目可以删除时再做。
 - **索引不压缩**：第一次读取文件夹时重放其索引的每一行；素材很多的项目打开较慢。
 - **移除的项目在重启前仍可读取**：服务保留它读过的每个文件夹，因此在服务器重启之前，按 ID 仍能读取已移除项目的素材。

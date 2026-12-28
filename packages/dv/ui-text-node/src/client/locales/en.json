@@ -14,5 +14,7 @@
   "editor.saveOnTop": "Save on top of v{version}",
   "markdown.copy": "Copy",
   "markdown.copied": "Copied",
-  "markdown.footnotes": "Footnotes"
+  "markdown.footnotes": "Footnotes",
+  "creator.text": "Text",
+  "creator.untitled": "untitled"
 }

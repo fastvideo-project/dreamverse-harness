@@ -33,6 +33,9 @@
       "path": "../ui-canvas"
     },
     {
+      "path": "../ui-composer"
+    },
+    {
       "path": "../ui-media"
     }
   ]

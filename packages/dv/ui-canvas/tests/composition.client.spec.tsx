@@ -51,7 +51,7 @@ describe('kind plugins', () => {
     for (const noun of nouns) await runtime.mount({ inject: [...noun.inject], apply: noun.apply })
     const colors = runtime.ctx.dvCanvas.nodeTypes.getSnapshot().map(type => [type.type, type.color]).sort()
     expect(colors).toEqual([
-      ['asset', 'var(--dv-node-6)'], ['character', 'var(--dv-node-1)'], ['location', 'var(--dv-node-5)'],
+      ['asset', 'var(--dv-node-6)'], ['blank', 'var(--dv-node-6)'], ['character', 'var(--dv-node-1)'], ['location', 'var(--dv-node-5)'],
       ['shot', 'var(--dv-node-3)'], ['style', 'var(--dv-node-7)'],
     ])
     await runtime.dispose()
@@ -103,8 +103,8 @@ describe('kind plugins', () => {
     await canvas.dispose()
     expect(keysOf(runtime, 'dv.canvas.card')).toEqual([])
     const reloaded = await runtime.mount({ inject: [...inject], apply })
-    expect(runtime.ctx.dvCanvas.nodeTypes.getSnapshot().map(type => type.type).sort()).toEqual(['asset', 'shot', 'test_ref'])
-    expect(keysOf(runtime, 'dv.canvas.card').sort()).toEqual(['asset', 'shot', 'test_ref'])
+    expect(runtime.ctx.dvCanvas.nodeTypes.getSnapshot().map(type => type.type).sort()).toEqual(['asset', 'blank', 'shot', 'test_ref'])
+    expect(keysOf(runtime, 'dv.canvas.card').sort()).toEqual(['asset', 'blank', 'shot', 'test_ref'])
     await reloaded.dispose()
     await runtime.dispose()
   })

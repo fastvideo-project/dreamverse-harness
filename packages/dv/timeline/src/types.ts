@@ -19,8 +19,14 @@ export type TimelineId = Branded<'DvTimelineId'>
 export type ClipId = Branded<'DvClipId'>
 
 /**
- * One clip of a timeline: an asset that plays from `in_sec` to `out_sec`. A clip whose `asset` is null is a placeholder:
- * it waits for the render output that `source` names.
+ * One clip of a timeline: an asset on a video track that plays from `in_sec` to `out_sec`, starting `start_sec` seconds
+ * after the timeline's start. A clip whose `asset` is null is a placeholder: it waits for the render output that `source`
+ * names, and takes the length that render plans until it is done.
+ *
+ * Every video track works the same way. Where a clip plays, it covers the clips of every track with a higher number, so
+ * the user sees and hears the clip of the track with the lowest number at each time, and nothing where no clip plays.
+ * The clips of one track do not overlap: a clip that the clip before it on its track runs past, as a render that came out
+ * longer than planned does, starts where that clip ends instead.
  */
 export interface Clip {
   id: ClipId
@@ -32,6 +38,10 @@ export interface Clip {
   in_sec: number | null
   /** Where playback ends inside the asset, in seconds; null for the asset's end. */
   out_sec: number | null
+  /** The timeline time at which the clip starts, in seconds; 0 or more. */
+  start_sec: number
+  /** The video track that holds the clip: 0 for 视频 1, the top track, 1 for 视频 2, and so on. */
+  track: number
 }
 
 /**
@@ -41,18 +51,25 @@ export interface Clip {
 export type SoundId = Branded<'DvSoundId'>
 
 /**
- * One sound of a timeline's 声音 (Sound) row: an audio asset that plays from its own start, `start_sec` seconds after the
- * timeline's start, to its own end. Sounds may overlap each other and the clips; the clips' own audio plays under them.
+ * One sound of a timeline's sound tracks: an audio asset that plays from `in_sec` to `out_sec`, starting `start_sec`
+ * seconds after the timeline's start. Sounds may overlap each other and the clips; the clips' own audio plays under them.
  */
 export interface Sound {
   id: SoundId
   /** The audio asset the sound plays. */
   asset: AssetId
+  /** Where playback starts inside the asset, in seconds; null for the asset's start. */
+  in_sec: number | null
+  /** Where playback ends inside the asset, in seconds; null for the asset's end. */
+  out_sec: number | null
   /** The timeline time at which the sound starts, in seconds; 0 or more. */
   start_sec: number
-  /** The sound track that holds the sound: 0 for the first track under 原声, 1 for the next one, and so on. */
+  /** The sound track that holds the sound: 0 for the first sound track, 1 for the next one, and so on. */
   track: number
 }
+
+/** The kind of a track that the user or the agent adds: a video track or a sound track. */
+export type TrackKind = 'video' | 'sound'
 
 /**
  * The status of a clip, derived from its source record and never stored: `ready` when the clip has an asset, `rendering`
@@ -61,21 +78,39 @@ export interface Sound {
 export type ClipStatus = 'ready' | 'rendering' | 'failed'
 
 /**
- * One edited video of a project: its clips in playback order, the sounds of its 声音 row, its name, and which of its audio
- * is muted; an empty name shows as 时间线 {n} for ID t<n>.
+ * One edited video of a project: the clips of its video tracks, the sounds of its sound tracks, the order of those tracks,
+ * its name, which of its tracks are muted, and the volume of each track; an empty name shows as 时间线 {n} for ID t<n>.
  */
 export interface Timeline {
   id: TimelineId
   name: string
+  /** The clips of every video track, in the order they were added. */
   clips: Clip[]
+  /** The numbers of the video tracks whose clips' own audio plays silent, ascending; 0 is 视频 1. */
+  muted_video_tracks: number[]
+  /**
+   * The volume of the own audio of each video track's clips, in dB by track number, from `MIN_VOLUME_DB` to 0; a missing
+   * entry is 0 dB, the audio as recorded. The preview and the export play the track at this volume.
+   */
+  video_track_volumes: number[]
+  /**
+   * The kinds of the video tracks and sound tracks, top to bottom, in the order they were added: the n-th `video` entry
+   * is video track n and the n-th `sound` entry is sound track n. It holds one entry per stored track; an entry keeps its
+   * track stored while the track is empty. A new timeline starts with `['video', 'sound']`: an empty 视频 1 and an empty
+   * sound track 0.
+   */
+  track_order: TrackKind[]
   /** The sounds of the sound tracks, in the order they were added. */
   sounds: Sound[]
   /** The names of the sound tracks by track number; a missing or empty name shows as 声音 {n}. */
   sound_track_names: string[]
-  /** Whether the clips' own audio is muted: the preview plays the clips silent, and export leaves their audio out. */
-  video_muted: boolean
-  /** The numbers of the muted sound tracks, ascending: the preview plays their sounds silent. */
+  /** The numbers of the muted sound tracks, ascending: the preview plays their sounds silent, and the export leaves them out. */
   muted_sound_tracks: number[]
+  /**
+   * The volume of each sound track, in dB by track number, from `MIN_VOLUME_DB` to 0; a missing entry is 0 dB, the
+   * sounds as recorded. The preview and the export play the track's sounds at this volume.
+   */
+  sound_track_volumes: number[]
 }
 
 /** The Timeline component's slice: every timeline of the project, in creation order. */
@@ -89,3 +124,10 @@ declare module '@dv/project/types' {
     timeline: TimelineState
   }
 }
+
+/**
+ * The lowest volume of a track, in dB, that `timeline.volume` takes; a track plays at a volume from this to 0 dB, the
+ * audio as recorded. The reducer's `MIN_VOLUME_DB` and the timeline editor's slider both have this type, so a change
+ * here fails to compile until both follow.
+ */
+export type MinVolumeDb = -40

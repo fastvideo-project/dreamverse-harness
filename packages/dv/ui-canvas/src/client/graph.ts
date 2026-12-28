@@ -25,7 +25,7 @@ export type CanvasNode = NodeEntry & {
 export interface CanvasEdge {
   from: string
   to: string
-  /** The input role, such as 'reference' or 'first_frame'. */
+  /** The input role, such as 'reference' or 'first_frame', or 'uses' for an edge from the target's `TypeEntry.uses`. */
   role: string
 }
 
@@ -44,6 +44,8 @@ export interface CanvasGraph {
   links: EdgeLink[]
   /** The node that shows each asset: the node that owns it, else the nearest drawn record up its producer chain. */
   assetNodes: Record<string, string>
+  /** The nodes that each node's `TypeEntry.uses` names, by node ID; a node without `uses` has no entry. */
+  usedNodes: Record<string, readonly string[]>
   /**
    * The node at one of its versions, as the editor's version strip shows it.
    * @param node - a drawn node.
@@ -97,7 +99,7 @@ export function nodeTitle(
 ): string | undefined {
   const node = state.components.canvas.nodes[id]
   if (node === undefined) return undefined
-  const record = state.components.proj.records.find(entry => entry.id === node.versions.at(-1))
+  const record = state.components.proj.records.find(entry => entry.id === node.shown)
   if (record === undefined || record.operation === null) return undefined
   const shown: OperationRecord = { ...record, operation: record.operation }
   return typeOf(nodeTypes, node.kind).entry({ id, node, record: shown, state, operations, language }).title
@@ -130,9 +132,10 @@ export function boxOf(node: Pick<CanvasNode, 'node' | 'sizing'>): NodePosition {
 }
 
 /**
- * The canvas graph of a project state. A node owns the assets of its entry, then the outputs of its earlier versions.
- * A node draws one edge per input of its newest version: from the node of the versioned item it names, else from the
- * node of the asset.
+ * The canvas graph of a project state. Each node is drawn at the version its card shows (`shown` of the node). A node
+ * owns the assets of its entry, then the outputs of its other versions. A node draws one edge per input of that version:
+ * from the node of the versioned item it names, else from the node of the asset. A node whose entry declares `uses`
+ * also draws one edge from the node of each used asset or record.
  * @param state - a project state.
  * @param operations - the operation declarations.
  * @param language - the interface language.
@@ -166,7 +169,7 @@ export function buildCanvasGraph(
   }
   const nodes = canvas.order.flatMap((id) => {
     const node = canvas.nodes[id]
-    const record = recordOf(node?.versions.at(-1))
+    const record = recordOf(node?.shown)
     return node === undefined || record === undefined ? [] : [drawn(id, node, record)]
   })
   const byId = new Map(nodes.map(entry => [entry.id, entry]))
@@ -202,6 +205,22 @@ export function buildCanvasGraph(
       links.push({ source, target, edge: { from: source.id, to: target.id, role: input.role } })
     }
   }
+  const usedNodes: Record<string, readonly string[]> = {}
+  for (const target of nodes) {
+    if (target.uses === undefined) continue
+    const { assets, records: usedRecords } = target.uses
+    const named = [...assets.map(asset => nodeOfAsset(asset)), ...usedRecords.map(record => recordNode.get(record) ?? null)]
+    const sources = [...new Set(named)].flatMap((id) => {
+      const source = id === null || id === target.id ? undefined : byId.get(id)
+      return source === undefined ? [] : [source]
+    })
+    usedNodes[target.id] = sources.map(source => source.id)
+    for (const source of sources) {
+      if (seen.has(`${source.id}>${target.id}`)) continue
+      seen.add(`${source.id}>${target.id}`)
+      links.push({ source, target, edge: { from: source.id, to: target.id, role: 'uses' } })
+    }
+  }
   for (const { asset, label } of recordsInUse.flatMap(descriptor => descriptor.badges?.(state) ?? [])) {
     const badged = byId.get(nodeOfAsset(asset) ?? '')
     if (badged !== undefined && !badged.badges.includes(label)) badged.badges.push(label)
@@ -216,7 +235,7 @@ export function buildCanvasGraph(
     if (version === undefined || version.id === entry.record.id) return entry
     return { ...drawn(entry.id, entry.node, version), badges: entry.badges }
   }
-  return { nodes, edges: links.map(link => link.edge), links, assetNodes, atVersion }
+  return { nodes, edges: links.map(link => link.edge), links, assetNodes, usedNodes, atVersion }
 }
 
 /**
@@ -229,11 +248,25 @@ export function previewOf(entry: Pick<NodeEntry, 'preview' | 'assets'>): string 
 }
 
 /**
- * Whether a node counts as a finished result that the user has not seen until its editor opens: a node whose newest
+ * Whether a node counts as a finished result that the user has not seen until its editor opens: a node whose shown
  * version is not rendering and has an output.
  * @param entry - the node.
  * @returns whether the unseen dot applies.
  */
 export function isFinished(entry: Pick<CanvasNode, 'flags' | 'record'>): boolean {
   return !entry.flags.rendering && entry.record.outputs.length > 0
+}
+
+/**
+ * The SVG path of an edge from a point on one node's right side to a point on another node's left side: a cubic curve
+ * that leaves and arrives horizontally, bending at least 40 units.
+ * @param x1 - the start's x.
+ * @param y1 - the start's y.
+ * @param x2 - the end's x.
+ * @param y2 - the end's y.
+ * @returns the path data.
+ */
+export function edgePath(x1: number, y1: number, x2: number, y2: number): string {
+  const bend = Math.max(40, Math.abs(x2 - x1) / 2)
+  return `M ${String(x1)} ${String(y1)} C ${String(x1 + bend)} ${String(y1)}, ${String(x2 - bend)} ${String(y2)}, ${String(x2)} ${String(y2)}`
 }

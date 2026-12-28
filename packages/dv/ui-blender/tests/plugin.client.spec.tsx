@@ -121,9 +121,9 @@ async function mount(body: ReturnType<typeof applyWith>, canvas = false) {
           {canvas
             ? (
               <>
-                <div data-testid="card">{renderSlot('dv.canvas.card', { node: nodeView, assets: {}, textScale: 1, host: CARD_HOST }, { entryKey: VIEWPORT_TYPE })}</div>
+                <div data-testid="card">{renderSlot('dv.canvas.card', { node: nodeView, state: stateWith(true), session: null, selected: false, above: null, assets: {}, textScale: 1, host: CARD_HOST }, { entryKey: VIEWPORT_TYPE })}</div>
                 <div data-testid="editor">
-                  {renderSlot('dv.canvas.editor', { node: nodeView, state: stateWith(true), operations: [], host: EDITOR_HOST }, { entryKey: VIEWPORT_TYPE })}
+                  {renderSlot('dv.canvas.editor', { node: nodeView, state: stateWith(true), operations: [], host: EDITOR_HOST, staged: [] }, { entryKey: VIEWPORT_TYPE })}
                 </div>
               </>
             )
@@ -256,7 +256,9 @@ const noDraw = (): Promise<void> => Promise.resolve()
 const STANDARD = {} as GlobalStandardProps
 const nodeView = { id: 'r1', type: VIEWPORT_TYPE } as unknown as NodeView
 // The canvas's hosts of a card and an editor, which the viewport card and editor never call.
-const CARD_HOST = { run: vi.fn(), rerun: vi.fn() }
+const CARD_HOST = { run: vi.fn(), rerun: vi.fn(), importInto: vi.fn() }
+/** The card owner fields that the viewport card does not read. */
+const cardFields = () => ({ state: stateWith(true), session: null, selected: false, above: null, assets: {}, textScale: 1 })
 const editorHost = (): EditorHost => ({ run: vi.fn(), close: vi.fn() }) as unknown as EditorHost
 const EDITOR_HOST = editorHost()
 
@@ -267,7 +269,8 @@ describe('ViewportCard', () => {
     render(
       <div onPointerDown={pressed}>
         <ViewportCard
-          node={nodeView} assets={{}} textScale={1} host={{ run: vi.fn(), rerun: vi.fn() }} source={source} draw={noDraw} {...STANDARD}
+          node={nodeView} {...cardFields()} host={{ run: vi.fn(), rerun: vi.fn(), importInto: vi.fn() }}
+          source={source} draw={noDraw} {...STANDARD}
         />
       </div>,
     )
@@ -290,7 +293,7 @@ describe('ViewportEditor', () => {
     const host = editorHost()
     render(
       <ViewportEditor
-        node={nodeView} state={stateWith(true)} operations={[]} host={host} source={source} draw={noDraw}
+        node={nodeView} state={stateWith(true)} operations={[]} host={host} staged={[]} source={source} draw={noDraw}
         schedule={(flush) => { frames.push(flush) }} {...STANDARD}
       />,
     )
@@ -848,7 +851,7 @@ describe('useLiveView', () => {
       observe(): void {}
       disconnect(): void {}
     })
-    render(<ViewportCard node={nodeView} assets={{}} textScale={1} host={CARD_HOST} source={source} draw={noDraw} {...STANDARD} />)
+    render(<ViewportCard node={nodeView} {...cardFields()} host={CARD_HOST} source={source} draw={noDraw} {...STANDARD} />)
     expect(source.watchers).toBe(1)
     visibility = 'hidden'
     act(() => { document.dispatchEvent(new Event('visibilitychange')) })
@@ -869,7 +872,7 @@ describe('useLiveView', () => {
       drawn.push(next.width)
       if (next.width === 640) throw new Error('decode failed')
     }
-    render(<ViewportCard node={nodeView} assets={{}} textScale={1} host={CARD_HOST} source={source} draw={draw} {...STANDARD} />)
+    render(<ViewportCard node={nodeView} {...cardFields()} host={CARD_HOST} source={source} draw={draw} {...STANDARD} />)
     source.link(STATE)
     source.frame(frame(640))
     await act(async () => {})

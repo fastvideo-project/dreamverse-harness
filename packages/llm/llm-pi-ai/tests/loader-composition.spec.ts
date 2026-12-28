@@ -1,6 +1,6 @@
 /** Profile patch edits and credential updates reach the next real adapter request. */
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader, { type ModuleLoaderV2 } from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
-import LlmRuntime, { createMessage, createUserMessage, userAgent } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { CONTEXT_WINDOW_EXCEEDED_CODE, createMessage, createUserMessage, ReasoningEffortId, userAgent } from '@deepseek-ai/dsh-llm'
 import LocalCredentialProvider from '@deepseek-ai/dsh-credentials-local'
 import { profileComposition } from '../../../settings/settings/tests/profile-composition.ts'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
@@ -83,6 +83,166 @@ async function loadComposition(): Promise<{ ctx: Context; settingsPath: string }
 }
 
 describe('llm-pi-ai real dormant composition', () => {
+  it('surfaces an exhausted estimated context budget without sending a request', async () => {
+    const server = await mockServer([])
+    const { ctx, settingsPath } = await loadComposition()
+    await writeFile(settingsPath, [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      deepseek:',
+      '        apiKeyEnv: PI_COMPOSITION_KEY',
+      '        api: openai-completions',
+      `        baseURL: ${server.url}`,
+      '        models:',
+      '          - id: budget-test',
+      '            contextWindow: 8192',
+      '            maxTokens: 128',
+      '',
+    ].join('\n'))
+    await vi.waitFor(() => {
+      expect(ctx.llm.listProviders().map(provider => provider.id)).toContain('deepseek')
+    }, { timeout: 5000 })
+    const result = await assemble(ctx, {
+      model: 'budget-test',
+      messages: [createUserMessage({
+        content: [{ type: 'text', text: 'word '.repeat(10000) }],
+        source: { kind: 'model', provider: 'deepseek', model: 'budget-test' },
+      })],
+    })
+    expect(result.finish).toMatchObject({ kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE } })
+    expect(server.requests).toHaveLength(0)
+  }, 10_000)
+
+  it('sends the Spark recipe’s reasoning budget and rejects a ceiling that would omit it', async () => {
+    const server = await mockServer(Array.from({ length: 6 }, () => ({ events: textEvents })))
+    const { ctx, settingsPath } = await loadComposition()
+    const recipe = await readFile(new URL('../../../../scripts/video-harness/dgx-spark.md', import.meta.url), 'utf8')
+    const serverWindow = recipe.match(/--max-model-len (\d+)/)?.[1]
+    const configuration = recipe.match(/^- id: llm-pi-ai\n[\s\S]*?(?=^- id: dv-fastvideo$)/m)?.[0]
+    if (serverWindow === undefined || configuration === undefined) throw new Error('Spark recipe LLM example missing')
+    expect(configuration).toContain(`contextWindow: ${serverWindow}`)
+    expect(recipe).toContain('DV_AGENT_REASONING=medium')
+    await writeFile(settingsPath, configuration
+      .replace('DV_DEEPSEEK_API_KEY', 'PI_COMPOSITION_KEY')
+      .replace('http://127.0.0.1:8000/v1', server.url))
+    await vi.waitFor(() => {
+      expect(ctx.llm.listProviders().map(provider => provider.id)).toContain('deepseek-local')
+    }, { timeout: 5000 })
+
+    const request = { provider: 'deepseek-local', model: 'qwen3.8-27b', messages: [] }
+    const modelInfo = await ctx.llm.resolveModelInfo(request.provider, request.model)
+    expect(modelInfo.reasoning?.defaultEffort).toBeUndefined()
+
+    const auxiliary = await assemble(ctx, { ...request, maxTokens: 64 })
+    expect(auxiliary.finish).toEqual({ kind: 'stop' })
+    expect(server.requests[0]).toMatchObject({
+      max_completion_tokens: 64,
+      chat_template_kwargs: { enable_thinking: false },
+    })
+    expect(server.requests[0]).not.toHaveProperty('thinking_token_budget')
+
+    await assemble(ctx, { ...request, reasoningEffort: ReasoningEffortId('medium') })
+    expect(server.requests[1]).toMatchObject({
+      max_completion_tokens: 8192,
+      thinking_token_budget: 1024,
+      chat_template_kwargs: { enable_thinking: true },
+    })
+
+    await assemble(ctx, { ...request, reasoningEffort: ReasoningEffortId('low') })
+    expect(server.requests[2]).toMatchObject({ max_completion_tokens: 8192, thinking_token_budget: 512 })
+
+    const reasoningEffort = ReasoningEffortId('high')
+    await assemble(ctx, { ...request, reasoningEffort })
+    expect(server.requests[3]).toMatchObject({ max_completion_tokens: 8192, thinking_token_budget: 2048 })
+
+    await assemble(ctx, { ...request, reasoningEffort, maxTokens: 2048 })
+    expect(server.requests[4]).toMatchObject({
+      max_completion_tokens: 2048,
+      thinking_token_budget: 1024,
+    })
+
+    const impossible = await assemble(ctx, { ...request, reasoningEffort, maxTokens: 1024 })
+    expect(impossible.finish.kind).toBe('error')
+    if (impossible.finish.kind !== 'error') throw new Error('expected an error finish')
+    expect(impossible.finish.failure.code).toBe('INVALID_REQUEST')
+    expect(impossible.finish.failure.message).toContain('Increase maxTokens')
+    expect(server.requests).toHaveLength(5)
+
+    await assemble(ctx, { ...request, reasoningEffort: ReasoningEffortId('off'), maxTokens: 128 })
+    expect(server.requests[5]).toMatchObject({
+      max_completion_tokens: 128,
+      chat_template_kwargs: { enable_thinking: false },
+    })
+    expect(server.requests[5]).not.toHaveProperty('thinking_token_budget')
+  })
+
+  it('caps High mapped to xhigh for a 4,096-token reply with 35,500 input tokens', async () => {
+    const server = await mockServer([
+      {
+        events: [
+          '{"choices":[{"delta":{"reasoning_content":"unfinished thought"},"index":0,"finish_reason":null}]}',
+          '{"choices":[{"delta":{},"index":0,"finish_reason":"length"}],"usage":{"prompt_tokens":35500,"completion_tokens":4096}}',
+          '[DONE]',
+        ],
+      },
+      { events: textEvents },
+    ])
+    const { ctx, settingsPath } = await loadComposition()
+    const common = {
+      apiKeyEnv: 'PI_COMPOSITION_KEY',
+      api: 'openai-completions',
+      baseURL: server.url,
+      models: [{
+        id: 'qwen3.8-27b',
+        contextWindow: 65536,
+        maxTokens: 4096,
+        reasoningEfforts: { off: null, high: 'xhigh' },
+      }],
+    }
+    await writeFile(settingsPath, JSON.stringify([{
+      id: 'llm-pi-ai',
+      config: {
+        providers: {
+          original: common,
+          budgeted: {
+            ...common,
+            compat: { thinkingTokenBudgetField: 'thinking_token_budget' },
+            thinkingBudgets: { high: 2048 },
+          },
+        },
+      },
+    }]))
+    await vi.waitFor(() => {
+      expect(ctx.llm.listProviders().map(provider => provider.id)).toEqual(['original', 'budgeted'])
+    }, { timeout: 5000 })
+    const model = 'qwen3.8-27b'
+    const request = {
+      model,
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: [createUserMessage({
+        content: [{ type: 'text', text: 'word '.repeat(28400) }],
+        source: { kind: 'user' },
+      })],
+    }
+
+    const uncapped = await assemble(ctx, { ...request, provider: 'original' })
+    expect(server.requests[0]).toMatchObject({ max_completion_tokens: 4096, reasoning_effort: 'xhigh' })
+    expect(server.requests[0]).not.toHaveProperty('thinking_token_budget')
+    expect(uncapped.finish).toEqual({ kind: 'max-tokens' })
+    expect(uncapped.usage).toMatchObject({ inputTokens: 35500, outputTokens: 4096 })
+    expect(uncapped.message.content).toEqual([{ type: 'reasoning', text: 'unfinished thought' }])
+
+    const capped = await assemble(ctx, { ...request, provider: 'budgeted' })
+    expect(server.requests[1]).toMatchObject({
+      max_completion_tokens: 4096,
+      reasoning_effort: 'xhigh',
+      thinking_token_budget: 2048,
+    })
+    expect(capped.message.content).toEqual([{ type: 'text', text: 'hello' }])
+    expect(capped.finish).toEqual({ kind: 'stop' })
+  })
+
   it('boots with zero routes and registers one the moment settings supply a profile', async () => {
     vi.stubEnv('PI_COMPOSITION_KEY', '')
     const server = await mockServer([{ events: textEvents }])

@@ -51,9 +51,10 @@ export function asset(
 }
 
 /**
- * A node of the canvas's node list, at the default size of its type.
+ * A node of the canvas's node list, at the default size of its type, whose card shows its newest version, which is
+ * also current.
  * @param kind - the node type key.
- * @param versions - the records it shows, oldest first.
+ * @param versions - the records it holds, oldest first.
  * @param x - the left edge.
  * @param y - the top edge.
  * @param extra - fields that matter to the test, such as `asset` or a stored size.
@@ -62,7 +63,8 @@ export function asset(
 export function canvasNode(
   kind: string, versions: string[], x = 0, y = 0, extra: Partial<WireCanvasNode> = {},
 ): WireCanvasNode {
-  return { kind, name: null, versions, position: { x, y, width: null, height: null }, ...extra }
+  const newest = versions.at(-1) ?? ''
+  return { kind, name: null, versions, current: newest, shown: newest, position: { x, y, width: null, height: null }, ...extra }
 }
 
 /**
@@ -136,14 +138,14 @@ export function fixtureState(): FixtureState {
       },
       canvas: canvasOf({
         e1: canvasNode('character', ['e1'], 0, 0),
-        g1: canvasNode('shot', ['g1', 'g3'], 480, 0),
+        g1: canvasNode('shot', ['g1', 'g3'], 480, 0, { current: 'g1' }),
         g2: canvasNode('shot', ['g2'], 480, 200),
       }, records),
       timeline: {
         timelines: [{
-          id: 't1' as TimelineId, name: '', sounds: [], sound_track_names: [], video_muted: false, muted_sound_tracks: [], clips: [
-            { id: 'cl1' as ClipId, asset: 'shot1.mp4' as AssetId, source: null, in_sec: null, out_sec: null },
-            { id: 'cl2' as ClipId, asset: 'shot2.mp4' as AssetId, source: null, in_sec: 1, out_sec: 4 },
+          id: 't1' as TimelineId, name: '', sounds: [], sound_track_names: [], muted_sound_tracks: [], video_track_volumes: [], sound_track_volumes: [], muted_video_tracks: [], track_order: ['video', 'sound'], clips: [
+            { id: 'cl1' as ClipId, asset: 'shot1.mp4' as AssetId, source: null, in_sec: null, out_sec: null, start_sec: 0, track: 0 },
+            { id: 'cl2' as ClipId, asset: 'shot2.mp4' as AssetId, source: null, in_sec: 1, out_sec: 4, start_sec: 0, track: 0 },
           ],
         }],
       },

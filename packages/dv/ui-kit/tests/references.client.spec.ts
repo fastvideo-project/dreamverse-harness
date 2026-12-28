@@ -1,6 +1,6 @@
 /** Stored input references read without kind names, and the reference assets of a shot. */
 import { describe, expect, it } from 'vitest'
-import { formatInputRef, referenceAssets, referenceItems, versionRefOf } from '../src/client/references.ts'
+import { formatInputRef, referenceAssets, referenceItems, versionRefOf, withStagedInputs } from '../src/client/references.ts'
 import type { VersionKind } from '../src/client/registries.ts'
 import type { WireInputRef } from '../src/client/types.ts'
 import { asset, fixtureState } from './fixture.client.tsx'
@@ -72,5 +72,23 @@ describe('referenceItems', () => {
     const kinds = [testKind('test_character', { hero: [{ version: 1, assets: ['ref.png'] }], ghost: [{ version: 1, assets: [] }] })]
     expect(referenceItems(state, ['shot1-last.png', 'hero@1', 'ghost@1', 'nobody@1', 'missing.png'], kinds).map(item => [item.name, item.asset?.id ?? null]))
       .toEqual([['shot1-last.png', 'shot1-last.png'], ['hero', 'ref.png'], ['ghost', null]])
+  })
+})
+
+describe('staged inputs', () => {
+  const operation = { inputs: { reference: { type: 'any', description: '', many: true }, first_frame: { type: 'image', description: '' } } }
+
+  it('replaces the input of a role that takes one, appends a new input of a role that takes several, and skips a repeat', () => {
+    const inputs = [{ role: 'reference', ref: 'a.png' }, { role: 'first_frame', ref: 'old.png' }]
+    const staged = [{ role: 'first_frame', ref: 'new.png' }, { role: 'reference', ref: 'b.png' }, { role: 'reference', ref: 'a.png' }]
+    expect(withStagedInputs(inputs, staged, operation)).toEqual([
+      { role: 'reference', ref: 'a.png' }, { role: 'first_frame', ref: 'new.png' }, { role: 'reference', ref: 'b.png' },
+    ])
+    expect(inputs).toEqual([{ role: 'reference', ref: 'a.png' }, { role: 'first_frame', ref: 'old.png' }])
+  })
+
+  it('treats every role as taking one input without the operation', () => {
+    expect(withStagedInputs([{ role: 'reference', ref: 'a.png' }], [{ role: 'reference', ref: 'b.png' }], undefined))
+      .toEqual([{ role: 'reference', ref: 'b.png' }])
   })
 })

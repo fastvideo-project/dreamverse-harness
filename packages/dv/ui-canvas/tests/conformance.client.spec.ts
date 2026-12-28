@@ -78,8 +78,8 @@ describe('nodes of a kind without a loaded type', () => {
     state.components.proj.created_by['i2.mp4'] = 'i2'
     state.assets.push({ ...state.assets[0]!, id: 'i1.png', created_by: 'i1' }, { ...state.assets[1]!, id: 'i2.mp4', created_by: 'i2' })
     const canvas = state.components.canvas
-    canvas.nodes['i1'] = { kind: 'image', name: null, versions: ['i1'], position: { x: 480, y: 400, width: null, height: null } }
-    canvas.nodes['i2'] = { kind: 'shot', name: null, versions: ['i2'], position: { x: 720, y: 400, width: null, height: null } }
+    canvas.nodes['i1'] = { kind: 'image', name: null, versions: ['i1'], current: 'i1', shown: 'i1', position: { x: 480, y: 400, width: null, height: null } }
+    canvas.nodes['i2'] = { kind: 'shot', name: null, versions: ['i2'], current: 'i2', shown: 'i2', position: { x: 720, y: 400, width: null, height: null } }
     canvas.order.push('i1', 'i2')
     return state
   }

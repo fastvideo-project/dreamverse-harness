@@ -8,14 +8,20 @@ import type { AssetPlacement, NodeId, NodeMaker } from '../src/types.ts'
 type Slice = ComponentStates['canvas']
 
 const makers: NodeMaker[] = [
-  { operations: ['shot.render'], kind: 'shot', column: 2 },
+  { operations: ['shot.render'], kind: 'shot', column: 2, chooseCurrent: true },
   { operations: ['character.create'], kind: 'character', column: 0 },
   { operations: ['asset.import'], kind: 'asset', column: 0, makes: record => record.params['place'] === true },
+  { operations: ['asset.placeholder'], kind: 'blank', column: 0, blank: true },
+  { operations: ['timeline.place'], kind: 'timeline', column: 3, size: { width: 640, height: 390 }, renameOperation: 'timeline.rename' },
 ]
 const placement: AssetPlacement = { place: 'asset.place', kind: 'asset', column: 0 }
 const reducer = canvasReducer({
   maker: operation => makers.find(maker => maker.operations.includes(operation)),
   placement: operation => operation === placement.place ? placement : undefined,
+  blank: kind => makers.some(maker => maker.blank === true && maker.kind === kind),
+  renameOperation: kind => makers.find(maker => maker.kind === kind)?.renameOperation,
+  size: kind => makers.find(maker => maker.kind === kind)?.size,
+  choosesCurrent: kind => makers.some(maker => maker.kind === kind && maker.chooseCurrent === true),
 })
 
 let counter = 0
@@ -65,7 +71,59 @@ describe('canvasReducer', () => {
     const again = record('shot.render', { based_on: rerun.id, outputs: [asset('v3')] })
     const slice = reduceAll([first, rerun, again])
     expect(nodesOf(slice)).toEqual([`${first.id} shot [${first.id},${rerun.id},${again.id}] ${String(2 * COLUMN)},0 null×null`])
-    expect(slice.assets).toEqual({ v3: first.id })
+    expect(slice.assets).toEqual({ v1: first.id, v2: first.id, v3: first.id })
+  })
+
+  it('makes the newest finished version current, keeps it while a newer one runs or fails, and has none before any finishes', () => {
+    const first = record('shot.render', { status: 'running' })
+    const id = brandString<NodeId>(first.id)
+    expect(reduceAll([first]).nodes[id]?.current).toBeNull()
+    const done = { ...first, status: 'done' as const }
+    const running = record('shot.render', { based_on: first.id, status: 'running' })
+    const failed = record('shot.render', { based_on: first.id, status: 'failed' })
+    const currentOf = (records: ProjectRecord[]): unknown => reduceAll(records).nodes[id]?.current
+    expect([currentOf([done, running]), currentOf([done, running, failed])]).toEqual([first.id, first.id])
+    const finished = { ...running, status: 'done' as const }
+    expect(reduceAll([done, finished, failed]).nodes[id]?.current).toBe(running.id)
+  })
+
+  it('shows the newest version in any status on the card, until a later choice shows the chosen one', () => {
+    const first = record('shot.render')
+    const failed = record('shot.render', { based_on: first.id, status: 'failed' })
+    const id = brandString<NodeId>(first.id)
+    const after = reduceAll([first, failed]).nodes[id]
+    expect([after?.shown, after?.current]).toEqual([failed.id, first.id])
+    const choose = record('canvas.node_current', { params: { node: first.id, version: first.id } })
+    const chosen = reduceAll([first, failed, choose]).nodes[id]
+    expect([chosen?.shown, chosen?.current]).toEqual([first.id, first.id])
+    const retry = record('shot.render', { based_on: failed.id, status: 'running' })
+    expect(reduceAll([first, failed, choose, retry]).nodes[id]?.shown).toBe(retry.id)
+  })
+
+  it('makes a chosen version current until a version that finishes later, and a shorter chain restores the earlier choice', () => {
+    const first = record('shot.render')
+    const rerun = record('shot.render', { based_on: first.id })
+    const id = brandString<NodeId>(first.id)
+    const choose = record('canvas.node_current', { based_on: rerun.id, params: { node: first.id, version: first.id } })
+    const chosen = reduceAll([first, rerun, choose])
+    expect([chosen.nodes[id]?.current, chosen.nodes[id]?.versions]).toEqual([first.id, [first.id, rerun.id]])
+    const later = record('shot.render', { based_on: first.id })
+    expect(reduceAll([first, rerun, choose, later]).nodes[id]?.current).toBe(later.id)
+    expect(reduceAll([first, rerun]).nodes[id]?.current).toBe(rerun.id)
+  })
+
+  it('ignores a choice of a version that the node does not hold, of a node the canvas does not hold, or that has not finished', () => {
+    const first = record('shot.render')
+    const rerun = record('shot.render', { based_on: first.id })
+    const other = record('shot.render')
+    const id = brandString<NodeId>(first.id)
+    const choices = [
+      record('canvas.node_current', { params: { node: first.id, version: other.id } }),
+      record('canvas.node_current', { params: { node: 'gone', version: first.id } }),
+      record('canvas.node_current', { params: { node: first.id, version: first.id }, status: 'failed' }),
+    ]
+    const slice = reduceAll([first, rerun, other, ...choices])
+    expect([slice.nodes[id]?.current, slice.order]).toEqual([rerun.id, [first.id, other.id]])
   })
 
   it('adds a version for a record of an unregistered operation based on a node, and creates a node when the base is in no node', () => {
@@ -78,6 +136,14 @@ describe('canvasReducer', () => {
     ])
   })
 
+  it('adds no version to a node of a kind that chooses its current version for a record of an operation that no maker of the kind names', () => {
+    const shot = record('shot.render', { outputs: [asset('take')] })
+    const verify = record('inspect.verify', { based_on: shot.id, outputs: [asset('frames')] })
+    const slice = reduceAll([shot, verify])
+    expect(slice.nodes[brandString<NodeId>(shot.id)]).toMatchObject({ versions: [shot.id], current: shot.id, shown: shot.id })
+    expect(slice.assets).toEqual({ take: shot.id })
+  })
+
   it('creates its own node for a record of a maker of another kind based on a node', () => {
     const shot = record('shot.render')
     const character = record('character.create', { based_on: shot.id })
@@ -85,6 +151,39 @@ describe('canvasReducer', () => {
       `${shot.id} shot [${shot.id}] ${String(2 * COLUMN)},0 null×null`,
       `${character.id} character [${character.id}] 0,0 null×null`,
     ])
+  })
+
+  it('fills a blank node with the first record based on it in place of the blank version, in that record\'s maker\'s kind', () => {
+    const blank = record('asset.placeholder')
+    const shot = record('shot.render', { based_on: blank.id, outputs: [brandString<AssetId>('v1')] })
+    const character = record('character.create', { based_on: shot.id })
+    const slice = reduceAll([blank, shot, character])
+    expect(nodesOf(slice)).toEqual([
+      `${blank.id} shot [${shot.id}] 0,0 null×null`,
+      `${character.id} character [${character.id}] 0,${String(ROW)} null×null`,
+    ])
+    expect(slice.assets).toEqual({ v1: blank.id })
+    // The chain up to the blank record alone, as after an undo of the fill, holds the blank node again.
+    expect(nodesOf(reduceAll([blank]))).toEqual([`${blank.id} blank [${blank.id}] 0,0 null×null`])
+    const edit = record('note.edit', { based_on: blank.id })
+    expect(nodesOf(reduceAll([blank, edit]))[0]).toBe(`${blank.id} blank [${edit.id}] 0,0 null×null`)
+  })
+
+  it('shows the record that fills a blank node at once and makes it current only once it has finished', () => {
+    const blank = record('asset.placeholder')
+    const running = record('shot.render', { based_on: blank.id, status: 'running' })
+    const filled = reduceAll([blank, running]).nodes[brandString<NodeId>(blank.id)]
+    expect([filled?.versions, filled?.shown, filled?.current]).toEqual([[running.id], running.id, null])
+    const done = record('shot.render', { based_on: blank.id })
+    const finished = reduceAll([blank, done]).nodes[brandString<NodeId>(blank.id)]
+    expect([finished?.versions, finished?.shown, finished?.current]).toEqual([[done.id], done.id, done.id])
+  })
+
+  it('adds a later record based on the blank record to the filled node as its next version', () => {
+    const blank = record('asset.placeholder')
+    const first = record('shot.render', { based_on: blank.id })
+    const second = record('shot.render', { based_on: blank.id })
+    expect(nodesOf(reduceAll([blank, first, second]))).toEqual([`${blank.id} shot [${first.id},${second.id}] 0,0 null×null`])
   })
 
   it('moves a node for a position record based on it, and places assets for a placement record based on a node, without a version', () => {
@@ -116,6 +215,7 @@ describe('canvasReducer', () => {
       `${place.id}.2 asset [${place.id}] 0,${String(ROW)} null×null`,
     ])
     expect([placed.nodes[brandString<NodeId>(place.id)]?.asset, placed.nodes[brandString<NodeId>(`${place.id}.2`)]?.asset]).toEqual(['a1', 'a2'])
+    expect(placed.nodes[brandString<NodeId>(place.id)]?.current).toBe(place.id)
     const after = reducer.reduce(placed, remove)
     expect(nodesOf(after)).toEqual([
       `${shot.id} shot [${shot.id}] ${String(2 * COLUMN)},0 null×null`,
@@ -193,6 +293,14 @@ describe('canvasReducer', () => {
     expect(reduceAll([shot]).nodes[brandString<NodeId>(shot.id)]?.name).toBeNull()
   })
 
+  it('gives no name to a node of a kind whose maker names a rename operation', () => {
+    const placed = record('timeline.place', { params: { timeline: 't1' } })
+    const rename = record('canvas.node_rename', { params: { node: placed.id, name: 'Rough cut' } })
+    const clear = record('canvas.node_rename', { params: { node: placed.id, name: null } })
+    expect(reduceAll([placed, rename, clear]).nodes[brandString<NodeId>(placed.id)]).toMatchObject({ kind: 'timeline', name: null })
+    expect(reduceAll([placed, rename]).nodes[brandString<NodeId>(placed.id)]?.name).toBeNull()
+  })
+
   it('renames a node for a rename record based on its version, without a version', () => {
     const shot = record('shot.render')
     const rename = record('canvas.node_rename', { based_on: shot.id, params: { node: shot.id, name: 'Harbor' } })
@@ -207,6 +315,17 @@ describe('canvasReducer', () => {
     expect(nodes[1]).toBe(`${second.id} shot [${second.id}] ${String(2 * COLUMN)},${String(2 * ROW)} null×null`)
   })
 
+  it('places a node of a maker that declares a size clear of the declared box of each unsized node', () => {
+    const slice = reduceAll([record('timeline.place'), record('timeline.place'), ...Array.from({ length: 7 }, () => record('character.create'))])
+    // Each node's box with the caption: a timeline's declared frame, and one cell for a node of an undeclared kind.
+    const boxes = Object.values(slice.nodes).map(({ kind, position: at }) =>
+      ({ kind, x: at.x, y: at.y, width: kind === 'timeline' ? 640 : COLUMN, height: kind === 'timeline' ? 390 + 20 : ROW }))
+    const overlaps = boxes.flatMap((a, i) => boxes.slice(i + 1)
+      .filter(b => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height))
+    expect(boxes.filter(box => box.kind === 'timeline').map(box => `${String(box.x)},${String(box.y)}`)).toEqual([`${String(3 * COLUMN)},0`, `${String(3 * COLUMN)},${String(3 * ROW)}`])
+    expect(overlaps).toEqual([])
+  })
+
   it('continues a full column of six rows in a sub-column three columns to the right', () => {
     const nodes = nodesOf(reduceAll(Array.from({ length: 7 }, () => record('shot.render'))))
     expect(nodes[5]).toMatch(new RegExp(` ${String(2 * COLUMN)},${String(5 * ROW)} `, 'u'))
@@ -219,12 +338,12 @@ describe('canvasReducer', () => {
     expect(reducer.reduce(slice, { ...record('proj.request'), operation: null })).toBe(slice)
   })
 
-  it('lists every node with its kind, name, shown version and position in the agent summary', () => {
+  it('lists every node with its kind, name, versions, current version and position in the agent summary', () => {
     const first = record('shot.render')
     const rerun = record('shot.render', { based_on: first.id })
     const slice = reduceAll([first, rerun])
     expect(reducer.agentSummary?.(slice, { url: id => id }, {} as never, 's1' as never)).toEqual({
-      canvas: [{ node: first.id, kind: 'shot', name: null, shown: rerun.id, x: 2 * COLUMN, y: 0, width: null, height: null }],
+      canvas: [{ node: first.id, kind: 'shot', name: null, versions: [first.id, rerun.id], current: rerun.id, x: 2 * COLUMN, y: 0, width: null, height: null }],
     })
   })
 })
