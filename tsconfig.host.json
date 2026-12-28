@@ -487,6 +487,8 @@
     { "path": "./packages/dv/style" },
     { "path": "./packages/dv/text-node" },
     { "path": "./packages/dv/workflow-story" },
+    { "path": "./packages/dv/blender-bridge" },
+    { "path": "./packages/dv/workflow-blender" },
     { "path": "./packages/dv/minimax-skills/tsconfig.host.json" },
     { "path": "./packages/dv/user-skills" },
     { "path": "./apps/cli" },
