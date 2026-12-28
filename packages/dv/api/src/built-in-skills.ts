@@ -15,7 +15,16 @@ import type {} from '@deepseek-ai/dsh-session-query'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-skill'
 import { answer, ApiRequestError } from './api.ts'
-import type { SavedSkillText } from './user-skills.ts'
+
+/** A built-in skill as the Skills page shows it read-only. */
+export interface BuiltInSkillText {
+  name: string
+  description: string
+  /** The skill's body, the instructions the agent loads. */
+  instructions: string
+  /** The SKILL.md path; '' for a skill no file defines, such as one a plugin registers at run time. */
+  path: string
+}
 
 /** @throws ApiRequestError `404 skill_not_found`. */
 function notFound(): never {
@@ -36,7 +45,7 @@ function unavailable(reason: string): never {
  * @throws ApiRequestError `404 skill_not_found` for an unknown chat or skill, or a skill only the agent may load;
  * `404 skills_unavailable` when the host has no session query or skill registry.
  */
-export async function readBuiltInSkill(ctx: Context, session: string, name: string): Promise<SavedSkillText> {
+export async function readBuiltInSkill(ctx: Context, session: string, name: string): Promise<BuiltInSkillText> {
   const query = ctx.get('sessionQuery')
   if (session === '' || name === '') return notFound()
   const sessionId = brandString<SessionId>(session)

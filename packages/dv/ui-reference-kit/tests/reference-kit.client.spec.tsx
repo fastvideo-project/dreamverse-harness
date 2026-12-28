@@ -173,12 +173,12 @@ function nodeOf(runtime: SlotTestRuntime, state: WireState, id: string): NodeVie
 const assetsOf = (state: WireState, node: NodeView): Record<string, Asset> =>
   Object.fromEntries(state.assets.filter(entry => node.assets.includes(entry.id)).map(entry => [entry.id, entry]))
 
-const cardHost = (): CardHost => ({ run: vi.fn<CardHost['run']>(), rerun: vi.fn<CardHost['rerun']>() })
+const cardHost = (): CardHost => ({ run: vi.fn<CardHost['run']>(), rerun: vi.fn<CardHost['rerun']>(), importInto: vi.fn<CardHost['importInto']>() })
 
 function hostMock() {
   return {
     run: vi.fn<EditorHost['run']>(), rerun: vi.fn<EditorHost['rerun']>(), pickAssets: vi.fn<EditorHost['pickAssets']>(), preview: vi.fn<EditorHost['preview']>(),
-    importFiles: vi.fn<EditorHost['importFiles']>(),
+    importFiles: vi.fn<EditorHost['importFiles']>(), importInto: vi.fn<EditorHost['importInto']>(),
     openNode: vi.fn<EditorHost['openNode']>(), close: vi.fn<EditorHost['close']>(),
   } satisfies EditorHost
 }
@@ -198,7 +198,8 @@ describe('the plugin of a reference noun', () => {
     ]
     await vi.waitFor(() => {
       expect(registered()).toEqual([
-        ['asset', 'test_ref'], ['test_ref'], ['@dv/ui-test-ref'], ['@dv/ui-test-ref'], ['test_ref.'], ['asset', 'test_ref'], ['asset', 'test_ref'],
+        ['asset', 'blank', 'test_ref'], ['test_ref'], ['@dv/ui-test-ref'], ['@dv/ui-test-ref'], ['test_ref.'],
+        ['asset', 'blank', 'test_ref'], ['asset', 'blank', 'test_ref'],
       ])
     })
     const state = withTestRef(fixtureState())
@@ -207,7 +208,7 @@ describe('the plugin of a reference noun', () => {
     expect(container.textContent).toContain('参考')
 
     await plugin.dispose()
-    expect(registered()).toEqual([['asset'], [], [], [], [], ['asset'], ['asset']])
+    expect(registered()).toEqual([['asset', 'blank'], [], [], [], [], ['asset', 'blank'], ['asset', 'blank']])
     expect([container.textContent, container.querySelector('img')]).toEqual(['', null])
     await runtime.dispose()
   })
@@ -293,7 +294,7 @@ describe('the editor of a reference noun', () => {
     const { runtime, plugin } = await mountKit()
     const state = withTestRef(fixtureState())
     const host = hostMock()
-    const slot = runtime.renderSlot('dv.canvas.editor', { node: nodeOf(runtime, state, 'e1'), state, operations: [], host }, { entryKey: 'test_ref' })
+    const slot = runtime.renderSlot('dv.canvas.editor', { staged: [], node: nodeOf(runtime, state, 'e1'), state, operations: [], host }, { entryKey: 'test_ref' })
     const { container, view } = slot
 
     expect(view.getByRole('button', { name: '移除 ref.png' }).hasAttribute('disabled')).toBe(true)
@@ -314,7 +315,7 @@ describe('the editor of a reference noun', () => {
     state.components.proj.records.push(record({ id: 'e2', operation: 'test_ref.update', based_on: 'e1', params: { test_ref: 'hero' } }))
     state.components.canvas.nodes['e1'] = canvasNode('test_ref', ['e1', 'e2'])
     state.components.test_ref?.['hero']?.push({ id: 'hero', version: 2, name: 'Hero', description: '', references: ['ref.png', 'shot1.mp4'], created_by: 'e2' })
-    slot.update({ node: nodeOf(runtime, state, 'e1'), state, operations: [], host }, { entryKey: 'test_ref' })
+    slot.update({ staged: [], node: nodeOf(runtime, state, 'e1'), state, operations: [], host }, { entryKey: 'test_ref' })
     expect(view.queryByText('A tired detective.')).toBeNull()
     expect(view.getByRole('button', { name: '查看 shot1.mp4' }).querySelector('video')?.getAttribute('src')).toBe(`${assetUrl('shot1.mp4')}#t=0.1`)
     fireEvent.click(view.getByRole('button', { name: '移除 ref.png' }))
@@ -324,12 +325,12 @@ describe('the editor of a reference noun', () => {
     })
 
     const shown = nodeOf(runtime, state, 'e1')
-    slot.update({ node: { ...shown, record: { ...shown.record, params: { test_ref: 'gone' } } }, state, operations: [], host }, { entryKey: 'test_ref' })
+    slot.update({ staged: [], node: { ...shown, record: { ...shown.record, params: { test_ref: 'gone' } } }, state, operations: [], host }, { entryKey: 'test_ref' })
     expect(container.textContent).toBe('')
 
-    slot.update({ node: nodeOf(runtime, state, 'e1'), state, operations: [], host }, { entryKey: 'test_ref' })
+    slot.update({ staged: [], node: nodeOf(runtime, state, 'e1'), state, operations: [], host }, { entryKey: 'test_ref' })
     await plugin.dispose()
-    expect(runtime.slots.entries('dv.canvas.editor').map(entry => entry.options.key)).toEqual(['asset'])
+    expect(runtime.slots.entries('dv.canvas.editor').map(entry => entry.options.key)).toEqual(['asset', 'blank'])
     expect(container.textContent).toBe('')
     await runtime.dispose()
   })
@@ -341,7 +342,7 @@ describe('the editor of a reference noun', () => {
     state.assets = state.assets.map(item => item.id === 'ref.png' ? { ...item, width: 1920, height: 1080 } : item)
     const hero = state.components.test_ref?.['hero']?.[0]
     if (hero !== undefined) hero.references = ['ref.png', 'shot1.mp4']
-    const { view } = runtime.renderSlot('dv.canvas.editor', { node: nodeOf(runtime, state, 'e1'), state, operations: [], host: hostMock() }, { entryKey: 'test_ref' })
+    const { view } = runtime.renderSlot('dv.canvas.editor', { staged: [], node: nodeOf(runtime, state, 'e1'), state, operations: [], host: hostMock() }, { entryKey: 'test_ref' })
     const box = (name: string): string => {
       const found = view.getByRole('button', { name }).firstElementChild
       return found instanceof HTMLElement ? found.style.aspectRatio : ''
@@ -355,7 +356,7 @@ describe('the editor of a reference noun', () => {
     const { runtime } = await mountKit()
     const state = refState()
     const host = hostMock()
-    const { container, view } = runtime.renderSlot('dv.canvas.editor', { node: nodeOf(runtime, state, 'e3'), state, operations: [], host }, { entryKey: 'test_ref' })
+    const { container, view } = runtime.renderSlot('dv.canvas.editor', { staged: [], node: nodeOf(runtime, state, 'e3'), state, operations: [], host }, { entryKey: 'test_ref' })
 
     const opener = view.getByRole('button', { name: 'View alley.png' })
     expect(container.querySelector('img, video')).toBeNull()
@@ -379,7 +380,7 @@ describe('the editor of a reference noun', () => {
     const state = refState()
     const shown = nodeOf(runtime, state, 'e1')
     const node = { ...shown, record: { ...shown.record, params: { character: 'hero' } } }
-    const { container } = runtime.renderSlot('dv.canvas.editor', { node, state, operations: [], host: hostMock() }, { entryKey: 'test_ref' })
+    const { container } = runtime.renderSlot('dv.canvas.editor', { staged: [], node, state, operations: [], host: hostMock() }, { entryKey: 'test_ref' })
     expect(container.textContent).toBe('')
     await runtime.dispose()
   })

@@ -136,14 +136,21 @@ export interface WireCanvasNode {
   kind: string
   /** The name the user gave the node; null shows the title that the node type computes. */
   name: string | null
-  /** The records the node shows, oldest first; the card shows the newest. */
+  /** The records the node holds, oldest first. */
   versions: string[]
+  /**
+   * The current version, whose output a timeline should use: the newest finished version, unless a later
+   * `canvas.node_current` record chose another; null while no version has finished.
+   */
+  current: string | null
+  /** The version the card shows: the newest version in any status, unless a later `canvas.node_current` chose another. */
+  shown: string
   /** The placed asset of a node that a placement made. */
   asset?: string
   position: WireNodePosition
 }
 
-/** The `canvas` slice: the nodes by ID, their creation order, and the node that shows each asset. */
+/** The `canvas` slice: the nodes by ID, their creation order, and the node that holds each asset. */
 export interface WireCanvas {
   nodes: Record<string, WireCanvasNode>
   order: string[]

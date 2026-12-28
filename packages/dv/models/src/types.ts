@@ -123,9 +123,9 @@ export interface RenderModelFacts {
   resolutions: string[]
   /** `[width, height]` by aspect ratio and then by resolution, for every supported pair. */
   frameSizes?: Record<string, Record<string, [number, number]>>
-  /** The shortest shot in whole seconds. */
+  /** The shortest shot in seconds. */
   minDurationSec: number
-  /** The longest shot in whole seconds. */
+  /** The longest shot in seconds. */
   maxDurationSec: number
   /** The model's frame count by shot duration in whole seconds, for every duration from the minimum to the maximum. */
   numFramesByDurationSec?: Record<string, number>
@@ -167,7 +167,13 @@ export type RenderStreamEvent =
   | { kind: 'last_frame'; png: Buffer }
   | { kind: 'video_start'; mime: string }
   | { kind: 'chunk'; bytes: Buffer }
-  | { kind: 'done'; timings: Record<string, number>; worker?: { id: string; label: string } }
+  | {
+    kind: 'done'
+    timings: Record<string, number>
+    /** Delivered video duration when the provider measures the completed recording. */
+    durationSec?: number
+    worker?: { id: string; label: string }
+  }
 
 /**
  * One catalog entry, which a provider plugin implements and registers: one model of the provider serving one task. A
@@ -188,6 +194,8 @@ export type ModelEntry<T extends TaskId = TaskId> = ModelKey<T> & PrimitiveTypes
   concurrentRenders?: boolean
   /** Whether this provider honors explicit worker targets without fallback. */
   workerRouting?: boolean
+  /** Who operates the server that runs the model. */
+  hosting: 'managed' | 'self-hosted'
   /** Creator-facing variant name; absent, use the model key. */
   displayName?: string
   /** Present when the provider supports native model loading and unloading. */
@@ -232,3 +240,17 @@ export type ModelEntry<T extends TaskId = TaskId> = ModelKey<T> & PrimitiveTypes
 
 /** A filter of `dvModels.list`: an entry matches when it equals every given field. */
 export type ModelFilter = Partial<Pick<ModelKey, 'modality' | 'task' | 'provider'>>
+
+/**
+ * What `GET` and `POST /api/dv/<provider>/account` answer, discriminated by `status`. `missing`: the host has no saved
+ * key. `rejected`: the provider refused the key. `unavailable`: the check could not reach a verdict, such as a network
+ * failure. `needs-setup`: the host lacks something a render needs, described for the user in `message`. `connected`:
+ * the provider accepted the key; a figure the provider does not report is null.
+ */
+export type AccountStatus =
+  | { status: 'missing' | 'rejected' | 'unavailable' }
+  | { status: 'needs-setup'; message: string }
+  | { status: 'connected'; balanceUsd: number | null; label: string | null; limitRemainingUsd: number | null }
+
+/** The figures of a `connected` {@link AccountStatus}, as a provider's account check returns them. */
+export type AccountDetails = Omit<Extract<AccountStatus, { status: 'connected' }>, 'status'>

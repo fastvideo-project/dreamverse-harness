@@ -191,15 +191,15 @@ const PLUGINS = {
 
 /**
  * Boot the skill registry, Project, ffmpeg, the asset pool, the catalog and the plugin from a test-only `cordis.yml`.
- * @param tasks - the server of each task of `model` to configure.
- * @param model - the served model that `tasks` configures.
+ * @param models - the `dv-fastvideo` `models` config map.
+ * @param hardware - optional managed hardware workers.
  * @returns the root context.
  */
-async function start(tasks: Partial<Record<VideoTask, FastVideo.TaskServer>>, model = 'fasth3', hardware?: Record<string, WorkerConfig>): Promise<Context> {
+async function startModels(models: FastVideo.Config['models'], hardware?: Record<string, WorkerConfig>): Promise<Context> {
   const dir = mkdtempSync(join(tmpdir(), 'dv-fastvideo-'))
   const globals = globalThis as typeof globalThis & { __dvFastVideo?: typeof PLUGINS }
   globals.__dvFastVideo = PLUGINS
-  const config = [`models: ${JSON.stringify({ [model]: tasks })}`, `useHardware: ${hardware !== undefined}`]
+  const config = [`models: ${JSON.stringify(models)}`, `useHardware: ${hardware !== undefined}`]
   const rows: string[] = []
   const plugins = [
     ['skills', 'SkillRegistry', []],
@@ -229,6 +229,17 @@ async function start(tasks: Partial<Record<VideoTask, FastVideo.TaskServer>>, mo
     rmSync(dir, { recursive: true, force: true })
   })
   return ctx
+}
+
+/**
+ * Boot a Cordis context with `dv-fastvideo` serving `tasks` for one model.
+ * @param tasks - the task servers for `model`.
+ * @param model - the served model that `tasks` configures.
+ * @param hardware - optional managed hardware workers.
+ * @returns the root context.
+ */
+function start(tasks: Partial<Record<VideoTask, FastVideo.TaskServer>>, model = 'fasth3', hardware?: Record<string, WorkerConfig>): Promise<Context> {
+  return startModels({ [model]: tasks }, hardware)
 }
 
 /** Whether a catalog entry serves a video task; narrows its facts, request and result to the video row. */
@@ -616,11 +627,39 @@ describe('dv-fastvideo', () => {
     const reference = await startFakeServer(REFERENCE_FACTS)
     const ctx = await start({ ref2v: reference.server })
     const { server } = reference
-    expect(() => { FastVideo.apply(ctx, { models: { wan: { t2v: server } } }) }).toThrow('dv-fastvideo serves no model "wan"; it serves: fasth3, pika-h3-flex, open-h3-regenerate-2k.')
+    expect(() => { FastVideo.apply(ctx, { models: { wan: { t2v: server } } }) }).toThrow('dv-fastvideo serves no model "wan"; it serves: fasth3, pan2, fastpan2, pika-h3-flex, open-h3-regenerate-2k (an alias may name another model through its modelFacts.modelId).')
+    expect(() => { FastVideo.apply(ctx, { models: { wan: {} } }) }).toThrow('dv-fastvideo serves no model "wan"; it serves: fasth3, pan2, fastpan2, pika-h3-flex, open-h3-regenerate-2k (an alias may name another model through its modelFacts.modelId).')
     expect(() => { FastVideo.apply(ctx, { models: { fasth3: { reference: server } } }) })
       .toThrow('dv-fastvideo serves model "fasth3" for no task "reference"; its tasks: ref2v, t2v.')
     expect(() => { FastVideo.apply(ctx, { models: { fasth3: {} } }) }).toThrow('dv-fastvideo: model "fasth3" names no task.')
     expect(ctx.dvModels.list().map(entry => entry.task)).toEqual(['ref2v'])
+  })
+
+  it('serves PAN 2 for text-to-video and first-frame image-to-video with the shared caption skill', async () => {
+    const video = await sampleVideo(false)
+    const text = await startFakeServer({ ...TEXT_FACTS, modelId: 'pan2' })
+    const image = await startFakeServer({ ...TEXT_FACTS, modelId: 'pan2', maxReferences: 1, referenceMediaTypes: { image: { maxCount: 1 } } }, { video })
+    const ctx = await start({ t2v: text.server, i2v: image.server }, 'pan2')
+    expect(ctx.dvModels.list().map(entry => [entry.task, entry.promptSkill?.name])).toEqual([['t2v', 'pan2-prompting'], ['i2v', 'pan2-prompting']])
+    const i2v = ctx.dvModels.list().filter(isVideoEntry).find(entry => entry.task === 'i2v')!
+    expect(await i2v.schema()).toMatchObject({ inputs: { first_frame: { min: 1, max: 1 } } })
+    expect(i2v.description).toContain('first-frame image')
+    const still = importAsset(ctx, Buffer.from('FIRST'), 'image/png')
+    await collect(i2v.render({ ...request([], still), prompt: 'Starts from @[first frame](dv:input/first_frame) on a dark floor.' }))
+    expect(image.requests[0]?.prompt).toBe('Starts from first frame on a dark floor.')
+  })
+
+  it('serves one model under several aliases through the served model each server names', async () => {
+    const a = await startFakeServer({ ...TEXT_FACTS, modelId: 'fastpan2' })
+    const b = await startFakeServer({ ...TEXT_FACTS, modelId: 'fastpan2' })
+    const ctx = await startModels({ 'fastpan2-a': { t2v: a.server }, 'fastpan2-b': { t2v: b.server } })
+    expect(ctx.dvModels.list().map(entry => [entry.model, entry.task, entry.promptSkill?.name])).toEqual([
+      ['fastpan2-a', 't2v', 'pan2-prompting'],
+      ['fastpan2-b', 't2v', 'pan2-prompting'],
+    ])
+    expect(await ctx.dvModels.list()[0]!.facts()).toMatchObject({ modelId: 'fastpan2' })
+    expect(() => { FastVideo.apply(ctx, { models: { 'fastpan2-c': { ref2v: a.server } } }) })
+      .toThrow('dv-fastvideo serves model "fastpan2-c" for no task "ref2v"; its tasks: t2v, i2v.')
   })
 
   it('runs independent managed generations on two configured workers through the real provider', async () => {

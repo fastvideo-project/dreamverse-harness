@@ -31,6 +31,7 @@ export async function mockServer(script: {
   events?: string[]
   body?: string
   delayMs?: number
+  stall?: boolean
   headers?: Record<string, string>
 }[]): Promise<MockServer> {
   const paths: string[] = []
@@ -61,6 +62,10 @@ export async function mockServer(script: {
         return
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' })
+      if (behavior.stall === true) {
+        response.flushHeaders()
+        return
+      }
       let index = 0
       const writeNext = (): void => {
         const event = behavior.events?.[index++]

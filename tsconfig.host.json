@@ -140,6 +140,7 @@
     "apps/web/tests/live-job-stream.e2e.ts",
     "apps/web/tests/bash-abort-row.e2e.ts",
     "apps/web/tests/skill-tool-row.e2e.ts",
+    "apps/web/tests/dv-skill-inspect.e2e.ts",
     "apps/web/tests/tool-details.e2e.ts",
     "apps/web/tests/turn-tail-actions.e2e.ts",
     "apps/web/tests/goal-multi-turn-actions.e2e.ts",
@@ -215,6 +216,7 @@
     { "path": "./packages/document/office-to-pdf" },
 
     { "path": "./packages/api/account-controller" },
+    { "path": "./packages/api/authorization-controller/tsconfig.host.json" },
     { "path": "./packages/credentials/deepseek-account-platform" },
     { "path": "./packages/credentials/deepseek-account" },
     { "path": "./packages/client/ui-deliverables/tsconfig.host.json" },
@@ -466,7 +468,9 @@
     { "path": "./packages/dv/shot-render" },
     { "path": "./packages/dv/models" },
     { "path": "./packages/dv/openrouter" },
+    { "path": "./packages/dv/reactor" },
     { "path": "./packages/dv/generation" },
+    { "path": "./packages/dv/comfyui" },
     { "path": "./packages/dv/fastvideo-generation-client" },
     { "path": "./packages/dv/fastvideo" },
     { "path": "./packages/dv/hardware" },
@@ -484,6 +488,7 @@
     { "path": "./packages/dv/text-node" },
     { "path": "./packages/dv/workflow-story" },
     { "path": "./packages/dv/minimax-skills/tsconfig.host.json" },
+    { "path": "./packages/dv/user-skills" },
     { "path": "./apps/cli" },
     { "path": "./apps/desktop-host" },
     { "path": "./apps/desktop/tsconfig.host.json" }

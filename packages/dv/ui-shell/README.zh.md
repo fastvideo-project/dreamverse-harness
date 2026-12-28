@@ -51,7 +51,7 @@ Host 半边不注册任何东西。浏览器半边提供客户端服务 `dvCente
 | 重命名或删除对话（行菜单） | DSH 的会话重命名，或停止其活动后归档；没有打开项目时删除打开的对话，会打开本标签页的空白首页对话 |
 | `ctx.dvCenter.show({ view, target })`，例如选中的历史行（`@dv/ui-history`）或素材预览里的 插入片段（`@dv/ui-timeline`） | 显示 `view` 条目，并把 `target` 作为它的 owner prop `request` 的值交给它，直到它取走该请求；再次 `show`、换到另一个视图或另一个项目会丢掉视图还没取走的请求 |
 | 视图的 owner prop `note(fields)`，例如用户在 时间线 视图（`@dv/ui-timeline`）里选的时间线 | 打开项目的中间区域字段改变（null 删除一个字段），URL hash 显示它们；已不再打开的项目的 note 不改变任何东西 |
-| `dv:trajectory-focus` `{session, toolCall}` | 主会话移到 `session`，然后打开 轨迹 并滚动到该工具调用 |
+| 在对话中查看工具调用详情，或收到 `dv:trajectory-focus` `{session, toolCall}` | 轨迹打开并滚动到指定会话中的该次调用。对话标签仍显示该会话的聊天内容。 |
 
 工作区用 owner props `projectId`（打开的项目）、`session`（对话；只有主会话属于打开的项目时才传，否则为 null）、`request`、`fields` 和 `note` 渲染所显示的视图；在此之前视图的编辑不带对话。`request` 是有两个字段的 `CenterRequest`。`value` 是该视图最近一次 `dvCenter.show` 的目标，`take()` 把请求标为已处理，所以视图不会再得到它，重新挂载后也一样。没有请求时该 prop 为 null。`fields` 是打开项目的中间区域字段（`CenterFields`），每个视图都读取它，打开另一个项目时外壳清空它。中间区域字段也收窄打开项目的概要，所以切换器的封面跟随 `timeline` 字段指定的时间线。打开的项目每次变化都以 `dv:current-project` 发布给其他 DreamVerse bundle。
 

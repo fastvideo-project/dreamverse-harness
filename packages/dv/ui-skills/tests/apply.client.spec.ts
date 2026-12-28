@@ -200,6 +200,43 @@ describe('ui-skills apply', () => {
     await fiber.dispose()
   })
 
+  it('delegates persistent library operations to the /api/dv/skills endpoints', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url === '/api/dv/skills') return Response.json([SKILL])
+      if (url.startsWith('/api/dv/skills/upload')) return Response.json(SKILL)
+      if (url.startsWith('/api/dv/skills/import')) return Response.json({ skills: [SKILL] })
+      if (url.startsWith('/api/dv/skills/delete')) return Response.json({ name: 'storyboard' })
+      return new Response('not found', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { registered, fiber } = await boot('s1')
+    try {
+      const injected = registered[0]?.inject?.()
+      expect(await injected?.listMine?.()).toEqual([SKILL])
+      const file = new File(['md'], 'SKILL.md')
+      expect(await injected?.upload?.(file)).toEqual(SKILL)
+      expect(await injected?.importSkills?.([file])).toEqual({ skills: [SKILL] })
+      expect(await injected?.remove?.('storyboard')).toEqual({ name: 'storyboard' })
+      expect(fetchMock).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.unstubAllGlobals()
+      await fiber.dispose()
+    }
+  })
+
+  it('falls back to the right seat when layout.beginNavigation yields no signal', async () => {
+    const { registered, inputs, layout, fiber } = await boot('s1')
+    layout.beginNavigation = () => undefined as unknown as AbortSignal
+    const launcher = registered[2]?.inject?.('prompt-session') as unknown as { open: () => void }
+    const view = render(createElement(SkillsLauncher, launcher))
+    fireEvent.click(screen.getByRole('button', { name: 'Skills' }))
+    view.unmount()
+    registered[0]?.inject?.().use('storyboard')
+    expect(inputs).toEqual(['session s1', 'draft /storyboard ', 'focus'])
+    await fiber.dispose()
+  })
+
   it('removes the page, the entry, and the shortcut when the plugin is disposed', async () => {
     const { registered, fiber } = await boot('s1')
     await fiber.dispose()

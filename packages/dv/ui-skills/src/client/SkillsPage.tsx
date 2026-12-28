@@ -1,16 +1,19 @@
 /**
  * The Skills page in the main column and the navigator icon that opens it. The page lists the skills a creator can start
- * with `/name`: one card per skill with its name, its description, and 使用 / Use.
+ * with `/name` in two sections, 我的技能 / Your skills (persistent user uploads, grouped by skill plugin) and 内置技能 /
+ * Built-in skills: one row per skill with its name, its description, and 使用 / Use. A row opens the skill in a panel,
+ * editable for a saved skill and read-only for a built-in one; uploads show highlighted error guidance.
  *
  * @module @dv/ui-skills/SkillsPage
  */
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { SavedUserSkillText, UserSkillEntry, UserSkillText } from '@dv/ui-kit/api.ts'
+import { DvApiError, type BuiltInSkillText } from '@dv/ui-kit/api.ts'
 import type { SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import type { InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useText } from '@dv/ui-kit/locale.ts'
+import type { SavedUserSkillText, UserSkillEntry, UserSkillImport, UserSkillText } from './user-skills.ts'
 import css from './SkillsPage.module.css'
 
 /** What the page and tab registrations inject. */
@@ -21,16 +24,18 @@ export interface SkillsInjected {
   listMine?: () => Promise<readonly UserSkillEntry[]>
   /** Validate and save a Markdown file or ZIP bundle on the server. */
   upload?: (file: File) => Promise<UserSkillEntry>
+  /** Import multiple files or a ZIP containing several skills; several skills register as one skill plugin. */
+  importSkills?: (files: readonly File[]) => Promise<UserSkillImport>
   /** Read the name, description, instructions and SKILL.md path of a saved skill. */
   read?: (name: string) => Promise<SavedUserSkillText>
   /** Save a new skill from its name, description and instructions. */
   create?: (text: UserSkillText) => Promise<UserSkillEntry>
   /** Replace a saved skill's description and instructions; its name stays. */
   update?: (text: UserSkillText) => Promise<UserSkillEntry>
-  /** Delete a saved skill with its bundle files. */
-  remove?: (name: string) => Promise<void>
+  /** Delete a saved skill with its bundle files, and its skill plugin with its last member. */
+  remove?: (name: string) => Promise<unknown>
   /** Read a built-in skill's name, description, instructions and SKILL.md path ('' for a skill no file defines); null when it is gone. */
-  readBuiltIn?: (name: string) => Promise<SavedUserSkillText | null>
+  readBuiltIn?: (name: string) => Promise<BuiltInSkillText | null>
   /** Close the page and put `/name` into the chat composer. */
   use: (name: string) => void
 }
@@ -41,8 +46,8 @@ type ListState =
   | { phase: 'ready'; skills: readonly Skill[] }
   | { phase: 'failed'; message: string }
 
-/** What a card shows: a skill of either list. */
-type Skill = Pick<SkillEntry, 'name' | 'description'>
+/** What a row shows: a skill of either list, with the skill plugin of a saved skill imported as part of one. */
+type Skill = Pick<SkillEntry, 'name' | 'description'> & Pick<UserSkillEntry, 'plugin'>
 
 /** The skill the panel shows, with the read of its text that opening it started (undefined for a new skill). */
 interface OpenSkill {
@@ -51,7 +56,7 @@ interface OpenSkill {
   description: string
   /** A built-in skill, shown read-only. */
   builtIn: boolean
-  load: Promise<SavedUserSkillText | null> | undefined
+  load: Promise<SavedUserSkillText | BuiltInSkillText | null> | undefined
 }
 
 /**
@@ -73,6 +78,27 @@ function useSkillRead(read: (() => Promise<readonly Skill[]>) | undefined): [Lis
   }, [read])
   useEffect(() => { load(); return () => { generation.current += 1 } }, [load])
   return [state, load]
+}
+
+/** Categorized upload failure used to show targeted recovery guidance below Choose file. */
+interface UploadFailure {
+  kind: 'invalid' | 'duplicate' | 'other'
+  message: string
+}
+
+/** Classify a rejected upload error so the alert shows the right guidance for invalid format vs duplicate name. */
+function classifyUploadError(error: unknown): UploadFailure {
+  const message = error instanceof Error ? error.message : String(error)
+  if (error instanceof DvApiError) {
+    if (error.code === 'skill_exists' || error.status === 409) return { kind: 'duplicate', message }
+    if (error.code === 'invalid_skill' || error.status === 400) return { kind: 'invalid', message }
+    return { kind: 'other', message }
+  }
+  if (/already uses this name|already exists/iu.test(message)) return { kind: 'duplicate', message }
+  if (/skill|yaml|frontmatter|zip|markdown|utf-8|folder|archive|instructions|description|name/iu.test(message)) {
+    return { kind: 'invalid', message }
+  }
+  return { kind: 'other', message }
 }
 
 /**
@@ -138,7 +164,7 @@ export function SkillsPage(props: InjectFace<SkillsInjected>): ReactNode {
  * @returns the list element.
  */
 function SkillList(props: SkillsInjected): ReactNode {
-  const { list, listMine, upload, read, create, update, remove, readBuiltIn, use } = props
+  const { list, listMine, upload, importSkills, read, create, update, remove, readBuiltIn, use } = props
   const t = useText()
   const [query, setQuery] = useState('')
   // The skill the panel shows: null when closed; name '' for a new skill; builtIn for a built-in skill, shown read-only.
@@ -163,13 +189,13 @@ function SkillList(props: SkillsInjected): ReactNode {
           placeholder={t('搜索 Skill', 'Search skills')} onChange={(event) => { setQuery(event.target.value) }} />
       </div>
       {listMine !== undefined && (
-        <SkillSection id="dv-skills-mine" title={t('我的技能', 'Your skills')} state={mine} matches={matches} use={use}
+        <SkillSection id="dv-skills-mine" title={t('我的技能', 'Your skills')} state={mine} matches={matches} use={use} byPlugin
           onRetry={loadMine} empty={t('还没有保存的技能，新建或上传你的第一个 Skill。', 'Create or upload your first skill to start your library.')}
           onOpen={read !== undefined && update !== undefined ? (skill) => { open(skill, false) } : undefined}
           openLabel={name => t(`编辑 ${name}`, `Edit ${name}`)}
           actions={create === undefined ? undefined
             : <Button variant="outline" icon={<PlusIcon />} onClick={() => { setEditing({ name: '', description: '', builtIn: false, load: undefined }) }}>{t('新建技能', 'New skill')}</Button>}>
-          {upload !== undefined && <UploadBox upload={upload} onSaved={() => { setQuery(''); refresh() }} />}
+          <UploadBox upload={upload} importSkills={importSkills} onSaved={() => { setQuery(''); refresh() }} />
         </SkillSection>
       )}
       {editing !== null && (editing.builtIn
@@ -208,17 +234,54 @@ interface SectionProps {
   actions?: ReactNode
   /** Controls drawn under the heading, such as the upload box. */
   children?: ReactNode
+  /** Draw the skills of each skill plugin under the plugin's heading, after the standalone skills. */
+  byPlugin?: boolean
 }
 
 /**
- * One section: its heading, any controls, then its cards, an empty note, a no-match note, or the failure with 重试 / Retry.
+ * One section: its heading, any controls, then its rows (with `byPlugin`, the standalone skills, then each skill plugin's
+ * skills under 技能插件 · name / Skill plugin · name), an empty note, a no-match note, or the failure with 重试 / Retry.
  * @param props - the section's heading, read state, search filter, empty note, retry, and use action.
  * @returns the section element.
  */
 function SkillSection(props: SectionProps): ReactNode {
-  const { id, title, state, matches, empty, onRetry, use, onOpen, openLabel, actions, children } = props
+  const { id, title, state, matches, empty, onRetry, use, onOpen, openLabel, actions, children, byPlugin = false } = props
   const t = useText()
   const shown = state.phase === 'ready' ? state.skills.filter(matches) : []
+  const standalone = byPlugin ? shown.filter(skill => skill.plugin === undefined) : shown
+  const plugins = new Map<string, Skill[]>()
+  for (const skill of byPlugin ? shown : []) {
+    if (skill.plugin !== undefined) plugins.set(skill.plugin, [...plugins.get(skill.plugin) ?? [], skill])
+  }
+  const rows = (skills: readonly Skill[]): ReactNode => (
+    <ul className={css.rows}>
+      {skills.map(skill => (
+        <li key={skill.name} className={css.row}>
+          {onOpen === undefined
+            ? (
+              <span className={css.rowText}>
+                <span className={css.name} title={skill.name}>{skill.name}</span>
+                <span className={css.description} title={skill.description}>{skill.description}</span>
+              </span>
+            )
+            : (
+              <button type="button" className={`${css.rowText ?? ''} ${css.rowOpen ?? ''}`} aria-label={openLabel?.(skill.name) ?? skill.name}
+                onClick={() => { onOpen({ name: skill.name, description: skill.description }) }}>
+                <span className={css.name} title={skill.name}>{skill.name}</span>
+                <span className={css.description} title={skill.description}>{skill.description}</span>
+              </button>
+            )}
+          <span className={css.foot}>
+            <code className={css.command} title={`/${skill.name}`}>/{skill.name}</code>
+            <button
+              type="button" className={css.useButton} aria-label={t(`使用 ${skill.name}`, `Use ${skill.name}`)}
+              onClick={() => { use(skill.name) }}
+            >{t('使用', 'Use')}</button>
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
   return (
     <section className={css.section} aria-labelledby={id}>
       <div className={css.sectionHead}>
@@ -236,61 +299,56 @@ function SkillSection(props: SectionProps): ReactNode {
       )}
       {state.phase === 'ready' && state.skills.length === 0 && <p className={css.note}>{empty}</p>}
       {state.phase === 'ready' && state.skills.length > 0 && shown.length === 0 && <p className={css.note}>{t('没有匹配的技能', 'No matching skills')}</p>}
-      {shown.length > 0 && (
-        <ul className={css.rows}>
-          {shown.map(skill => (
-            <li key={skill.name} className={css.row}>
-              {onOpen === undefined
-                ? (
-                  <span className={css.rowText}>
-                    <span className={css.name} title={skill.name}>{skill.name}</span>
-                    <span className={css.description} title={skill.description}>{skill.description}</span>
-                  </span>
-                )
-                : (
-                  <button type="button" className={`${css.rowText ?? ''} ${css.rowOpen ?? ''}`} aria-label={openLabel?.(skill.name) ?? skill.name}
-                    onClick={() => { onOpen({ name: skill.name, description: skill.description }) }}>
-                    <span className={css.name} title={skill.name}>{skill.name}</span>
-                    <span className={css.description} title={skill.description}>{skill.description}</span>
-                  </button>
-                )}
-              <span className={css.foot}>
-                <code className={css.command} title={`/${skill.name}`}>/{skill.name}</code>
-                <button
-                  type="button" className={css.useButton} aria-label={t(`使用 ${skill.name}`, `Use ${skill.name}`)}
-                  onClick={() => { use(skill.name) }}
-                >{t('使用', 'Use')}</button>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
+      {standalone.length > 0 && rows(standalone)}
+      {[...plugins].map(([plugin, skills]) => (
+        <section className={css.pluginGroup} key={plugin} aria-label={t(`技能插件 · ${plugin}`, `Skill plugin · ${plugin}`)}>
+          <h3 className={css.pluginTitle}>{t(`技能插件 · ${plugin}`, `Skill plugin · ${plugin}`)}</h3>
+          {rows(skills)}
+        </section>
+      ))}
     </section>
   )
 }
 
+/** The library's upload and import, as the upload box takes them. */
+interface UploadBoxProps {
+  upload: SkillsInjected['upload']
+  importSkills: SkillsInjected['importSkills']
+  onSaved: () => void
+}
+
 /**
- * The upload box of 我的技能 / Your skills: the file button, the format help, and the save state.
- * @param props - the upload, and what to do once a skill is saved.
- * @returns the upload box.
+ * The upload box of 我的技能 / Your skills: the file button, the format help, the save state and a highlighted alert for a
+ * refused upload. Several files, or a ZIP file, go through the import, which registers several skills as one skill plugin;
+ * one Markdown file goes through the upload.
+ * @param props - the upload, the import, and what to do once skills are saved.
+ * @returns the upload box, or nothing when the page offers neither.
  */
-function UploadBox({ upload, onSaved }: { upload: (file: File) => Promise<UserSkillEntry>; onSaved: () => void }): ReactNode {
+function UploadBox({ upload, importSkills, onSaved }: UploadBoxProps): ReactNode {
   const t = useText()
   const [busy, setBusy] = useState(false)
-  const [uploadError, setUploadError] = useState('')
-  const [saved, setSaved] = useState('')
+  const [uploadError, setUploadError] = useState<UploadFailure>()
+  const [saved, setSaved] = useState<UserSkillImport>()
   const [filename, setFilename] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
-  const sendFile = async (file: File): Promise<void> => {
+  let submit: ((files: File[], first: File) => Promise<UserSkillImport>) | undefined
+  if (importSkills !== undefined) {
+    submit = (files, first) => upload === undefined || files.length > 1 || first.name.toLowerCase().endsWith('.zip')
+      ? importSkills(files)
+      : upload(first).then(skill => ({ skills: [skill] }))
+  } else if (upload !== undefined) submit = (_files, first) => upload(first).then(skill => ({ skills: [skill] }))
+  if (submit === undefined) return null
+  const send = async (run: NonNullable<typeof submit>, files: File[]): Promise<void> => {
+    const first = files[0]
+    if (first === undefined) return
     setBusy(true)
-    setFilename(file.name)
-    setUploadError('')
-    setSaved('')
+    setFilename(files.map(file => file.name).join(', '))
+    setUploadError(undefined)
+    setSaved(undefined)
     try {
-      const skill = await upload(file)
-      setSaved(skill.name)
+      setSaved(await run(files, first))
       onSaved()
-    } catch (error) { setUploadError(error instanceof Error ? error.message : String(error)) }
+    } catch (error) { setUploadError(classifyUploadError(error)) }
     finally {
       setBusy(false)
       if (fileInput.current !== null) fileInput.current.value = ''
@@ -305,19 +363,66 @@ function UploadBox({ upload, onSaved }: { upload: (file: File) => Promise<UserSk
         <span className={css.filename} title={filename} aria-live="polite">
           {filename || t('未选择任何文件', 'No file selected')}
         </span>
-        <input ref={fileInput} type="file" accept=".md,.zip" hidden disabled={busy}
+        <input ref={fileInput} type="file" accept=".md,.zip" hidden disabled={busy} multiple={importSkills !== undefined}
           aria-label={t('上传 Skill 文件', 'Upload skill file')}
-          onChange={(event) => { const file = event.target.files?.[0]; if (file !== undefined) void sendFile(file) }} />
+          onChange={(event) => { void send(submit, Array.from(event.target.files ?? [])) }} />
       </div>
-      <p className={css.note}>{t('支持 Markdown 或含 SKILL.md 的 ZIP 技能包，保存后可在后续对话中使用。', 'Upload Markdown or a ZIP bundle containing SKILL.md. Saved skills stay available for later chats.')}</p>
+      {uploadError !== undefined && <UploadErrorAlert failure={uploadError} />}
+      <p className={css.note}>{importSkills === undefined
+        ? t('支持 Markdown 或含 SKILL.md 的 ZIP 技能包，保存后可在后续对话中使用。', 'Upload Markdown or a ZIP bundle containing SKILL.md. Saved skills stay available for later chats.')
+        : t('支持 Markdown 和 ZIP。一次导入多个技能会注册为一个技能插件。', 'Upload Markdown or ZIP files. Importing several skills together registers a skill plugin.')}</p>
       <details className={css.format}>
         <summary>{t('查看技能文件格式', 'Skill file format')}</summary>
         <pre>{t('---\nname: my-video-skill\ndescription: 描述什么时候使用这个技能\n---\n在这里填写智能体应遵循的步骤。', '---\nname: my-video-skill\ndescription: Describe when to use this skill\n---\nWrite the instructions for the agent here.')}</pre>
         <p className={css.note}>{t('如需附带 references、scripts 或其他素材，请将它们与 SKILL.md 放在同一文件夹内打包。', 'Bundle references, scripts and other resources in the same folder as SKILL.md.')}</p>
       </details>
       {busy && <p className={css.note} role="status">{t('正在保存技能…', 'Saving skill…')}</p>}
-      {saved !== '' && <p className={css.note} role="status">{t(`已保存 /${saved}`, `Saved /${saved}`)}</p>}
-      {uploadError !== '' && <p className={css.note} role="alert">{uploadError}</p>}
+      {saved !== undefined && <p className={css.note} role="status">{saved.plugin === undefined
+        ? t(`已保存 /${saved.skills[0]?.name ?? ''}`, `Saved /${saved.skills[0]?.name ?? ''}`)
+        : t(`已注册技能插件 ${saved.plugin}（${String(saved.skills.length)} 个技能）`, `Registered skill plugin ${saved.plugin} (${String(saved.skills.length)} skills)`)}</p>}
+    </div>
+  )
+}
+
+/**
+ * Highlighted upload failure banner directly below Choose file, with auto-expanded format examples for invalid uploads
+ * and rename guidance for duplicate skill names.
+ */
+function UploadErrorAlert({ failure }: { failure: UploadFailure }): ReactNode {
+  const t = useText()
+  const markdownExample = t(
+    '---\nname: my-video-skill\ndescription: 描述什么时候使用这个技能\n---\n在这里填写智能体应遵循的步骤。',
+    '---\nname: my-video-skill\ndescription: Describe when to use this skill\n---\nWrite the instructions for the agent here.',
+  )
+  const zipExample = t(
+    'my-video-skill.zip\n└── my-video-skill/\n    ├── SKILL.md\n    └── references/   # 可选\n        └── notes.md',
+    'my-video-skill.zip\n└── my-video-skill/\n    ├── SKILL.md\n    └── references/   # optional\n        └── notes.md',
+  )
+  return (
+    <div className={css.uploadAlert} role="alert" data-dv-skill-upload-error={failure.kind}>
+      <strong className={css.uploadAlertTitle}>{t('技能上传失败', 'Skill upload failed')}</strong>
+      <p className={css.uploadAlertReason}>{failure.message}</p>
+      {failure.kind === 'duplicate' && (
+        <p className={css.uploadAlertHint}>
+          {t(
+            '请修改文件顶部 YAML 头部的 name 字段为尚未使用的技能名称，然后重新上传。',
+            'Change the name field in the YAML header to an unused skill name, then retry the upload.',
+          )}
+        </p>
+      )}
+      {failure.kind === 'invalid' && (
+        <details className={css.uploadAlertExample} open>
+          <summary>{t('有效技能格式示例', 'Valid skill format examples')}</summary>
+          <p className={css.uploadAlertExampleLabel}>
+            {t('Markdown 文件示例（必填 YAML 的 name 和 description，后接技能指令）：', 'Markdown example (required YAML name and description fields, followed by skill instructions):')}
+          </p>
+          <pre>{markdownExample}</pre>
+          <p className={css.uploadAlertExampleLabel}>
+            {t('ZIP 目录结构示例（包含 SKILL.md 及可选的 references/ 目录）：', 'ZIP directory layout (SKILL.md with an optional references/ folder):')}
+          </p>
+          <pre>{zipExample}</pre>
+        </details>
+      )}
     </div>
   )
 }
@@ -328,10 +433,10 @@ interface SkillEditorProps {
   /** The description the list shows, drawn until the read settles. */
   description: string
   /** The read of the skill's fields and path that opening it started; null when the skill is gone; undefined for a new skill. */
-  load: Promise<SavedUserSkillText | null> | undefined
+  load: Promise<SavedUserSkillText | BuiltInSkillText | null> | undefined
   save: ((text: UserSkillText) => Promise<UserSkillEntry>) | undefined
   /** Delete the saved skill; undefined for a new skill. */
-  remove: ((name: string) => Promise<void>) | undefined
+  remove: ((name: string) => Promise<unknown>) | undefined
   /** Show the skill without editing: a built-in skill, which DreamVerse or a plugin defines. */
   readOnly: boolean
   onClose: () => void

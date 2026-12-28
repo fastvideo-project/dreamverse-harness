@@ -91,7 +91,9 @@ export function addMcpPreset(name: string): void {
   adding.add(name)
   error = null
   publish()
-  withTimeout(add(name)).then(() => { adding.delete(name); publish() }, (failure: unknown) => {
+  // An add from an earlier mount can settle after that mount's dispose cleared the shelf; it must not change the shelf.
+  withTimeout(add(name)).then(() => { if (addPreset !== add) return; adding.delete(name); publish() }, (failure: unknown) => {
+    if (addPreset !== add) return
     adding.delete(name)
     error = { tool: name, message: message(failure) }
     publish()

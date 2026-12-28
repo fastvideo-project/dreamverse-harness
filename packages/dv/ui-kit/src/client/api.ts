@@ -147,22 +147,12 @@ function isProjectSummary(value: unknown): value is WireProjectSummary {
     && isStringOrNull(fields['edited_at'])
 }
 
-/** Metadata of a skill saved in the user's persistent library. */
-export interface UserSkillEntry {
-  name: string
-  description: string
-  modelInvocable: boolean
-}
-
-/** The fields of a skill written or edited on the Skills page. */
-export interface UserSkillText {
+/** A built-in skill as the Skills page shows it read-only: its fields and the path of its SKILL.md. */
+export interface BuiltInSkillText {
   name: string
   description: string
   instructions: string
-}
-
-/** A saved skill as the editor reads it: its fields and the path of its SKILL.md on the harness machine. */
-export interface SavedUserSkillText extends UserSkillText {
+  /** The SKILL.md path on the harness machine; '' for a skill no file defines. */
   path: string
 }
 
@@ -170,55 +160,12 @@ export interface SavedUserSkillText extends UserSkillText {
 export class DvClient {
   constructor(private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init)) {}
 
-  /** @returns the saved user skill library, including before the first chat exists. */
-  listUserSkills(): Promise<UserSkillEntry[]> {
-    return this.get('/api/dv/skills', {})
-  }
-
-  /** @param name - a saved skill's name.
-   * @returns its name, description, instructions, and the path of its SKILL.md.
-   */
-  readUserSkill(name: string): Promise<SavedUserSkillText> {
-    return this.get('/api/dv/skills/read', { name })
-  }
-
-  /** @param text - the new skill's name, description and instructions.
-   * @returns saved metadata; a name already used is refused.
-   */
-  createUserSkill(text: UserSkillText): Promise<UserSkillEntry> {
-    return this.post('/api/dv/skills/create', text)
-  }
-
-  /** @param text - a saved skill's name, and its new description and instructions.
-   * @returns saved metadata.
-   */
-  updateUserSkill(text: UserSkillText): Promise<UserSkillEntry> {
-    return this.post('/api/dv/skills/update', text)
-  }
-
   /** @param session - the chat whose skill catalog to read.
    * @param name - a built-in skill's `/name`.
    * @returns its name, description, instructions, and SKILL.md path ('' for a skill no file defines).
    */
-  readBuiltInSkill(session: string, name: string): Promise<SavedUserSkillText> {
+  readBuiltInSkill(session: string, name: string): Promise<BuiltInSkillText> {
     return this.get('/api/dv/skills/built-in', { session, name })
-  }
-
-  /** @param name - a saved skill's name; its folder and every bundle file are deleted.
-   * @returns the deleted skill's name.
-   */
-  deleteUserSkill(name: string): Promise<{ name: string }> {
-    return this.post('/api/dv/skills/delete', { name })
-  }
-
-  /** @param file - Markdown instructions or a ZIP bundle with one SKILL.md.
-   * @returns installed metadata after the server commits the bundle.
-   */
-  async uploadUserSkill(file: File): Promise<UserSkillEntry> {
-    const response = await this.fetchImpl(`/api/dv/skills/upload?${new URLSearchParams({ filename: file.name })}`, {
-      method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file,
-    })
-    return decode<UserSkillEntry>(response)
   }
 
   /**
@@ -338,14 +285,16 @@ export class DvClient {
    * @param file - the file.
    * @param surface - where the file was imported: the canvas or the asset pool panel.
    * @param session - the chat session the view sits beside, recorded as the record's `session`.
+   * @param basedOn - a record of the canvas node that the import becomes the next version of, such as an empty node.
    * @returns the asset ID and the record.
    */
   async importAsset(
-    project: string, file: File, surface: 'canvas' | 'asset_pool', session: string | null = null,
+    project: string, file: File, surface: 'canvas' | 'asset_pool', session: string | null = null, basedOn: string | null = null,
   ): Promise<{ asset: string; record: ProjectRecord }> {
     const mime = file.type.length > 0 ? file.type : 'application/octet-stream'
     const query = new URLSearchParams({ project, name: file.name, mime, surface })
     if (session !== null) query.set('session', session)
+    if (basedOn !== null) query.set('based_on', basedOn)
     return decode(await this.fetchImpl(`/api/dv/assets/import?${query.toString()}`, { method: 'POST', body: file }))
   }
 

@@ -2,7 +2,7 @@
  * The chrome of one canvas node on the `--dv-*` theme variables: a caption above a frame. The caption is one line with
  * the title, or the name field while the node is renamed, the unseen dot, the stale tag, the version count of a node
  * with several versions, and `meta`. The frame is a rounded outline that wears the selection ring and holds the
- * `dv.canvas.card` body, which paints its own fill, or, for a node whose newest version failed, the failed words and
+ * `dv.canvas.card` body, which paints its own fill, or, for a node whose shown version failed, the failed words and
  * actions on the card surface. While the selected node uses other nodes, each of them has an accent outline with a glow
  * and every other node fades. A node with several versions has two offset frames behind its frame. The selected node is
  * drawn above the others, has a resize handle at each corner and an invisible one along each edge of its frame, above
@@ -57,6 +57,9 @@ export const DIMMED_OPACITY = 0.3
 const VERSION_OFFSET = 4
 /** The side of a handle square that overhangs the frame's corner, in canvas units. */
 const HANDLE_SIZE = 10
+/** The diameter of the link handle at base text size, and its gap from the frame's right edge, in canvas units. */
+const LINK_HANDLE = 14
+const LINK_GAP = 8
 
 /** The zoom at and above which node text keeps its base size; below it text scales up to stay readable. */
 const READABLE_ZOOM = 0.8
@@ -112,7 +115,7 @@ export interface NodeCardProps {
   onResizeDown: (handle: ResizeHandle, event: ReactPointerEvent<HTMLElement>) => void
   /** The body: the `dv.canvas.card` entry of the node's type. */
   body: ReactNode
-  /** For a node whose newest version failed, the actions that show on it; empty when the canvas is read-only. */
+  /** For a node whose shown version failed, the actions that show on it; empty when the canvas is read-only. */
   failedActions: readonly NodeAction[]
   /** The action whose rerun the node waits for, whose button reads the running words; null for none. */
   rerunningAction: string | null
@@ -121,6 +124,16 @@ export interface NodeCardProps {
   rename: Omit<InlineRenameProps, 'value'> | null
   /** Receives the element above the selected node's caption (`CardOwner.above`), and null when it goes. */
   aboveRef: (element: HTMLElement | null) => void
+  /**
+   * A press on the selected node's link handle, which starts a link to another node; null for a node that offers no
+   * input, which draws no handle.
+   */
+  onLinkDown: ((event: ReactPointerEvent<HTMLElement>) => void) | null
+  /**
+   * While a link being drawn is over this node: `fits` when the node can take it, which glows in the accent color, and
+   * `refuses` when it cannot, which wears the danger outline; null otherwise.
+   */
+  linkTarget: 'fits' | 'refuses' | null
 }
 
 /**
@@ -139,10 +152,13 @@ export function NodeCard(props: NodeCardProps): ReactNode {
   const captionSize = (base: number): number => Math.round(base * captionScale)
   const captionText: CSSProperties = { fontSize: captionSize(12), lineHeight: `${String(captionSize(16))}px` }
   const failed = flags.failed
-  // A selected frame wears the accent ring; a frame that the selected node uses the accent outline with a glow; a stale
+  // A frame under a link being drawn glows when it can take the link and wears a danger outline when it cannot; else a
+  // selected frame wears the accent ring; a frame that the selected node uses the accent outline with a glow; a stale
   // frame a danger outline; a failed frame the soft outline; any other frame the plain outline.
   let ring = '0 0 0 1px var(--dv-line-strong)'
-  if (selected) ring = '0 0 0 2px var(--dv-accent), 0 0 0 6px var(--dv-accent-soft)'
+  if (props.linkTarget === 'fits') ring = USED_RING
+  else if (props.linkTarget === 'refuses') ring = '0 0 0 2px var(--dv-danger)'
+  else if (selected) ring = '0 0 0 2px var(--dv-accent), 0 0 0 6px var(--dv-accent-soft)'
   else if (props.used) ring = USED_RING
   else if (flags.stale) ring = '0 0 0 1px var(--dv-danger)'
   else if (failed) ring = '0 0 0 1px var(--dv-line)'
@@ -234,6 +250,7 @@ export function NodeCard(props: NodeCardProps): ReactNode {
       data-node-type={node.type}
       data-node-stale={String(flags.stale)}
       data-node-selected={selected ? 'true' : undefined}
+      data-link-target={props.linkTarget ?? undefined}
       data-node-used={props.used ? 'true' : undefined}
       data-node-dimmed={props.dimmed ? 'true' : undefined}
       data-node-unseen={view.unseen ? 'true' : undefined}
@@ -296,6 +313,19 @@ export function NodeCard(props: NodeCardProps): ReactNode {
           />
         ))
         : null}
+      {selected && props.onLinkDown !== null
+        ? (
+          <span
+            role="button" aria-label={t('link.handle')} title={t('link.handle')} data-node-link=""
+            style={{
+              position: 'absolute', zIndex: 11, width: captionSize(LINK_HANDLE), height: captionSize(LINK_HANDLE), boxSizing: 'border-box',
+              borderRadius: '50%', background: 'var(--dv-surface-1)', border: '2px solid var(--dv-accent)', cursor: 'crosshair', touchAction: 'none',
+              top: edgeAnchorY(box, zoom) - captionSize(LINK_HANDLE) / 2, right: -(LINK_GAP + captionSize(LINK_HANDLE)),
+            }}
+            onPointerDown={(event) => { event.stopPropagation(); props.onLinkDown?.(event) }}
+          />
+        )
+        : null}
     </div>
   )
 }
@@ -309,7 +339,7 @@ export function TypeLabelBody({ label, textScale }: { label: string; textScale: 
   return <span style={{ ...CARD_SURFACE, display: 'flex', alignItems: 'center', padding: '0 10px', fontSize: Math.round(12 * textScale), color: 'var(--dv-text-2)' }}>{label}</span>
 }
 
-/** One item of a node's right-click menu. */
+/** One item of a right-click menu of the canvas: a node's menu or the menu of the empty canvas. */
 export interface NodeMenuItem {
   id: string
   label: string
@@ -338,8 +368,8 @@ export interface NodeMenuProps {
 const MENU_MARGIN = 8
 
 /**
- * A node's right-click menu, in the timeline tab menu's style: one row per item, opening at the pointer and moved left
- * or up of it when the canvas area has no room on the right or below.
+ * A right-click menu of the canvas, a node's or the empty canvas's, in the timeline tab menu's style: one row per item,
+ * opening at the pointer and moved left or up of it when the canvas area has no room on the right or below.
  * @param props - the click point, the canvas area, the items, the label and the menu ref.
  * @returns the element.
  */

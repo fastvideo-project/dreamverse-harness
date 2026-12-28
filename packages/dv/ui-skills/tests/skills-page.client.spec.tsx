@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
+import { DvApiError } from '@dv/ui-kit/api.ts'
 import { SkillsPage } from '../src/client/SkillsPage.tsx'
 
 afterEach(() => { cleanup(); document.documentElement.lang = '' })
@@ -256,5 +257,130 @@ describe('the skill editor', () => {
     settle({ name: 'opening-shot', description: 'Plan an opening shot', instructions: 'Ask for the mood.', path: '/l/opening-shot/SKILL.md' })
     await vi.waitFor(() => { expect(panel.getByPlaceholderText<HTMLTextAreaElement>('The steps the agent should follow').value).toBe('Ask for the mood.') })
     expect(read).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the upload box of Your skills', () => {
+  it('routes single md via upload, single zip via importSkills, and supports importSkills-only mode', async () => {
+    const mdSkill = { name: 'md-one', description: 'MD', modelInvocable: true }
+    const zipSkill = { name: 'zip-one', description: 'ZIP', modelInvocable: true }
+    const upload = vi.fn().mockResolvedValue(mdSkill)
+    const importSkills = vi.fn().mockResolvedValue({ skills: [zipSkill] })
+    const { rerender } = render(
+      <SkillsPage list={() => Promise.resolve([])} listMine={() => Promise.resolve([])}
+        upload={upload} importSkills={importSkills} use={vi.fn()} />,
+    )
+    const input = await screen.findByLabelText<HTMLInputElement>('Upload skill file')
+    const mdFile = new File(['md'], 'one.md')
+    fireEvent.change(input, { target: { files: [mdFile] } })
+    expect(await screen.findByText('Saved /md-one')).toBeTruthy()
+    expect(upload).toHaveBeenCalledWith(mdFile)
+    expect(importSkills).not.toHaveBeenCalled()
+
+    const zipFile = new File(['zip'], 'pack.zip')
+    fireEvent.change(input, { target: { files: [zipFile] } })
+    expect(await screen.findByText('Saved /zip-one')).toBeTruthy()
+    expect(importSkills).toHaveBeenCalledWith([zipFile])
+
+    importSkills.mockClear()
+    rerender(<SkillsPage list={() => Promise.resolve([])} listMine={() => Promise.resolve([])}
+      importSkills={importSkills} use={vi.fn()} />)
+    fireEvent.change(input, { target: { files: [mdFile] } })
+    expect(await screen.findByText('Saved /zip-one')).toBeTruthy()
+    expect(importSkills).toHaveBeenCalledWith([mdFile])
+  })
+
+  it('shows a highlighted alert with auto-expanded Markdown and ZIP examples on invalid format and clears on retry', async () => {
+    const saved = { name: 'fresh-skill', description: 'Fresh skill', modelInvocable: true }
+    const upload = vi.fn()
+      .mockRejectedValueOnce(new DvApiError(400, 'SKILL.md needs YAML frontmatter with name and description', 'invalid_skill'))
+      .mockResolvedValueOnce(saved)
+    const listMine = vi.fn().mockResolvedValueOnce(SKILLS).mockResolvedValue([...SKILLS, saved])
+    render(<SkillsPage list={() => Promise.resolve([])} listMine={listMine} upload={upload} use={vi.fn()} />)
+    await screen.findByText('/storyboard')
+
+    const input = screen.getByLabelText<HTMLInputElement>('Upload skill file')
+    fireEvent.change(input, { target: { files: [new File(['bad'], 'broken.md')] } })
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.getAttribute('data-dv-skill-upload-error')).toBe('invalid')
+    expect(within(alert).getByText('Skill upload failed').tagName).toBe('STRONG')
+    expect(alert.textContent).toContain('SKILL.md needs YAML frontmatter with name and description')
+    const details = alert.querySelector('details')
+    expect(details?.open).toBe(true)
+    expect(details?.textContent).toContain('name: my-video-skill')
+    expect(details?.textContent).toContain('description:')
+    expect(details?.textContent).toContain('SKILL.md')
+    expect(details?.textContent).toContain('references/')
+    // Existing cards stay visible after failed upload.
+    expect(screen.getByText('/storyboard')).toBeTruthy()
+    expect(screen.getByText('/trailer')).toBeTruthy()
+
+    // Selecting another file clears the previous error and succeeds.
+    fireEvent.change(input, { target: { files: [new File(['valid'], 'fresh.md')] } })
+    expect(await screen.findByText('Saved /fresh-skill')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('shows a highlighted duplicate-name alert with YAML rename guidance while keeping existing cards visible', async () => {
+    const upload = vi.fn().mockRejectedValue(
+      new DvApiError(409, 'A skill already uses this name; choose a different name', 'skill_exists'),
+    )
+    render(<SkillsPage list={() => Promise.resolve([])} listMine={() => Promise.resolve(SKILLS)} upload={upload} use={vi.fn()} />)
+    await screen.findByText('/storyboard')
+    const input = screen.getByLabelText<HTMLInputElement>('Upload skill file')
+    fireEvent.change(input, { target: { files: [new File(['duplicate'], 'skill.md')] } })
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.getAttribute('data-dv-skill-upload-error')).toBe('duplicate')
+    expect(within(alert).getByText('Skill upload failed').tagName).toBe('STRONG')
+    expect(alert.textContent).toContain('already uses this name')
+    expect(alert.textContent).toContain('Change the name field in the YAML header to an unused skill name, then retry the upload.')
+    expect(alert.querySelector('details')).toBeNull()
+    expect(screen.getByText('/storyboard')).toBeTruthy()
+    expect(input.disabled).toBe(false)
+  })
+
+  it('uploads a multi-file selection and lists the saved skills under their skill plugin in Your skills', async () => {
+    const skills = SKILLS.map(skill => ({ ...skill, plugin: 'trailer' }))
+    const listMine = vi.fn().mockResolvedValueOnce([]).mockResolvedValue(skills)
+    const importSkills = vi.fn().mockResolvedValue({ plugin: 'trailer', skills })
+    const upload = vi.fn()
+    render(<SkillsPage list={() => Promise.resolve(SKILLS)} listMine={listMine}
+      upload={upload} importSkills={importSkills} use={vi.fn()} />)
+    const files = [new File(['first'], 'trailer.md'), new File(['second'], 'storyboard.md')]
+    const input = screen.getByLabelText<HTMLInputElement>('Upload skill file')
+    expect(input.multiple).toBe(true)
+    fireEvent.change(input, { target: { files } })
+    expect(await screen.findByText('Registered skill plugin trailer (2 skills)')).toBeTruthy()
+    const heading = await screen.findByRole('heading', { name: 'Skill plugin · trailer' })
+    const group = heading.closest('section')!
+    expect(within(group).getByText('/trailer')).toBeTruthy()
+    expect(within(group).getByText('/storyboard')).toBeTruthy()
+    // The library's skills are not repeated under Built-in skills.
+    const builtIn = screen.getByRole('region', { name: 'Built-in skills' })
+    expect(within(builtIn).queryByText('/trailer')).toBeNull()
+    expect(importSkills).toHaveBeenCalledWith(files)
+    expect(upload).not.toHaveBeenCalled()
+  })
+
+  it('ignores empty or null file selections and tolerates unmount before an in-flight upload settles', async () => {
+    let resolveUpload!: (skill: { name: string; description: string; modelInvocable: boolean }) => void
+    const upload = vi.fn(() => new Promise<{ name: string; description: string; modelInvocable: boolean }>((resolve) => {
+      resolveUpload = resolve
+    }))
+    const { unmount } = render(
+      <SkillsPage list={() => Promise.resolve([])} listMine={() => Promise.resolve([])} upload={upload} use={vi.fn()} />,
+    )
+    const input = await screen.findByLabelText<HTMLInputElement>('Upload skill file')
+    fireEvent.change(input, { target: { files: [] } })
+    fireEvent.change(input, { target: { files: null } })
+    expect(upload).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { files: [new File(['md'], 'pending.md')] } })
+    expect(upload).toHaveBeenCalledTimes(1)
+    unmount()
+    resolveUpload({ name: 'late', description: 'Late', modelInvocable: true })
+    await Promise.resolve()
   })
 })

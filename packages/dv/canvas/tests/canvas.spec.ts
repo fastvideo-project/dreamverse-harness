@@ -18,7 +18,7 @@ import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import DvAssetPool from '@dv/asset-pool'
 import DvFfmpeg from '@dv/ffmpeg'
 import DvProject, { type OperationSpec, type ProjectId, type ProjectRecord } from '@dv/project'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chatProject, provideChatServices } from '../../project/tests/workspaces.ts'
 import DvCanvasNodes, { type NodeId } from '../src/index.ts'
 
@@ -80,7 +80,7 @@ async function start(): Promise<Fixture> {
   })
   ctx.effect(() => ctx.dvProject.registerComponent('demo'))
   ctx.effect(() => ctx.dvProject.registerOperation(MAKE))
-  ctx.effect(() => ctx.dvCanvasNodes.registerMaker({ operations: ['demo.make'], kind: 'demo', column: 1 }))
+  ctx.effect(() => ctx.dvCanvasNodes.registerMaker({ operations: ['demo.make'], kind: 'demo', column: 1, chooseCurrent: true }))
   const origin = { actor: 'user' as const, surface: 'canvas' as const, session: null, turn: null, tool_call: null, intent: 'make' }
   const project = await chatProject(ctx.dvProject, services, 'canvas', origin)
   let calls = 0
@@ -108,7 +108,7 @@ describe('dvCanvasNodes', () => {
     const canvas = (): ReturnType<Context['dvProject']['getState']>['components']['canvas'] => fixture.ctx.dvProject.getState(fixture.project).components.canvas
     expect(canvas().order).toEqual([first.id])
     expect(canvas().nodes[brandString<NodeId>(first.id)]).toEqual({
-      kind: 'demo', name: null, versions: [first.id, rerun.id], position: { x: 240, y: 0, width: null, height: null },
+      kind: 'demo', name: null, versions: [first.id, rerun.id], current: rerun.id, shown: rerun.id, position: { x: 240, y: 0, width: null, height: null },
     })
     expect(() => fixture.ctx.dvCanvasNodes.registerMaker({ operations: ['demo.make'], kind: 'other', column: 0 }))
       .toThrow('The canvas already has a node registration for demo.make.')
@@ -133,7 +133,7 @@ describe('dvCanvasNodes', () => {
     expect(position()).toEqual({ x: 600, y: 40, width: 320, height: 200 })
     const summary = await fixture.call('dv_proj_state', {})
     expect(summary.isError ? null : (summary.value as { canvas?: unknown }).canvas)
-      .toEqual([{ node: made.id, kind: 'demo', name: null, shown: made.id, x: 600, y: 40, width: 320, height: 200 }])
+      .toEqual([{ node: made.id, kind: 'demo', name: null, versions: [made.id], current: made.id, x: 600, y: 40, width: 320, height: 200 }])
     await fixture.ctx.dvProject.undo(fixture.project)
     expect(position()).toEqual({ x: 600, y: 40, width: null, height: null })
     await fixture.ctx.dvProject.undo(fixture.project)
@@ -236,16 +236,82 @@ describe('dvCanvasNodes', () => {
     expect(records()).toBe(before + 1)
   })
 
+  it('makes a finished version current with dv_canvas_node_current and no canvas open; undo restores the newest, and dv_proj_state lists it', async () => {
+    const fixture = await start()
+    const first = await fixture.make()
+    const rerun = await fixture.make(first)
+    const node = brandString<NodeId>(first.id)
+    const current = (): unknown => fixture.ctx.dvProject.getState(fixture.project).components.canvas.nodes[node]?.current
+    expect(current()).toBe(rerun.id)
+    const chosen = await fixture.call('dv_canvas_node_current', { node: first.id, version: first.id })
+    expect(chosen.isError ? '' : JSON.stringify(chosen.value)).toContain(`made ${first.id} the current version of node ${first.id}`)
+    expect(current()).toBe(first.id)
+    const summary = await fixture.call('dv_proj_state', {})
+    expect(summary.isError ? null : (summary.value as { canvas?: Array<{ current: unknown }> }).canvas?.[0]?.current).toBe(first.id)
+    await fixture.ctx.dvProject.undo(fixture.project)
+    expect(current()).toBe(rerun.id)
+  })
+
+  it('refuses an unknown node, a kind without the choice, a record that is no version of it, the current version, a choice while a version renders, and a version that failed or was cancelled, before any record', async () => {
+    const fixture = await start()
+    const { ctx, project } = fixture
+    const made = await fixture.make()
+    let release = (): void => {}
+    ctx.effect(() => ctx.dvProject.registerOperation({ ...MAKE, name: 'demo.fail', execute: () => Promise.reject(new Error('no model')) }))
+    ctx.effect(() => ctx.dvProject.registerOperation({
+      ...MAKE, name: 'demo.slow', execute: () => new Promise((resolve) => { release = () => { resolve({ outputs: [] }) } }),
+    }))
+    ctx.effect(() => ctx.dvCanvasNodes.registerMaker({ operations: ['demo.fail', 'demo.slow'], kind: 'demo', column: 1, chooseCurrent: true }))
+    const origin = { actor: 'user' as const, surface: 'canvas' as const, session: null, turn: null, tool_call: null, intent: 'make' }
+    await ctx.dvProject.run({ ...origin, project, operation: 'demo.fail', params: {}, inputs: [], based_on: made.id }).catch((refused: unknown) => {
+      // The failed run is the version under test; its error is the expected outcome.
+      void refused
+    })
+    const slow = ctx.dvProject.run({ ...origin, project, operation: 'demo.slow', params: {}, inputs: [], based_on: made.id })
+    const node = brandString<NodeId>(made.id)
+    const versions = (): readonly string[] => ctx.dvProject.getState(project).components.canvas.nodes[node]?.versions ?? []
+    await vi.waitFor(() => { expect(versions()).toHaveLength(3) })
+    const [, failed, running] = versions()
+    const other = await fixture.make()
+    const records = (): number => ctx.dvProject.listRecords(project).length
+    const before = records()
+    const choose = async (args: Record<string, unknown>): Promise<string> => failure(await fixture.call('dv_canvas_node_current', args))
+    expect(await choose({ node: 'n9', version: made.id })).toContain(`The canvas has no node n9. Its nodes are: ${made.id}, ${other.id}.`)
+    expect(await choose({ node: made.id, version: other.id })).toContain(`${other.id} is not a version of node ${made.id}; its versions are: ${versions().join(', ')}.`)
+    expect(await choose({ node: made.id, version: made.id })).toContain(`${made.id} is already the current version of node ${made.id}.`)
+    const stillRendering = `Version ${String(running)} of node ${made.id} is still rendering; choose the current version after it finishes.`
+    expect(await choose({ node: made.id, version: failed })).toContain(stillRendering)
+    release()
+    await slow
+    // The version that finished last is current, so the first one can be chosen again, and the failed one cannot.
+    expect(ctx.dvProject.getState(project).components.canvas.nodes[node]?.current).toBe(running)
+    expect(await choose({ node: made.id, version: failed })).toContain(`Version ${String(failed)} of node ${made.id} failed, so it cannot be current.`)
+    const spec = ctx.dvProject.listOperations().find(each => each.name === 'canvas.node_current')
+    const state = ctx.dvProject.getState(project)
+    const cancelled = { ...state, components: { ...state.components, proj: {
+      ...state.components.proj, records: state.components.proj.records.map(each => each.id === failed ? { ...each, status: 'cancelled' as const } : each),
+    } } }
+    const request = { ...{ project, operation: 'canvas.node_current', inputs: [] }, params: { node: made.id, version: failed } } as never
+    expect(() => spec?.precondition?.(request, cancelled)).toThrow(`Version ${String(failed)} of node ${made.id} was cancelled, so it cannot be current.`)
+    ctx.effect(() => ctx.dvProject.registerOperation({ ...MAKE, name: 'demo.album' }))
+    ctx.effect(() => ctx.dvCanvasNodes.registerMaker({ operations: ['demo.album'], kind: 'album', column: 2 }))
+    const album = (await ctx.dvProject.run({ ...origin, project, operation: 'demo.album', params: {}, inputs: [], based_on: null })).record as ProjectRecord
+    expect(await choose({ node: album.id, version: album.id })).toContain(`Node ${album.id} is of kind album, whose newest finished version is always current.`)
+    expect(records()).toBe(before + 1)
+  })
+
   it('removes canvas.node_position, canvas.node_remove, their tools and the slice when the plugin is disposed', async () => {
     const fixture = await start()
     expect(fixture.ctx.dvProject.listOperations().map(spec => spec.name)).toContain('canvas.node_position')
     expect(fixture.ctx.tools.get('dv_canvas_node_position')).toBeDefined()
     expect(fixture.ctx.tools.get('dv_canvas_node_remove')).toBeDefined()
+    expect(fixture.ctx.tools.get('dv_canvas_node_current')).toBeDefined()
     const entry = [...fixture.ctx.loader.entries()].find(candidate => candidate.options.name.endsWith('/dv-canvas.mjs'))
     await entry?.fiber?.dispose()
     expect(fixture.ctx.dvProject.listOperations().map(spec => spec.name)).not.toContain('canvas.node_position')
     expect(fixture.ctx.tools.get('dv_canvas_node_position')).toBeUndefined()
     expect(fixture.ctx.tools.get('dv_canvas_node_remove')).toBeUndefined()
+    expect(fixture.ctx.tools.get('dv_canvas_node_current')).toBeUndefined()
     expect(fixture.ctx.dvProject.getState(fixture.project).components).not.toHaveProperty('canvas')
   })
 })

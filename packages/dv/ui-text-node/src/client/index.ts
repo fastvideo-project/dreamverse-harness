@@ -1,6 +1,7 @@
 /**
  * Browser half of the text node: the canvas node type `text`, whose nodes the host makes from `textnode.write` records,
- * with its card and editor, the `@` mention kind `textnode`, and the History row of `textnode.` records.
+ * with its card and editor, the canvas menu entry of an empty text node, the `@` mention kind `textnode`, and the History
+ * row of `textnode.` records.
  *
  * @module @dv/ui-text-node/client
  */
@@ -11,15 +12,16 @@ import { extractMarkdownPlainText } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { HostObservable, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { citationUri, parsePromptCitations } from '@dv/project/grammar'
-import type { NodeType, TypeEntry } from '@dv/ui-canvas/contract'
+import type { NodeCreator, NodeType, TypeEntry } from '@dv/ui-canvas/contract'
 import type { ReferenceFaceInjected } from '@dv/ui-composer/contract'
 import { ReferenceFace } from '@dv/ui-composer/reference-face'
 import type { HistoryRow } from '@dv/ui-history/contract'
 import type { MentionKind } from '@dv/ui-kit/registries.ts'
+import type { WireState } from '@dv/ui-kit/types.ts'
 import { en, NS, zh } from './locales.ts'
 import { TEXT_CARD_SIZING, TextCard } from './TextCard.tsx'
 import { TextEditor } from './TextEditor.tsx'
-import { newestTexts, pathOf, reportedVersion, TEXT_KIND, NODE_KIND, withLabels } from './texts.ts'
+import { newestTexts, pathOf, reportedVersion, TEXT_KIND, NODE_KIND, textsOf, withLabels } from './texts.ts'
 
 const ID = '@dv/ui-text-node'
 
@@ -32,6 +34,36 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 // A read view chip carries its face in its context, so the face reads no open project and no project state.
 const NONE: HostObservable<null> = { getSnapshot: () => null, subscribe: () => () => {} }
+
+/**
+ * The first path of the form `<base>.md`, `<base>-2.md`, `<base>-3.md`, … that no text node of the state uses.
+ * @param state - the project state.
+ * @param base - the file name without its extension, in the interface language.
+ * @returns the path.
+ */
+export function untitledPath(state: WireState, base: string): string {
+  const texts = textsOf(state)
+  for (let n = 1; ; n++) {
+    const path = n === 1 ? `${base}.md` : `${base}-${String(n)}.md`
+    if (!(path in texts)) return path
+  }
+}
+
+/**
+ * The canvas menu entry of an empty text node: version 1 of a new path with an empty body, which the user writes in the
+ * node's editor.
+ * @param t - the dictionary of the namespace.
+ * @returns the creator.
+ */
+export const textCreator = (t: TranslateNS<typeof NS>): NodeCreator => ({
+  id: `${ID}:text`,
+  label: () => t('creator.text'),
+  order: 10,
+  request: (state) => {
+    const path = untitledPath(state, t('creator.untitled'))
+    return { operation: 'textnode.write', params: { path, body: '', base_version: 0 }, intent: `add the empty text node ${path}` }
+  },
+})
 
 /**
  * The canvas node type of text nodes: one node per path, whose versions are the `textnode.write` and `textnode.edit`
@@ -93,6 +125,7 @@ export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
   ctx.inject(['dvCanvas'], (scope) => {
     scope.effect(() => scope.dvCanvas.nodeTypes.register(textNodeType(t)), 'ui-text-node: node type')
+    scope.effect(() => scope.dvCanvas.creators.register(textCreator(t)), 'ui-text-node: node creator')
   })
   ctx.inject(['slots'], (scope) => {
     scope.effect(() => scope.slots.inject('dv.canvas.card', () => scope.slots.register({ name: 'dv.canvas.card', key: NODE_KIND, locale: NS }, TextCard)), 'ui-text-node: card')

@@ -2,11 +2,14 @@
  * The editor shell that a canvas node opens: a movable, resizable panel over a dimmed canvas. One position and size,
  * shared by every node, is kept in `localStorage` and fitted into the canvas when restored. The body is the entry of
  * the node's type in `dv.canvas.editor`; a type without an entry shows only the header. A node with several versions
- * shows a version strip above the body: selecting a version shows it in the editor, and the card keeps the newest. The
- * header shows the node's type and newest version above its title; a click on the title, or F2 on the canvas, turns the
- * title into the name field. The header's trash button removes the node from the canvas. A node whose type has `open`
- * has no editor body, so its editor is the name panel: a small fixed panel with the node's type, its name and a close
- * button, which closes when the name field does.
+ * shows a version strip between the header and the body, outside the body's scrolling: selecting a version shows it in
+ * the editor while the card keeps its version; for a type that chooses current versions, the current version is marked
+ * 当前 / Current, and 设为当前版本 / Set as current version, shown while the version on show has finished and is not
+ * current and no version renders, writes one `canvas.node_current` record. The editor opens at the version the card
+ * shows. The header shows the node's type and version count above its title; a click on the title, or F2 on the
+ * canvas, turns the title into the name field. The header's trash button removes the node from the canvas. A node
+ * whose type has `open` has no editor body, so its editor is the name panel: a small fixed panel with the node's type,
+ * its name and a close button, which closes when the name field does.
  */
 import { useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
@@ -17,7 +20,7 @@ import type { VersionKind } from '@dv/ui-kit/registries.ts'
 import type { WireOperation, WireState } from '@dv/ui-kit/types.ts'
 import { readStored, writeStored } from '@dv/ui-kit/storage.ts'
 import { AssetPicker } from './AssetPicker.tsx'
-import type { CardHost, EditorHost, NodeAction, NodeHost, NodeView } from './contract/index.ts'
+import type { CardHost, EditorHost, NodeAction, NodeHost, NodeView, StagedInput } from './contract/index.ts'
 import { previewOf } from './graph.ts'
 import type { CanvasNode } from './graph.ts'
 import type { CanvasTranslate } from './NodeCard.tsx'
@@ -42,6 +45,8 @@ export interface NodeEditorProps extends PropsRenderFactories {
   view: NodeView
   /** The node at one of its versions, for the version strip. */
   viewAt: (record: string) => NodeView
+  /** The inputs that links staged for the node's next call; the body of the newest version receives them. */
+  staged: readonly StagedInput[]
   state: WireState
   operations: readonly WireOperation[]
   /** The registered version kinds, whose items the picker lists when a body asks for them. */
@@ -57,6 +62,8 @@ export interface NodeEditorProps extends PropsRenderFactories {
   onAcceptStale: (record: string) => void
   /** Remove the node from the canvas, after the user confirms. */
   onRemove: () => void
+  /** Make one finished version of the node its current version; resolves once the write is recorded or refused. */
+  onSetCurrent: (version: string) => Promise<void>
   /** The name field that replaces the title while the node is renamed in the editor; null for none. */
   rename: Omit<InlineRenameProps, 'value'> | null
   /** Turn the title into the name field. */
@@ -414,11 +421,13 @@ function NamePanel({ node, view, t, area, rename, onRename, onClose, zoomRef }: 
 function EditorPanel(props: NodeEditorProps): ReactNode {
   const { node, t, onClose } = props
   const [chosen, setChosen] = useState(node.record.id)
-  // A version that leaves the node, such as after an undo, gives way to the newest.
+  // A version that leaves the node, such as after an undo, gives way to the version the card shows.
   const version = node.versions.includes(chosen) ? chosen : node.record.id
   const view = version === node.record.id ? props.view : props.viewAt(version)
   const title = view.title
-  const type = `${node.nodeType.label()} · ${t('node.version', { n: String(node.versions.length) })}`
+  // The version count shows once the node has more than one version, as on the card.
+  const count = node.versions.length
+  const type = count > 1 ? `${node.nodeType.label()} · ${t('node.version', { n: String(count) })}` : node.nodeType.label()
   const staleRecord = view.flags.stale ? view.record : null
   const placement = useEditorPlacement(props.area)
   const [picking, setPicking] = useState<Picking | null>(null)
@@ -483,6 +492,17 @@ function EditorPanel(props: NodeEditorProps): ReactNode {
           </button>
         </div>
       </header>
+      {/* The version strip stays above the scrolling body, so every version shows however far the body scrolls. */}
+      {node.versions.length > 1
+        ? (
+          <div style={{ flex: 'none', padding: '12px 16px', borderBottom: '1px solid var(--dv-line)' }}>
+            <VersionStrip
+              node={node} version={version} viewAt={props.viewAt} state={props.state} t={t} onChoose={setChosen}
+              onSetCurrent={props.onSetCurrent} renderFactorySlot={props.renderFactorySlot}
+            />
+          </div>
+        )
+        : null}
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: 16 }}>
         {staleRecord !== null
           ? (
@@ -494,16 +514,10 @@ function EditorPanel(props: NodeEditorProps): ReactNode {
             </p>
           )
           : null}
-        {node.versions.length > 1
-          ? (
-            <VersionStrip
-              node={node} version={version} viewAt={props.viewAt} state={props.state} t={t} onChoose={setChosen}
-              renderFactorySlot={props.renderFactorySlot}
-            />
-          )
-          : null}
         {/* Each version mounts its own body, so a draft of one version never carries over to another. */}
-        <div key={version}>{props.renderSlot('dv.canvas.editor', { node: view, state: props.state, operations: props.operations, host }, { entryKey: node.type })}</div>
+        <div key={version}>{props.renderSlot('dv.canvas.editor', {
+          node: view, state: props.state, operations: props.operations, host, staged: version === node.record.id ? props.staged : [],
+        }, { entryKey: node.type })}</div>
       </div>
       {picking === null
         ? null
@@ -538,22 +552,37 @@ interface VersionStripProps extends PropsRenderFactories {
   state: WireState
   t: CanvasTranslate
   onChoose: (record: string) => void
+  onSetCurrent: (record: string) => Promise<void>
 }
 
 /**
- * The versions of a node as thumbnails in time order, the one on show outlined, and which version the editor shows.
- * @param props - the node, the version on show, the version views, the state for the thumbnails, and the choice.
+ * The versions of a node as thumbnails in time order, the one on show outlined, which version the editor shows, and,
+ * for a type that chooses current versions, the current one marked 当前 / Current and 设为当前版本 / Set as current
+ * version while the version on show has finished, is not current, and no version renders.
+ * @param props - the node, the version on show, the version views, the state for the thumbnails, the choice, and the
+ *   choice of the current version.
  * @returns the element.
  */
-function VersionStrip({ node, version, viewAt, state, t, onChoose, renderFactorySlot }: VersionStripProps): ReactNode {
+function VersionStrip({ node, version, viewAt, state, t, onChoose, onSetCurrent, renderFactorySlot }: VersionStripProps): ReactNode {
   const index = node.versions.indexOf(version)
+  // Set from a click of Set as current version until its write is recorded or refused, so a double click sends one.
+  const [setting, setSetting] = useState(false)
+  // Only a type that chooses current versions marks one and offers the choice, and not while a version renders, which
+  // `canvas.node_current` refuses so that a version finishing later stays current.
+  const chooses = node.nodeType.choosesCurrent === true
+  const current = chooses ? node.node.current : null
+  const shown = version === node.record.id ? node : viewAt(version)
+  const rendering = node.versions.some((record) => {
+    const status = state.components.proj.records.find(each => each.id === record)?.status
+    return status === 'pending' || status === 'running'
+  })
   const thumb: CSSProperties = {
     position: 'relative', flex: 'none', width: 56, height: 40, padding: 0, borderRadius: 'var(--dv-radius-sm)', overflow: 'hidden',
     display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--dv-surface-3)', color: 'var(--dv-text-2)',
     border: 'none', cursor: 'pointer', fontFamily: 'var(--dv-font-mono)', fontSize: 12,
   }
   return (
-    <div data-testid="dv-canvas-version-strip" style={{ margin: '0 0 12px' }}>
+    <div data-testid="dv-canvas-version-strip">
       <span style={{ display: 'block', fontSize: 12, lineHeight: '16px', fontWeight: 500, color: 'var(--dv-text-2)', margin: '0 0 6px' }}>{t('editor.versions')}</span>
       <div role="listbox" aria-label={t('editor.versions')} style={{ display: 'flex', gap: 6, overflowX: 'auto' }}>
         {node.versions.map((record, at) => {
@@ -568,13 +597,39 @@ function VersionStrip({ node, version, viewAt, state, t, onChoose, renderFactory
               onClick={() => { onChoose(record) }}
             >
               {asset === undefined ? label : renderFactorySlot('dv.media', { asset, purpose: 'thumb' })}
+              {record === current
+                ? (
+                  <span
+                    data-version-current="" style={{
+                      position: 'absolute', left: 2, bottom: 2, padding: '0 4px', borderRadius: 'var(--dv-radius-sm)',
+                      background: 'var(--dv-surface-1)', color: 'var(--dv-accent-text)', fontFamily: 'var(--dv-font-sans)', fontSize: 10, lineHeight: '14px',
+                    }}
+                  >
+                    {t('editor.current')}
+                  </span>
+                )
+                : null}
             </button>
           )
         })}
       </div>
-      <span style={{ display: 'block', marginTop: 6, fontSize: 12, lineHeight: '16px', color: 'var(--dv-text-2)' }}>
-        {t('editor.versionOf', { i: String(index + 1), n: String(node.versions.length) })}
-      </span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, fontSize: 12, lineHeight: '16px', color: 'var(--dv-text-2)' }}>
+        <span>{t('editor.versionOf', { i: String(index + 1), n: String(node.versions.length) })}</span>
+        {chooses && !rendering && version !== current && shown.record.status === 'done'
+          ? (
+            <button
+              type="button" className="dv-canvas-btn" title={t('editor.setCurrentHint')} disabled={setting}
+              onClick={() => {
+                setSetting(true)
+                void onSetCurrent(version).finally(() => { setSetting(false) })
+              }}
+              style={{ ...secondaryButton, height: 24, padding: '0 8px', fontSize: 12 }}
+            >
+              {t('editor.setCurrent')}
+            </button>
+          )
+          : null}
+      </div>
     </div>
   )
 }

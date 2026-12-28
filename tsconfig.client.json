@@ -18,6 +18,7 @@
     // Source-subpath test imports can arrive through workspace links whose
     // realpath semantics vary by host. Load package CSS declarations directly.
     "packages/client/*/src/css-modules.d.ts",
+    "packages/api/authorization-controller/src/css-modules.d.ts",
     "packages/client/*/tests/**/*.ts",
     "packages/client/*/tests/**/*.tsx",
     "benchmarks/**/*.client.ts",
@@ -71,6 +72,7 @@
     { "path": "./packages/typert/registry" },
     { "path": "./packages/api/gateway/tsconfig.client.json" },
     { "path": "./packages/api/session-controller/tsconfig.client.json" },
+    { "path": "./packages/api/authorization-controller/tsconfig.client.json" },
     { "path": "./packages/api/workspace-controller/tsconfig.client.json" },
     { "path": "./packages/api/remotes/tsconfig.client.json" },
     { "path": "./packages/extensions/cordis-client-runner" },
@@ -157,6 +159,7 @@
     { "path": "./packages/dv/ui-minimax-skills" },
     { "path": "./packages/dv/ui-composer" },
     { "path": "./packages/dv/ui-openrouter" },
+    { "path": "./packages/dv/ui-comfyui" },
     { "path": "./packages/dv/ui-character" },
     { "path": "./packages/dv/ui-location" },
     { "path": "./packages/dv/ui-style" },
