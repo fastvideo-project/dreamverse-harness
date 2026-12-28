@@ -1,14 +1,14 @@
 /**
  * Disk-backed store and authenticated HTTP routes for user-uploaded skills. Validates Markdown and ZIP bundles before
- * atomic directory publication, groups multi-skill imports as plugins under `.plugins/`, and removes saved skills and
- * empty plugin groups safely.
+ * atomic directory publication, groups multi-skill imports as plugins under `.plugins/`, reads and edits one saved
+ * skill's SKILL.md for the Skills page's editor, and removes saved skills and empty plugin groups safely.
  *
  * @module @dv/user-skills/store
  */
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { unzipSync } from 'fflate'
-import { parse } from 'yaml'
+import { parse, stringify } from 'yaml'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 
 /** Resource limits applied before archive extraction and installation. */
@@ -28,6 +28,18 @@ export interface SavedSkill {
   modelInvocable: boolean
   /** Plugin name for a skill imported as part of a group. */
   plugin?: string
+}
+
+/** The fields of a skill written or edited on the Skills page. */
+export interface SkillText {
+  name: string
+  description: string
+  instructions: string
+}
+
+/** A saved skill as the editor reads it: its fields and the path of its SKILL.md on the harness machine. */
+export interface SavedSkillText extends SkillText {
+  path: string
 }
 
 /** Result of importing a skill selection. */
@@ -70,8 +82,8 @@ function invalid(message: string): never {
   throw new UserSkillError(400, message, 'invalid_skill')
 }
 
-/** Validate SKILL.md: UTF-8, YAML frontmatter, name, description, invocation flags, and nonempty instructions. */
-function metadata(bytes: Uint8Array): SavedSkill {
+/** The YAML frontmatter fields and the instruction body of SKILL.md. */
+function split(bytes: Uint8Array): { fields: Record<string, unknown>; body: string } {
   let text: string
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
   catch { return invalid('SKILL.md must be UTF-8 text') }
@@ -83,7 +95,17 @@ function metadata(bytes: Uint8Array): SavedSkill {
   try { data = parse(frontmatter) }
   catch { return invalid('SKILL.md has invalid YAML frontmatter') }
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return invalid('Skill metadata must be a YAML object')
-  const fields = data as Record<string, unknown>
+  return { fields: data as Record<string, unknown>, body }
+}
+
+/** SKILL.md text from frontmatter fields and an instruction body. */
+function compose(fields: Record<string, unknown>, instructions: string): Uint8Array {
+  return new TextEncoder().encode(`---\n${stringify(fields)}---\n${instructions.trim()}\n`)
+}
+
+/** Validate SKILL.md: UTF-8, YAML frontmatter, name, description, invocation flags, and nonempty instructions. */
+function metadata(bytes: Uint8Array): SavedSkill {
+  const { fields, body } = split(bytes)
   if (typeof fields['name'] !== 'string' || !SKILL_NAME.test(fields['name']) || fields['name'].length > 100) {
     return invalid('Skill name must use lowercase letters, numbers and hyphens (up to 100 characters)')
   }
@@ -278,6 +300,53 @@ export class UserSkillStore {
     })
   }
 
+  /** Save a new skill written on the Skills page as its SKILL.md, through the same checks as an upload.
+   * @param text - the name, description and instructions.
+   * @returns saved metadata.
+   * @throws UserSkillError for invalid fields or a name that is already used.
+   */
+  create(text: SkillText): Promise<SavedSkill> {
+    return this.install('SKILL.md', compose({ name: text.name, description: text.description }, text.instructions))
+  }
+
+  /** Read the editable fields of one saved skill, standalone or a member of a plugin.
+   * @param name - the skill name.
+   * @returns its name, description, instructions, and the path of its SKILL.md.
+   * @throws UserSkillError `404 skill_not_found` when the library has no such skill.
+   */
+  read(name: string): Promise<SavedSkillText> {
+    return this.commit(async () => {
+      const { path } = await this.skillFile(name)
+      const { fields, body } = split(await readFile(path))
+      const description = typeof fields['description'] === 'string' ? fields['description'].trim() : ''
+      return { name, description, instructions: body.trim(), path }
+    })
+  }
+
+  /** Replace the description and instructions of one saved skill. The name stays, because it is the folder name and the
+   * `/name` command; the other frontmatter keys and the bundle's other files are kept, and SKILL.md is replaced in one
+   * rename.
+   * @param text - the skill name, and its new description and instructions.
+   * @returns saved metadata.
+   * @throws UserSkillError `404 skill_not_found` for an unknown skill, `400 invalid_skill` for invalid fields.
+   */
+  update(text: SkillText): Promise<SavedSkill> {
+    return this.commit(async () => {
+      const { path, plugin } = await this.skillFile(text.name)
+      const { fields } = split(await readFile(path))
+      const bytes = compose({ ...fields, name: text.name, description: text.description }, text.instructions)
+      if (bytes.length > this.limits.uploadBytes) return invalid('Skill instructions are too large')
+      const skill = metadata(bytes)
+      const temporary = `${path}.${String(process.pid)}.${String(Date.now())}.tmp`
+      try {
+        await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 })
+        await rename(temporary, path)
+      } finally { await rm(temporary, { force: true }) }
+      this.hooks.onChanged?.(plugin)
+      return skill
+    })
+  }
+
   /** Remove a saved skill and its resources; removes and unmounts its plugin when its last member is deleted.
    * @param name - name from the user library.
    * @returns the removed skill name.
@@ -308,6 +377,19 @@ export class UserSkillStore {
       }
       return { name }
     })
+  }
+
+  /**
+   * The SKILL.md path of one saved skill and the plugin it belongs to; refuses names that are not skill names, so no
+   * path leaves the library.
+   */
+  private async skillFile(name: string): Promise<{ path: string; plugin: string | undefined }> {
+    const missing = new UserSkillError(404, 'Saved skill not found', 'skill_not_found')
+    if (!SKILL_NAME.test(name) || name.length > 100) throw missing
+    const skill = (await this.readLibrary()).find(entry => entry.name === name)
+    if (skill === undefined) throw missing
+    const parent = skill.plugin === undefined ? this.directory : join(this.pluginsDirectory, skill.plugin)
+    return { path: join(parent, name, 'SKILL.md'), plugin: skill.plugin }
   }
 
   private commit<T>(run: () => Promise<T>): Promise<T> {
@@ -360,6 +442,9 @@ export class UserSkillStore {
 /** Authenticated HTTP route paths served by `@dv/user-skills`. */
 export const USER_SKILL_ROUTES = {
   list: '/api/dv/skills',
+  read: '/api/dv/skills/read',
+  create: '/api/dv/skills/create',
+  update: '/api/dv/skills/update',
   upload: '/api/dv/skills/upload',
   import: '/api/dv/skills/import',
   delete: '/api/dv/skills/delete',
@@ -406,6 +491,17 @@ async function uploadBody(request: Request, limit: number): Promise<Uint8Array> 
   return bytes
 }
 
+/** The `{name, description, instructions}` JSON body of a create or update request; missing fields are empty. */
+async function skillText(request: Request): Promise<SkillText> {
+  let body: unknown
+  try { body = await request.json() }
+  catch { return invalid('Send the skill name, description and instructions') }
+  if (typeof body !== 'object' || body === null) return invalid('Send the skill name, description and instructions')
+  const fields = body as Record<string, unknown>
+  const text = (key: string): string => (typeof fields[key] === 'string' ? fields[key] : '')
+  return { name: text('name'), description: text('description'), instructions: text('instructions') }
+}
+
 /** @param store - persistent library.
  * @returns authenticated Connection routes; streaming bounds uploads before buffering their contents.
  */
@@ -413,6 +509,15 @@ export function userSkillRoutes(store: UserSkillStore): ConnectionFetchRoute[] {
   return [{
     path: USER_SKILL_ROUTES.list, methods: ['GET'], requestBody: 'buffered',
     fetch: () => answer(() => store.list()),
+  }, {
+    path: USER_SKILL_ROUTES.read, methods: ['GET'], requestBody: 'buffered',
+    fetch: request => answer(() => store.read(new URL(request.url).searchParams.get('name') ?? '')),
+  }, {
+    path: USER_SKILL_ROUTES.create, methods: ['POST'], requestBody: 'buffered',
+    fetch: request => answer(async () => store.create(await skillText(request))),
+  }, {
+    path: USER_SKILL_ROUTES.update, methods: ['POST'], requestBody: 'buffered',
+    fetch: request => answer(async () => store.update(await skillText(request))),
   }, {
     path: USER_SKILL_ROUTES.delete, methods: ['POST'], requestBody: 'buffered',
     fetch: request => answer(() => store.remove(new URL(request.url).searchParams.get('name') ?? '')),

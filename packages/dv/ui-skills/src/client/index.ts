@@ -17,13 +17,16 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { DvApiError, DvClient } from '@dv/ui-kit/api.ts'
 import { dispatchCompose } from '@dv/ui-kit/compose.ts'
 import { pickText } from '@dv/ui-kit/locale.ts'
 import { SkillsLauncher, SkillsPage, SkillsPanelIcon, type SkillsInjected } from './SkillsPage.tsx'
-import { UserSkillsClient } from './user-skills.ts'
+import { UserSkillsClient, type UserSkillText } from './user-skills.ts'
 
 export { SkillsPage, type SkillsInjected } from './SkillsPage.tsx'
-export { UserSkillsClient, type UserSkillEntry, type UserSkillImport } from './user-skills.ts'
+export {
+  UserSkillsClient, type SavedUserSkillText, type UserSkillEntry, type UserSkillImport, type UserSkillText,
+} from './user-skills.ts'
 
 /** The id shared by the sidebar entry and the main panel it opens; Plugins (order 0) stays above it. */
 export const SKILLS_PANEL_ID = 'skills' as MainPanelId
@@ -63,12 +66,28 @@ export function apply(ctx: ClientContext): void {
   // The launching composer's session, valid until the next navigation aborts its signal.
   let source: { sessionId: SessionId; signal: AbortSignal } | undefined
   const userSkills = new UserSkillsClient()
+  const api = new DvClient()
+  // A built-in skill is read from the catalog view of the chat the list comes from, so it is the skill the agent would load;
+  // a skill that left the catalog since the list read is null.
+  const readBuiltIn = async (name: string) => {
+    const sessionId = catalogSession(ctx)
+    if (sessionId === undefined) return null
+    try { return await api.readBuiltInSkill(sessionId, name) }
+    catch (error) {
+      if (error instanceof DvApiError && error.code === 'skill_not_found') return null
+      throw error
+    }
+  }
   const injected: SkillsInjected = {
     list,
     listMine: () => userSkills.list(),
     upload: (file: File) => userSkills.upload(file),
     importSkills: (files: readonly File[]) => userSkills.importSkills(files),
+    read: (name: string) => userSkills.read(name),
+    create: (text: UserSkillText) => userSkills.create(text),
+    update: (text: UserSkillText) => userSkills.update(text),
     remove: (name: string) => userSkills.remove(name),
+    readBuiltIn,
     use: (name) => {
       // The launcher belongs to a session-scoped composer, which need not be the right panel.
       const sessionId = source !== undefined && !source.signal.aborted ? source.sessionId : ctx.sidebarRight.mounted.getSnapshot()

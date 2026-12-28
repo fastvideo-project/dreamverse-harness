@@ -45,6 +45,9 @@ kind: "package-reference"
 | `/api/dv/skills` | GET | 无 | 按名称排序的 `SavedSkill[]`，分组技能附带 `plugin` 字段 |
 | `/api/dv/skills/upload?filename=...` | POST | Markdown 或单技能 ZIP 原始请求体 | `SavedSkill` |
 | `/api/dv/skills/import` | POST | 带 `?filename=...` 的原始文件或 multipart `file` 字段 | `SkillImport`（`{skills, plugin?}`） |
+| `/api/dv/skills/read?name=...` | GET | 查询参数 `name` | `SavedSkillText`（`{name, description, instructions, path}`，`path` 是该技能的 SKILL.md，位于独立技能目录或其插件目录中） |
+| `/api/dv/skills/create` | POST | JSON `{name, description, instructions}` | `SavedSkill`；写成 SKILL.md，并按上传的规则校验 |
+| `/api/dv/skills/update` | POST | JSON `{name, description, instructions}` | `SavedSkill`；以一次 SKILL.md 重命名替换描述和指令，保留名称、其他 frontmatter 键和其他包内文件，并刷新该技能的提供者 |
 | `/api/dv/skills/delete?name=...` | POST | 查询参数 `name` | `{name}` |
 
 所有上传在原子发布前都会校验 UTF-8 文本、YAML 头部（`name`、`description` 和调用标记）、非空指令、安全归档路径与解压上限。多技能导入会将全部成员放入 `.plugins/<首个技能名>/` 并立即挂载 `FileSystemSkillProvider`；删除插件的最后一个成员时会移除插件目录并卸载其提供方。重名返回 `409 skill_exists`，无效技能返回 `400 invalid_skill`，删除不存在的技能返回 `404 skill_not_found`。
@@ -66,7 +69,7 @@ kind: "package-reference"
 <a id="further-exploration"></a>
 ## 进一步阅读
 
-- [`@dv/ui-skills`](../ui-skills/README.zh.md)：列出、上传、导入与删除用户技能的技能页面。
+- [`@dv/ui-skills`](../ui-skills/README.zh.md)：列出、上传、导入、新建、编辑与删除用户技能的技能页面。
 - [`@dv/bundle`](../../bundle/dv/README.zh.md)：将 `dv-user-skills` 接入 DreamVerse 预设配置。
 
 -----

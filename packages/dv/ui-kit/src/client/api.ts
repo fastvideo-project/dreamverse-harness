@@ -147,9 +147,26 @@ function isProjectSummary(value: unknown): value is WireProjectSummary {
     && isStringOrNull(fields['edited_at'])
 }
 
+/** A built-in skill as the Skills page shows it read-only: its fields and the path of its SKILL.md. */
+export interface BuiltInSkillText {
+  name: string
+  description: string
+  instructions: string
+  /** The SKILL.md path on the harness machine; '' for a skill no file defines. */
+  path: string
+}
+
 /** Every `/api/dv` call of the browser: projects, project state, operations, task labels, history, undo and redo, and asset imports. */
 export class DvClient {
   constructor(private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init)) {}
+
+  /** @param session - the chat whose skill catalog to read.
+   * @param name - a built-in skill's `/name`.
+   * @returns its name, description, instructions, and SKILL.md path ('' for a skill no file defines).
+   */
+  readBuiltInSkill(session: string, name: string): Promise<BuiltInSkillText> {
+    return this.get('/api/dv/skills/built-in', { session, name })
+  }
 
   /**
    * @param signal - cancels the request.

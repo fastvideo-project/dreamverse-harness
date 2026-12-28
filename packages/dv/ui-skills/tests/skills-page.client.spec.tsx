@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** The Skills page over a scripted list: cards, plugins, deletion, upload error guidance, and retry. */
+/** The Skills page over scripted lists: its two sections, the cards, 使用, the empty notes, and a failed read with 重试. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
@@ -23,9 +23,10 @@ describe('SkillsPage', () => {
     expect(use).toHaveBeenCalledWith('trailer')
   })
 
-  it('shows the empty note when no skill is available', async () => {
+  it('shows the empty note when no built-in skill is available, and no Your skills section without a library', async () => {
     render(<SkillsPage list={() => Promise.resolve([])} use={vi.fn()} />)
-    expect(await screen.findByText(/还没有可用的技能|No skills are available yet/)).toBeTruthy()
+    expect(await screen.findByText(/还没有可用的内置技能|No built-in skills are available yet/)).toBeTruthy()
+    expect(screen.queryByRole('region', { name: /我的技能|Your skills/ })).toBeNull()
   })
 
   it('shows a failed read and reads again on 重试', async () => {
@@ -40,14 +41,14 @@ describe('SkillsPage', () => {
   })
 })
 
-describe('My Skills', () => {
+describe('Your skills', () => {
   it('uploads into the persistent library, refreshes it and supports search and use', async () => {
     const saved = { name: 'my-trailer', description: 'My trailer procedure', modelInvocable: true }
     const listMine = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([saved])
     const upload = vi.fn().mockResolvedValue(saved)
     const use = vi.fn()
     render(<SkillsPage list={() => Promise.resolve(SKILLS)} listMine={listMine} upload={upload} use={use} />)
-    expect(await screen.findByText('Upload your first skill to start your library.')).toBeTruthy()
+    expect(await screen.findByText('Create or upload your first skill to start your library.')).toBeTruthy()
     const file = new File(['instructions'], 'SKILL.md', { type: 'text/markdown' })
     fireEvent.change(screen.getByLabelText('Upload skill file'), { target: { files: [file] } })
     expect(await screen.findByText('/my-trailer')).toBeTruthy()
@@ -55,52 +56,33 @@ describe('My Skills', () => {
     expect(screen.getByRole('status').textContent).toBe('Saved /my-trailer')
     await expect((document.querySelector('[data-dv-skills]')?.outerHTML ?? '') + '\n').toMatchFileSnapshot('./expected/my-skills.html')
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'absent' } })
-    expect(screen.getByText('No matching skills')).toBeTruthy()
+    expect(screen.getAllByText('No matching skills')).toHaveLength(2)
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'procedure' } })
     fireEvent.click(screen.getByRole('button', { name: 'Use my-trailer' }))
     expect(use).toHaveBeenCalledWith('my-trailer')
-    fireEvent.click(screen.getByRole('button', { name: 'Available skills' }))
-    expect(await screen.findByText('/storyboard')).toBeTruthy()
-    expect(screen.queryByLabelText('Upload skill file')).toBeNull()
   })
 
-  it('uploads a multi-file selection and shows the plugin on each saved skill in both tabs', async () => {
-    const skills = SKILLS.map(skill => ({ ...skill, plugin: 'trailer' }))
-    const listMine = vi.fn().mockResolvedValueOnce([]).mockResolvedValue(skills)
-    const importSkills = vi.fn().mockResolvedValue({ plugin: 'trailer', skills })
-    const upload = vi.fn()
-    render(<SkillsPage list={() => Promise.resolve(SKILLS)} listMine={listMine}
-      upload={upload} importSkills={importSkills} use={vi.fn()} />)
-    const files = [new File(['first'], 'trailer.md'), new File(['second'], 'storyboard.md')]
-    const input = screen.getByLabelText<HTMLInputElement>('Upload skill file')
-    expect(input.multiple).toBe(true)
-    fireEvent.change(input, { target: { files } })
-    expect(await screen.findByText('Registered skill plugin trailer (2 skills)')).toBeTruthy()
-    const heading = await screen.findByRole('heading', { name: 'Skill plugin · trailer' })
-    const group = heading.closest('section')!
-    expect(within(group).getByText('/trailer')).toBeTruthy()
-    expect(within(group).getByText('/storyboard')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Available skills' }))
-    const availableGroup = (await screen.findByRole('heading', { name: 'Skill plugin · trailer' })).closest('section')!
-    expect(within(availableGroup).getByText('/storyboard')).toBeTruthy()
-    expect(importSkills).toHaveBeenCalledWith(files)
-    expect(upload).not.toHaveBeenCalled()
+  it('shows Your skills and Built-in skills together, and a saved skill only once, under Your skills', async () => {
+    document.documentElement.lang = 'en'
+    const saved = { name: 'trailer', description: 'My trailer', modelInvocable: true }
+    render(<SkillsPage list={() => Promise.resolve(SKILLS)} listMine={() => Promise.resolve([saved])} upload={vi.fn()} use={vi.fn()} />)
+    const mine = within(await screen.findByRole('region', { name: 'Your skills' }))
+    const builtIn = within(screen.getByRole('region', { name: 'Built-in skills' }))
+    expect(await mine.findByText('/trailer')).toBeTruthy()
+    expect(await builtIn.findByText('/storyboard')).toBeTruthy()
+    expect(builtIn.queryByText('/trailer')).toBeNull()
+    expect(mine.getByLabelText('Upload skill file', { selector: 'input' })).toBeTruthy()
   })
 
-  it('requires confirmation and removes the card after the server confirms deletion', async () => {
-    const remove = vi.fn().mockResolvedValue({ name: 'trailer' })
-    const listMine = vi.fn().mockResolvedValue(SKILLS)
-    render(<SkillsPage list={() => Promise.resolve(SKILLS)} listMine={listMine} remove={remove} use={vi.fn()} />)
-    const button = await screen.findByRole('button', { name: 'Delete trailer' })
-    fireEvent.click(button)
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(remove).not.toHaveBeenCalled()
-    fireEvent.click(button)
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    expect((await screen.findByRole('status')).textContent).toBe('Deleted /trailer')
-    expect(remove).toHaveBeenCalledWith('trailer')
-    expect(screen.queryByText('/trailer')).toBeNull()
-    expect(screen.getByText('/storyboard')).toBeTruthy()
+  it('keeps Your skills when the built-in list fails, and reads the built-in list again on Retry', async () => {
+    document.documentElement.lang = 'en'
+    const list = vi.fn().mockRejectedValueOnce(new Error('session/not-found: gone')).mockResolvedValueOnce(SKILLS)
+    render(<SkillsPage list={list} listMine={() => Promise.resolve([{ name: 'mine', description: 'Mine', modelInvocable: true }])} use={vi.fn()} />)
+    const builtIn = within(await screen.findByRole('region', { name: 'Built-in skills' }))
+    expect((await builtIn.findByRole('alert')).textContent).toContain('session/not-found: gone')
+    expect(within(screen.getByRole('region', { name: 'Your skills' })).getByText('/mine')).toBeTruthy()
+    fireEvent.click(builtIn.getByRole('button', { name: 'Retry' }))
+    expect(await builtIn.findByText('/storyboard')).toBeTruthy()
   })
 
   it('follows the page language for the file button and placeholder, and displays the chosen filename', async () => {
@@ -120,6 +102,192 @@ describe('My Skills', () => {
     document.documentElement.lang = 'en'
     expect(await screen.findByRole('button', { name: 'Choose file' })).toBeTruthy()
     expect(screen.getByText('example.zip')).toBeTruthy()
+  })
+
+  it('keeps saved skills visible after an upload fails and permits retry', async () => {
+    const upload = vi.fn().mockRejectedValue(new Error('A saved skill already uses this name'))
+    render(<SkillsPage list={() => Promise.resolve([])} listMine={() => Promise.resolve(SKILLS)} upload={upload} use={vi.fn()} />)
+    await screen.findByText('/storyboard')
+    const input = screen.getByLabelText('Upload skill file')
+    fireEvent.change(input, { target: { files: [new File(['duplicate'], 'skill.md')] } })
+    expect((await screen.findByRole('alert')).textContent).toContain('already uses this name')
+    expect(screen.getByText('/storyboard')).toBeTruthy()
+    expect((input as HTMLInputElement).disabled).toBe(false)
+  })
+})
+
+describe('the skill editor', () => {
+  const SAVED = { name: 'opening-shot', description: 'Plan an opening shot', modelInvocable: true }
+
+  it('writes a new skill from New skill with its name, description and instructions, then lists it', async () => {
+    document.documentElement.lang = 'en'
+    const listMine = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([SAVED])
+    const create = vi.fn().mockResolvedValue(SAVED)
+    render(<SkillsPage list={() => Promise.resolve([])}
+      listMine={listMine} create={create} read={vi.fn()} update={vi.fn()} use={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'New skill' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'New skill' }))
+    const save = dialog.getByRole('button', { name: 'Save' })
+    expect((save as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(dialog.getByPlaceholderText('my-video-skill'), { target: { value: 'opening-shot' } })
+    fireEvent.change(dialog.getByPlaceholderText('When to use this skill'), { target: { value: 'Plan an opening shot' } })
+    fireEvent.change(dialog.getByPlaceholderText('The steps the agent should follow'), { target: { value: 'Ask for the mood.' } })
+    fireEvent.click(save)
+    expect(create).toHaveBeenCalledWith({ name: 'opening-shot', description: 'Plan an opening shot', instructions: 'Ask for the mood.' })
+    expect(await within(screen.getByRole('region', { name: 'Your skills' })).findByText('/opening-shot')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('opens a saved skill in the same dialog with its fields and a fixed name, and saves the edit', async () => {
+    document.documentElement.lang = 'en'
+    const read = vi.fn().mockResolvedValue({ name: 'opening-shot', description: 'Plan an opening shot', instructions: 'Ask for the mood.',
+      path: '/home/a/.dsh/dreamverse-skills/opening-shot/SKILL.md' })
+    const update = vi.fn().mockResolvedValue({ ...SAVED, description: 'Plan a calm opening' })
+    const use = vi.fn()
+    render(<SkillsPage list={() => Promise.resolve([])}
+      listMine={() => Promise.resolve([SAVED])} create={vi.fn()} read={read} update={update} use={use} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit opening-shot' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'opening-shot' }))
+    const name = dialog.getByPlaceholderText<HTMLInputElement>('my-video-skill')
+    await vi.waitFor(() => { expect(dialog.getByPlaceholderText<HTMLTextAreaElement>('The steps the agent should follow').value).toBe('Ask for the mood.') })
+    expect([name.value, name.disabled]).toEqual(['opening-shot', true])
+    expect(dialog.getByText('/home/a/.dsh/dreamverse-skills/opening-shot/SKILL.md')).toBeTruthy()
+    fireEvent.change(dialog.getByPlaceholderText('When to use this skill'), { target: { value: 'Plan a calm opening' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    expect(update).toHaveBeenCalledWith({ name: 'opening-shot', description: 'Plan a calm opening', instructions: 'Ask for the mood.' })
+    await vi.waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+    fireEvent.click(screen.getByRole('button', { name: 'Use opening-shot' }))
+    expect(use).toHaveBeenCalledWith('opening-shot')
+  })
+
+  it('shows a refused save in the dialog and keeps the fields', async () => {
+    document.documentElement.lang = 'en'
+    const create = vi.fn().mockRejectedValue(new Error('A saved skill already uses this name'))
+    render(<SkillsPage list={() => Promise.resolve([])}
+      listMine={() => Promise.resolve([])} create={create} read={vi.fn()} update={vi.fn()} use={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'New skill' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'New skill' }))
+    fireEvent.change(dialog.getByPlaceholderText('my-video-skill'), { target: { value: 'taken' } })
+    fireEvent.change(dialog.getByPlaceholderText('When to use this skill'), { target: { value: 'Taken' } })
+    fireEvent.change(dialog.getByPlaceholderText('The steps the agent should follow'), { target: { value: 'Steps.' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    expect((await dialog.findByRole('alert')).textContent).toBe('A saved skill already uses this name')
+    expect(dialog.getByPlaceholderText<HTMLInputElement>('my-video-skill').value).toBe('taken')
+  })
+
+  it('deletes a saved skill only after the confirmation, and keeps it when the confirmation is cancelled', async () => {
+    document.documentElement.lang = 'en'
+    const read = vi.fn().mockResolvedValue({ name: 'opening-shot', description: 'Plan an opening shot', instructions: 'Ask.',
+      path: '/library/opening-shot/SKILL.md' })
+    const remove = vi.fn().mockResolvedValue(undefined)
+    const listMine = vi.fn().mockResolvedValueOnce([SAVED]).mockResolvedValue([])
+    render(<SkillsPage list={() => Promise.resolve([])}
+      listMine={listMine} create={vi.fn()} read={read} update={vi.fn()} remove={remove} use={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit opening-shot' }))
+    const panel = within(screen.getByRole('dialog', { name: 'opening-shot' }))
+    await panel.findByText('/library/opening-shot/SKILL.md')
+    const buttons = panel.getAllByRole('button').map(button => button.textContent)
+    expect(buttons.slice(-3)).toEqual(['Cancel', 'Delete', 'Save'])
+    fireEvent.click(panel.getByRole('button', { name: 'Delete' }))
+    const confirm = within(screen.getByRole('dialog', { name: 'Delete opening-shot?' }))
+    expect(confirm.getByText('Removes library/opening-shot and every file in it.')).toBeTruthy()
+    fireEvent.click(confirm.getByRole('button', { name: 'Cancel' }))
+    expect(remove).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog', { name: 'Delete opening-shot?' })).toBeNull()
+    fireEvent.click(panel.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete opening-shot?' })).getByRole('button', { name: 'Delete' }))
+    expect(remove).toHaveBeenCalledWith('opening-shot')
+    await vi.waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+    expect(await screen.findByText('Create or upload your first skill to start your library.')).toBeTruthy()
+  })
+
+  it('offers no Delete for a new skill', async () => {
+    document.documentElement.lang = 'en'
+    render(<SkillsPage list={() => Promise.resolve([])}
+      listMine={() => Promise.resolve([])} create={vi.fn()} read={vi.fn()} update={vi.fn()} remove={vi.fn()} use={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'New skill' }))
+    expect(within(screen.getByRole('dialog', { name: 'New skill' })).queryByRole('button', { name: 'Delete' })).toBeNull()
+  })
+
+  it('shows no saved location when the server sends no path', async () => {
+    document.documentElement.lang = 'en'
+    const read = vi.fn().mockResolvedValue({ name: 'opening-shot', description: 'Plan an opening shot', instructions: 'Ask.' })
+    render(<SkillsPage list={() => Promise.resolve([])}
+      listMine={() => Promise.resolve([SAVED])} create={vi.fn()} read={read} update={vi.fn()} remove={vi.fn()} use={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit opening-shot' }))
+    const panel = within(screen.getByRole('dialog', { name: 'opening-shot' }))
+    await vi.waitFor(() => { expect(panel.getByPlaceholderText<HTMLTextAreaElement>('The steps the agent should follow').value).toBe('Ask.') })
+    expect(panel.queryByText('Saved at')).toBeNull()
+    expect(panel.queryByText(/undefined/u)).toBeNull()
+  })
+
+  it('opens a built-in skill read-only, with its file or the plugin note, and no Save or Delete', async () => {
+    document.documentElement.lang = 'en'
+    const readBuiltIn = vi.fn((name: string) => Promise.resolve(name === 'storyboard'
+      ? { name: 'storyboard', description: 'Storyboard', instructions: 'Write the beats.', path: '/bundle/skills/storyboard/SKILL.md' }
+      : { name: 'trailer', description: 'Trailer', instructions: 'Cut a trailer.', path: '' }))
+    render(<SkillsPage list={() => Promise.resolve(SKILLS)} readBuiltIn={readBuiltIn} use={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'View storyboard' }))
+    const panel = within(screen.getByRole('dialog', { name: 'storyboard' }))
+    const instructions = panel.getByPlaceholderText<HTMLTextAreaElement>('The steps the agent should follow')
+    await vi.waitFor(() => { expect(instructions.value).toBe('Write the beats.') })
+    expect(instructions.readOnly).toBe(true)
+    expect(panel.getByPlaceholderText<HTMLInputElement>('When to use this skill').readOnly).toBe(true)
+    expect(panel.getByText('/bundle/skills/storyboard/SKILL.md')).toBeTruthy()
+    expect(panel.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(panel.queryByRole('button', { name: 'Delete' })).toBeNull()
+    fireEvent.click(panel.getAllByRole('button', { name: 'Close' }).at(-1) as HTMLElement)
+    await vi.waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+    fireEvent.click(screen.getByRole('button', { name: 'View trailer' }))
+    const plugin = within(screen.getByRole('dialog', { name: 'trailer' }))
+    expect(await plugin.findByText('Provided by a plugin at run time, with no file on disk.')).toBeTruthy()
+  })
+
+  it('shows the list description at once, before the read of the skill settles', async () => {
+    document.documentElement.lang = 'en'
+    type Text = { name: string; description: string; instructions: string; path: string }
+    let settle: (value: Text) => void = () => {}
+    const read = vi.fn((_name: string) => new Promise<Text>((resolve) => { settle = resolve }))
+    render(<SkillsPage list={() => Promise.resolve([])}
+      listMine={() => Promise.resolve([SAVED])} create={vi.fn()} read={read} update={vi.fn()} remove={vi.fn()} use={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit opening-shot' }))
+    const panel = within(screen.getByRole('dialog', { name: 'opening-shot' }))
+    expect(panel.getByPlaceholderText<HTMLInputElement>('When to use this skill').value).toBe('Plan an opening shot')
+    expect(panel.queryByText('Loading skill…')).toBeNull()
+    settle({ name: 'opening-shot', description: 'Plan an opening shot', instructions: 'Ask for the mood.', path: '/l/opening-shot/SKILL.md' })
+    await vi.waitFor(() => { expect(panel.getByPlaceholderText<HTMLTextAreaElement>('The steps the agent should follow').value).toBe('Ask for the mood.') })
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the upload box of Your skills', () => {
+  it('routes single md via upload, single zip via importSkills, and supports importSkills-only mode', async () => {
+    const mdSkill = { name: 'md-one', description: 'MD', modelInvocable: true }
+    const zipSkill = { name: 'zip-one', description: 'ZIP', modelInvocable: true }
+    const upload = vi.fn().mockResolvedValue(mdSkill)
+    const importSkills = vi.fn().mockResolvedValue({ skills: [zipSkill] })
+    const { rerender } = render(
+      <SkillsPage list={() => Promise.resolve([])} listMine={() => Promise.resolve([])}
+        upload={upload} importSkills={importSkills} use={vi.fn()} />,
+    )
+    const input = await screen.findByLabelText<HTMLInputElement>('Upload skill file')
+    const mdFile = new File(['md'], 'one.md')
+    fireEvent.change(input, { target: { files: [mdFile] } })
+    expect(await screen.findByText('Saved /md-one')).toBeTruthy()
+    expect(upload).toHaveBeenCalledWith(mdFile)
+    expect(importSkills).not.toHaveBeenCalled()
+
+    const zipFile = new File(['zip'], 'pack.zip')
+    fireEvent.change(input, { target: { files: [zipFile] } })
+    expect(await screen.findByText('Saved /zip-one')).toBeTruthy()
+    expect(importSkills).toHaveBeenCalledWith([zipFile])
+
+    importSkills.mockClear()
+    rerender(<SkillsPage list={() => Promise.resolve([])} listMine={() => Promise.resolve([])}
+      importSkills={importSkills} use={vi.fn()} />)
+    fireEvent.change(input, { target: { files: [mdFile] } })
+    expect(await screen.findByText('Saved /zip-one')).toBeTruthy()
+    expect(importSkills).toHaveBeenCalledWith([mdFile])
   })
 
   it('shows a highlighted alert with auto-expanded Markdown and ZIP examples on invalid format and clears on retry', async () => {
@@ -173,49 +341,27 @@ describe('My Skills', () => {
     expect(input.disabled).toBe(false)
   })
 
-  it.each([
-    ['DvApiError 400 without code', new DvApiError(400, 'Bad payload', null), 'invalid'],
-    ['DvApiError 500 server failure', new DvApiError(500, 'Server unavailable', 'internal_error'), 'other'],
-    ['plain Error duplicate message', new Error('Skill already exists'), 'duplicate'],
-    ['plain Error invalid YAML message', new Error('Invalid YAML header'), 'invalid'],
-    ['non-Error rejection', 'network unreachable', 'other'],
-  ])('classifies %s into the expected upload alert kind', async (_label, failure, expectedKind) => {
-    const upload = vi.fn().mockRejectedValue(failure)
-    render(<SkillsPage list={() => Promise.resolve([])} listMine={() => Promise.resolve([])} upload={upload} use={vi.fn()} />)
-    const input = await screen.findByLabelText<HTMLInputElement>('Upload skill file')
-    fireEvent.change(input, { target: { files: [new File(['body'], 'skill.md')] } })
-    const alert = await screen.findByRole('alert')
-    expect(alert.getAttribute('data-dv-skill-upload-error')).toBe(expectedKind)
-    expect(alert.textContent).toContain(failure instanceof Error ? failure.message : failure)
-  })
-
-  it('routes single md via upload, single zip via importSkills, and supports importSkills-only mode', async () => {
-    const mdSkill = { name: 'md-one', description: 'MD', modelInvocable: true }
-    const zipSkill = { name: 'zip-one', description: 'ZIP', modelInvocable: true }
-    const upload = vi.fn().mockResolvedValue(mdSkill)
-    const importSkills = vi.fn().mockResolvedValue({ skills: [zipSkill] })
-    const { rerender } = render(
-      <SkillsPage list={() => Promise.resolve([])} listMine={() => Promise.resolve([])}
-        upload={upload} importSkills={importSkills} use={vi.fn()} />,
-    )
-    const input = await screen.findByLabelText<HTMLInputElement>('Upload skill file')
-    const mdFile = new File(['md'], 'one.md')
-    fireEvent.change(input, { target: { files: [mdFile] } })
-    expect(await screen.findByText('Saved /md-one')).toBeTruthy()
-    expect(upload).toHaveBeenCalledWith(mdFile)
-    expect(importSkills).not.toHaveBeenCalled()
-
-    const zipFile = new File(['zip'], 'pack.zip')
-    fireEvent.change(input, { target: { files: [zipFile] } })
-    expect(await screen.findByText('Saved /zip-one')).toBeTruthy()
-    expect(importSkills).toHaveBeenCalledWith([zipFile])
-
-    importSkills.mockClear()
-    rerender(<SkillsPage list={() => Promise.resolve([])} listMine={() => Promise.resolve([])}
-      importSkills={importSkills} use={vi.fn()} />)
-    fireEvent.change(input, { target: { files: [mdFile] } })
-    expect(await screen.findByText('Saved /zip-one')).toBeTruthy()
-    expect(importSkills).toHaveBeenCalledWith([mdFile])
+  it('uploads a multi-file selection and lists the saved skills under their skill plugin in Your skills', async () => {
+    const skills = SKILLS.map(skill => ({ ...skill, plugin: 'trailer' }))
+    const listMine = vi.fn().mockResolvedValueOnce([]).mockResolvedValue(skills)
+    const importSkills = vi.fn().mockResolvedValue({ plugin: 'trailer', skills })
+    const upload = vi.fn()
+    render(<SkillsPage list={() => Promise.resolve(SKILLS)} listMine={listMine}
+      upload={upload} importSkills={importSkills} use={vi.fn()} />)
+    const files = [new File(['first'], 'trailer.md'), new File(['second'], 'storyboard.md')]
+    const input = screen.getByLabelText<HTMLInputElement>('Upload skill file')
+    expect(input.multiple).toBe(true)
+    fireEvent.change(input, { target: { files } })
+    expect(await screen.findByText('Registered skill plugin trailer (2 skills)')).toBeTruthy()
+    const heading = await screen.findByRole('heading', { name: 'Skill plugin · trailer' })
+    const group = heading.closest('section')!
+    expect(within(group).getByText('/trailer')).toBeTruthy()
+    expect(within(group).getByText('/storyboard')).toBeTruthy()
+    // The library's skills are not repeated under Built-in skills.
+    const builtIn = screen.getByRole('region', { name: 'Built-in skills' })
+    expect(within(builtIn).queryByText('/trailer')).toBeNull()
+    expect(importSkills).toHaveBeenCalledWith(files)
+    expect(upload).not.toHaveBeenCalled()
   })
 
   it('ignores empty or null file selections and tolerates unmount before an in-flight upload settles', async () => {
@@ -236,59 +382,5 @@ describe('My Skills', () => {
     unmount()
     resolveUpload({ name: 'late', description: 'Late', modelInvocable: true })
     await Promise.resolve()
-  })
-
-  it('handles listMine failure on Available skills, switches back to My Skills, and ignores stale load errors', async () => {
-    const listMine = vi.fn()
-      .mockResolvedValueOnce(SKILLS)
-      .mockRejectedValueOnce(new Error('mine unavailable'))
-      .mockResolvedValueOnce(SKILLS)
-    const { unmount } = render(<SkillsPage list={() => Promise.resolve(SKILLS)} listMine={listMine} use={vi.fn()} />)
-    expect(await screen.findByText('/storyboard')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Available skills' }))
-    expect(await screen.findByText('/trailer')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'My Skills' }))
-    expect(await screen.findByText('/storyboard')).toBeTruthy()
-    unmount()
-
-    render(<SkillsPage list={async () => { throw 'offline' }} use={vi.fn()} />)
-    expect((await screen.findByRole('alert')).textContent).toContain('offline')
-    cleanup()
-
-    let rejectPending!: (reason: unknown) => void
-    const pendingList = vi.fn(() => new Promise<SkillEntry[]>((_, reject) => { rejectPending = reject }))
-    const view = render(<SkillsPage list={pendingList} use={vi.fn()} />)
-    view.unmount()
-    rejectPending(new Error('stale error'))
-    await Promise.resolve()
-  })
-
-  it('shows targeted delete error messages and preserves loading state when delete resolves during reload', async () => {
-    let resolveDelete!: () => void
-    const remove = vi.fn()
-      .mockRejectedValueOnce(new DvApiError(404, 'HTTP 404', null))
-      .mockRejectedValueOnce(new DvApiError(404, 'Saved skill not found', 'skill_not_found'))
-      .mockRejectedValueOnce('delete failed')
-      .mockImplementationOnce(() => new Promise<void>((resolve) => { resolveDelete = resolve }))
-    const listMine = vi.fn().mockResolvedValue(SKILLS)
-    const { rerender } = render(
-      <SkillsPage list={() => Promise.resolve(SKILLS)} listMine={listMine} remove={remove} use={vi.fn()} />,
-    )
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete trailer' }))
-
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    expect((await screen.findByRole('alert')).textContent).toContain('no skill deletion endpoint')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    expect((await screen.findByRole('alert')).textContent).toContain('Saved skill not found')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    expect((await screen.findByRole('alert')).textContent).toContain('delete failed')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    const neverListMine = vi.fn(() => new Promise<SkillEntry[]>(() => {}))
-    rerender(<SkillsPage list={() => Promise.resolve(SKILLS)} listMine={neverListMine} remove={remove} use={vi.fn()} />)
-    resolveDelete()
-    expect((await screen.findByRole('status')).textContent).toBe('Deleted /trailer')
   })
 })

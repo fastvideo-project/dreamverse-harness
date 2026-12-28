@@ -39,6 +39,8 @@ The Fetch routes list, create, rename, delete, and summarize projects, read the 
 | --- | --- | --- |
 | `keepaliveMs` | `15000` | How often an idle event stream sends a comment line so proxies keep the connection open |
 
+Built-in skills are read with authenticated `GET /api/dv/skills/built-in?session=...&name=...`: one user-invocable skill of the chat's catalog with its body, read from the same view as the DSH `skills/list` Remote (the chat's project folder and its preset's skill registry), answered as `{name, description, instructions, path}` with `path` `''` for a skill no file defines; an unknown chat or skill, or a skill only the agent may load, answers `404 skill_not_found`. The user's saved library and its other `/api/dv/skills*` routes belong to [`@dv/user-skills`](../user-skills/README.md).
+
 | Route | Method | Request | Response |
 | --- | --- | --- | --- |
 | `/api/dv/projects` | GET | none | `WireProject[]` (`{id, title, created_at, path}`), newest first; `id` is the ID of the project folder's DSH Workspace, and `path` is the folder |

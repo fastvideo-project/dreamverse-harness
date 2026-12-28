@@ -13,12 +13,12 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import {
   USER_SKILL_ROUTES, UserSkillError, UserSkillStore, userSkillRoutes,
-  type SavedSkill, type SkillImport, type UserSkillHooks, type UserSkillLimits,
+  type SavedSkill, type SavedSkillText, type SkillImport, type SkillText, type UserSkillHooks, type UserSkillLimits,
 } from './store.ts'
 
 export {
   USER_SKILL_ROUTES, UserSkillError, UserSkillStore, userSkillRoutes,
-  type SavedSkill, type SkillImport, type UserSkillHooks, type UserSkillLimits,
+  type SavedSkill, type SavedSkillText, type SkillImport, type SkillText, type UserSkillHooks, type UserSkillLimits,
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -161,7 +161,7 @@ export default class DvUserSkills extends Service {
     })
   }
 
-  /** @returns the authenticated Fetch routes for listing, uploading, importing, and deleting user skills. */
+  /** @returns the authenticated Fetch routes for listing, reading, writing, uploading, importing, and deleting user skills. */
   fetchRoutes(): ConnectionFetchRoute[] {
     return userSkillRoutes(this.store)
   }

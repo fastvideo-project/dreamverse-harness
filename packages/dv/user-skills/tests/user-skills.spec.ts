@@ -301,6 +301,77 @@ describe('persistent user skills store', () => {
   })
 })
 
+/**
+ * Call one of the editor's routes: `read?name=` with GET, `create` and `update` with a JSON body.
+ * @param path - the route after `/api/dv/skills/`, with its query.
+ * @param body - the JSON body; absent sends a GET.
+ * @returns the route's answer.
+ */
+async function call(path: string, body?: unknown): Promise<Response> {
+  const route = userSkillRoutes(store).find(each => each.path === `/api/dv/skills/${path.split('?')[0] ?? ''}`)!
+  return route.fetch(new Request(`http://localhost/api/dv/skills/${path}`, body === undefined ? {} : {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }))
+}
+
+describe('skills written and edited on the Skills page', () => {
+  it('creates a skill from its fields, reads it back, and updates its description and instructions', async () => {
+    const created = await call('create', { name: 'opening-shot', description: 'Plan an opening shot', instructions: 'Ask for the mood.\n\nThen one wide shot.' })
+    expect(created.status).toBe(200)
+    expect(await created.json()).toEqual({ name: 'opening-shot', description: 'Plan an opening shot', modelInvocable: true })
+    expect(await (await call('read?name=opening-shot')).json()).toEqual({
+      name: 'opening-shot', description: 'Plan an opening shot', instructions: 'Ask for the mood.\n\nThen one wide shot.',
+      path: join(store.directory, 'opening-shot', 'SKILL.md'),
+    })
+    const updated = await call('update', { name: 'opening-shot', description: 'Plan a calm opening: shot', instructions: 'Ask for the mood first.' })
+    expect(await updated.json()).toEqual({ name: 'opening-shot', description: 'Plan a calm opening: shot', modelInvocable: true })
+    expect(await (await call('read?name=opening-shot')).json()).toMatchObject({ description: 'Plan a calm opening: shot', instructions: 'Ask for the mood first.' })
+    expect((await store.list()).map(skill => skill.name)).toEqual(['opening-shot'])
+    expect(await readdir(join(store.directory, 'opening-shot'))).toEqual(['SKILL.md'])
+  })
+
+  it('keeps the other frontmatter keys and bundle files of an uploaded skill when it is edited', async () => {
+    const archive = zipSync({
+      'my-trailer/SKILL.md': strToU8(TEXT.replace('---\nAsk', 'disable-model-invocation: true\n---\nAsk')),
+      'my-trailer/references/beats.md': strToU8('Three beats'),
+    })
+    expect((await upload('my-trailer.zip', archive)).status).toBe(200)
+    expect((await call('update', { name: 'my-trailer', description: 'Plan my trailer again', instructions: 'Use the beats.' })).status).toBe(200)
+    expect(await readFile(join(store.directory, 'my-trailer/references/beats.md'), 'utf8')).toBe('Three beats')
+    expect(await store.list()).toEqual([{ name: 'my-trailer', description: 'Plan my trailer again', modelInvocable: false }])
+  })
+
+  it('reads and edits a skill of a plugin in its plugin folder, and refreshes that plugin', async () => {
+    const onChanged = vi.fn()
+    store = new UserSkillStore(join(root, 'skills'), LIMITS, { onChanged })
+    await store.import([{ name: 'first.md', bytes: strToU8(TEXT) }, { name: 'second.md', bytes: strToU8(TEXT.replace('my-trailer', 'my-ending')) }])
+    onChanged.mockClear()
+    const path = join(store.directory, '.plugins', 'my-trailer', 'my-ending', 'SKILL.md')
+    expect(await (await call('read?name=my-ending')).json()).toMatchObject({ name: 'my-ending', path })
+    expect((await call('update', { name: 'my-ending', description: 'Close the trailer', instructions: 'One last shot.' })).status).toBe(200)
+    expect(await readFile(path, 'utf8')).toContain('description: Close the trailer')
+    expect(onChanged.mock.calls).toEqual([['my-trailer']])
+    expect((await store.list()).find(skill => skill.name === 'my-ending')).toMatchObject({ plugin: 'my-trailer', description: 'Close the trailer' })
+  })
+
+  it('refuses a duplicate or invalid new skill, an invalid edit, and a read or update of a skill that is not saved', async () => {
+    expect((await upload('SKILL.md')).status).toBe(200)
+    expect((await call('create', { name: 'my-trailer', description: 'Again', instructions: 'Again.' })).status).toBe(409)
+    expect((await call('create', { name: 'Bad Name', description: 'Bad', instructions: 'Bad.' })).status).toBe(400)
+    expect((await call('create', { name: 'no-body', description: 'No body', instructions: '   ' })).status).toBe(400)
+    expect((await call('update', { name: 'my-trailer', description: '', instructions: 'Still here.' })).status).toBe(400)
+    expect((await call('update', { name: 'my-trailer', description: 'Long', instructions: 'x'.repeat(LIMITS.uploadBytes) })).status).toBe(400)
+    expect((await call('update', { name: 'absent', description: 'Absent', instructions: 'Absent.' })).status).toBe(404)
+    expect((await call('read?name=..%2Foutside')).status).toBe(404)
+    expect((await call('read?name=absent')).status).toBe(404)
+    const notJson = await userSkillRoutes(store).find(each => each.path === USER_SKILL_ROUTES.create)!
+      .fetch(new Request('http://localhost/api/dv/skills/create', { method: 'POST', body: 'not json' }))
+    expect([notJson.status, (await notJson.json() as { code: string }).code]).toEqual([400, 'invalid_skill'])
+    expect((await call('update', null)).status).toBe(400)
+    expect(await readFile(join(store.directory, 'my-trailer/SKILL.md'), 'utf8')).toBe(TEXT)
+  })
+})
+
 describe('DvUserSkills service', () => {
   it('mounts standalone skills and multi-skill plugins in the same global skill scope across restarts and deletes', async () => {
     const libraryDir = join(root, 'service-skills')
@@ -463,6 +534,9 @@ describe('DvUserSkills service', () => {
       await ctx.plugin(DvUserSkills, { libraryDir }).await()
       expect(registeredPaths).toEqual([
         USER_SKILL_ROUTES.list,
+        USER_SKILL_ROUTES.read,
+        USER_SKILL_ROUTES.create,
+        USER_SKILL_ROUTES.update,
         USER_SKILL_ROUTES.delete,
         USER_SKILL_ROUTES.upload,
         USER_SKILL_ROUTES.import,
@@ -483,7 +557,7 @@ describe('DvUserSkills service', () => {
     } finally {
       await ctx.fiber.dispose()
     }
-    expect(disposedRoutes).toHaveLength(4)
+    expect(disposedRoutes).toHaveLength(7)
   })
 
   it('aborts plugin mounting cleanly when DvUserSkills disposes mid-mount or before import', async () => {

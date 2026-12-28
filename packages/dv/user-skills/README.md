@@ -45,6 +45,9 @@ Mount `dv-user-skills` in a composition with `skills` (`@deepseek-ai/dsh-skill`)
 | `/api/dv/skills` | GET | none | `SavedSkill[]` sorted by name, with `plugin` set for grouped skills |
 | `/api/dv/skills/upload?filename=...` | POST | raw Markdown or single-skill ZIP body | `SavedSkill` |
 | `/api/dv/skills/import` | POST | raw file with `?filename=...` or multipart `file` fields | `SkillImport` (`{skills, plugin?}`) |
+| `/api/dv/skills/read?name=...` | GET | query `name` | `SavedSkillText` (`{name, description, instructions, path}`, where `path` is the skill's SKILL.md, standalone or in its plugin's folder) |
+| `/api/dv/skills/create` | POST | JSON `{name, description, instructions}` | `SavedSkill`; written as SKILL.md and checked like an upload |
+| `/api/dv/skills/update` | POST | JSON `{name, description, instructions}` | `SavedSkill`; replaces the description and instructions in one rename of SKILL.md, keeping the name, the other frontmatter keys and the other bundle files, and refreshes the skill's provider |
 | `/api/dv/skills/delete?name=...` | POST | query `name` | `{name}` |
 
 All uploads validate UTF-8 text, YAML frontmatter (`name`, `description`, invocation flags), nonempty instructions, safe archive paths, and extraction bounds before publishing atomically. Multi-skill imports group all member skills under `.plugins/<first-skill-name>/` and mount a `FileSystemSkillProvider` immediately; deleting a plugin's last member removes the plugin directory and unmounts its provider. Duplicate names return `409 skill_exists`, invalid bundles return `400 invalid_skill`, and missing skills on delete return `404 skill_not_found`.
@@ -66,7 +69,7 @@ All uploads validate UTF-8 text, YAML frontmatter (`name`, `description`, invoca
 <a id="further-exploration"></a>
 ## Further Exploration
 
-- [`@dv/ui-skills`](../ui-skills/README.md): the Skills page that lists, uploads, imports, and deletes user skills.
+- [`@dv/ui-skills`](../ui-skills/README.md): the Skills page that lists, uploads, imports, writes, edits, and deletes user skills.
 - [`@dv/bundle`](../../bundle/dv/README.md): wires `dv-user-skills` into DreamVerse profiles.
 
 -----

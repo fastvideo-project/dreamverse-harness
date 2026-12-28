@@ -20,6 +20,18 @@ export interface UserSkillImport {
   plugin?: string
 }
 
+/** The fields of a skill written or edited on the Skills page. */
+export interface UserSkillText {
+  name: string
+  description: string
+  instructions: string
+}
+
+/** A saved skill as the editor reads it: its fields and the path of its SKILL.md on the harness machine. */
+export interface SavedUserSkillText extends UserSkillText {
+  path: string
+}
+
 /** Decode a JSON response, turning error HTTP statuses into {@link DvApiError}. */
 async function decode<T>(response: Response): Promise<T> {
   const body: unknown = await response.json().catch(() => ({}))
@@ -31,16 +43,21 @@ async function decode<T>(response: Response): Promise<T> {
   return body as T
 }
 
-/** Same-origin HTTP client for listing, uploading, importing, and deleting user-uploaded skills. */
+/** Same-origin HTTP client for listing, reading, writing, uploading, importing, and deleting user-uploaded skills. */
 export class UserSkillsClient {
   constructor(private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init)) {}
 
-  /** @returns the saved user skill library, including before the first chat exists. */
+  /**
+   * List the saved user skill library.
+   * @returns the saved skills, including before the first chat exists.
+   */
   async list(): Promise<UserSkillEntry[]> {
     return decode<UserSkillEntry[]>(await this.fetchImpl('/api/dv/skills'))
   }
 
-  /** @param file - Markdown instructions or a single-skill ZIP bundle.
+  /**
+   * Upload one skill file.
+   * @param file - Markdown instructions or a single-skill ZIP bundle.
    * @returns installed metadata after the server commits the bundle.
    */
   async upload(file: File): Promise<UserSkillEntry> {
@@ -50,7 +67,9 @@ export class UserSkillsClient {
     return decode<UserSkillEntry>(response)
   }
 
-  /** @param files - Markdown instructions and ZIP skill bundles selected together.
+  /**
+   * Import a selection of skill files; several skills register as one skill plugin.
+   * @param files - Markdown instructions and ZIP skill bundles selected together.
    * @returns the saved skills and, for multiple skills, their registered plugin.
    */
   async importSkills(files: readonly File[]): Promise<UserSkillImport> {
@@ -68,7 +87,40 @@ export class UserSkillsClient {
     return decode<UserSkillImport>(response)
   }
 
-  /** @param name - skill from the persistent user library.
+  /**
+   * Read one saved skill for the editor.
+   * @param name - a saved skill's name.
+   * @returns its name, description, instructions, and the path of its SKILL.md.
+   */
+  async read(name: string): Promise<SavedUserSkillText> {
+    return decode<SavedUserSkillText>(await this.fetchImpl(`/api/dv/skills/read?${new URLSearchParams({ name })}`))
+  }
+
+  /**
+   * Save a new skill written on the Skills page.
+   * @param text - the new skill's name, description and instructions.
+   * @returns saved metadata; a name already used is refused.
+   */
+  async create(text: UserSkillText): Promise<UserSkillEntry> {
+    return decode<UserSkillEntry>(await this.fetchImpl('/api/dv/skills/create', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(text),
+    }))
+  }
+
+  /**
+   * Replace a saved skill's description and instructions; its name stays.
+   * @param text - a saved skill's name, and its new description and instructions.
+   * @returns saved metadata.
+   */
+  async update(text: UserSkillText): Promise<UserSkillEntry> {
+    return decode<UserSkillEntry>(await this.fetchImpl('/api/dv/skills/update', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(text),
+    }))
+  }
+
+  /**
+   * Delete one saved skill, and its skill plugin with its last member.
+   * @param name - skill from the persistent user library.
    * @returns the deleted skill name.
    */
   async remove(name: string): Promise<{ name: string }> {

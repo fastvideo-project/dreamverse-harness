@@ -39,6 +39,8 @@ kind: "package-reference"
 | --- | --- | --- |
 | `keepaliveMs` | `15000` | 空闲事件流多久发一行注释，让代理保持连接 |
 
+内置技能通过认证的 `GET /api/dv/skills/built-in?session=...&name=...` 读取：对话技能目录中一个用户可调用的技能及其正文，读取视图与 DSH `skills/list` Remote 相同（对话的项目文件夹及其 preset 的技能注册表），返回 `{name, description, instructions, path}`，没有文件定义的技能 `path` 为 `''`；未知的对话或技能、或只允许智能体加载的技能返回 `404 skill_not_found`。用户已保存的技能库及其他 `/api/dv/skills*` 路由属于 [`@dv/user-skills`](../user-skills/README.zh.md)。
+
 | 路由 | 方法 | 请求 | 响应 |
 | --- | --- | --- | --- |
 | `/api/dv/projects` | GET | 无 | `WireProject[]`（`{id, title, created_at, path}`），最新在前；`id` 是项目文件夹的 DSH Workspace 的 ID，`path` 是该文件夹 |
