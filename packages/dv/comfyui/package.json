@@ -1,0 +1,34 @@
+{
+  "name": "@dv/comfyui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DreamVerse provider for built-in and user-uploaded ComfyUI workflows (video, image t2i, audio t2a) on a configured worker.",
+  "files": ["src"],
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types.ts",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-skill": "workspace:*",
+    "@dv/asset-pool": "workspace:*",
+    "@dv/audio-generate": "workspace:*",
+    "@dv/ffmpeg": "workspace:*",
+    "@dv/image-generate": "workspace:*",
+    "@dv/models": "workspace:*",
+    "@dv/project": "workspace:*",
+    "sharp": "^0.35.3"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "workspace:~",
+    "@deepseek-ai/schemastery": "workspace:~"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "workspace:~",
+    "@deepseek-ai/cordis-plugin-loader": "workspace:~",
+    "@deepseek-ai/dsh-client-connection": "workspace:*",
+    "@deepseek-ai/schemastery": "workspace:~",
+    "@types/node": "^22.20.0"
+  }
+}

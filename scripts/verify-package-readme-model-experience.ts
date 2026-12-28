@@ -52,6 +52,7 @@ const SENTENCE_MODEL_EXPERIENCE: Readonly<Record<string, SentenceContract>> = {
   'packages/dv/ui-mcp-presets': { kind: 'none', reason: 'Shows MCP tool cards that add presets to the roster; the added servers own every model-facing tool.' },
   'packages/dv/plugin-catalog': { kind: 'none', reason: 'Answers the plugin catalog to the browser only; an installed plugin documents its own model effects.' },
   'packages/dv/ui-plugin-catalog': { kind: 'none', reason: 'Installs, switches on and removes catalog bundles; an installed plugin documents its own model effects.' },
+  'packages/dv/ui-hardware': { kind: 'none', reason: 'Edits saved hardware workers and credentials; @dv/hardware and the generation providers own every model-facing contribution.' },
   'packages/mcp/mcp-bundle': { kind: 'none', reason: 'Composes the MCP server roster and its dashboard; the roster\'s servers own every model-facing contribution.' },
   'packages/client/ui-mcp-servers': { kind: 'none', reason: 'Edits the MCP server roster from the browser without adding model requests or Session events.' },
   'packages/experimental/voice-input-bundle': { kind: 'none', reason: 'Composes dictation and preparation plugins without adding any model-facing contribution.' },
@@ -69,6 +70,7 @@ const SENTENCE_MODEL_EXPERIENCE: Readonly<Record<string, SentenceContract>> = {
 
   'packages/credentials/deepseek-account': { kind: 'none', reason: 'Account authorization registers no model context or tools; credentials affect HTTP authentication only.' },
   'packages/credentials/deepseek-account-platform': { kind: 'none', reason: 'Account authorization registers no model context or tools; credentials affect HTTP authentication only.' },
+  'packages/api/authorization-controller': { kind: 'none', reason: 'Sign-in flows register no model context or tools; stored credentials affect HTTP authentication only.' },
   'packages/api/account-controller': { kind: 'none', reason: 'Account authorization registers no model context or tools; credentials affect HTTP authentication only.' },
   'packages/client/ui-settings-account': { kind: 'none', reason: 'Account authorization registers no model context or tools; credentials affect HTTP authentication only.' },
 
@@ -238,6 +240,7 @@ const SENTENCE_MODEL_EXPERIENCE: Readonly<Record<string, SentenceContract>> = {
   'packages/dv/ui-history': { kind: 'indirect', reason: 'Browser-side History panel; the records its undo, redo, and branch switches write reach the model only through the dv:project prompt section and the dv_proj_* and operation tools of @dv/project.' },
   'packages/dv/ui-asset-pool': { kind: 'indirect', reason: 'Browser-side asset pool panel; the asset.import records its imports write reach the model only through the dv:project prompt section and the dv_proj_* and operation tools of @dv/project.' },
   'packages/dv/ui-composer': { kind: 'indirect', reason: 'Browser-side composer additions; @dv/chat-references turns their dv: mentions into model context.' },
+  'packages/dv/ui-minimax-skills': { kind: 'indirect', reason: 'Browser-side MiniMax template cards; a card click puts /name into the composer, and the skill reaches the model only when the user sends the message and dsh-tool-skill loads it.' },
   'packages/dv/ui-skills': { kind: 'indirect', reason: 'Browser-side Skills page; Use puts /name into the composer, and the skill reaches the model only when the user sends the message and dsh-tool-skill loads it.' },
   'packages/dv/ui-shell': { kind: 'indirect', reason: 'Browser-side shell; the chat folders it starts and the records its Insert clip writes reach the model only through the dv:project prompt section and the dv_proj_* and operation tools of @dv/project.' },
   'packages/dv/ui-character': { kind: 'indirect', reason: 'Browser-side character node and editor; the character.update records its editor writes reach the model only through @dv/project.' },

@@ -106,7 +106,7 @@ describe('a second generation kind', () => {
     addNode(state, 'i1', 'test_still')
     const node = nodesOf(canvas, state, [IMAGE], 'zh').get('i1')!
     expect(node.type).toBe('test_still')
-    const editor = runtime.renderSlot('dv.canvas.editor', { node, state, operations: [IMAGE], host: recordingHost() }, { entryKey: 'test_still' })
+    const editor = runtime.renderSlot('dv.canvas.editor', { staged: [], node, state, operations: [IMAGE], host: recordingHost() }, { entryKey: 'test_still' })
     await waitFor(() => { expect(editor.container.querySelector('[data-reference-tile="ref.png"]')?.textContent).toContain('ref.png') })
     await runtime.dispose()
   })
@@ -125,7 +125,7 @@ describe('the parameter bar of a generation kind', () => {
     const state = fixtureState()
     const node = nodesOf(canvas, state, OPERATIONS, 'en').get('g1')!
     const host = recordingHost(() => new Promise<void>(() => {}))
-    const editor = runtime.renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host }, { entryKey: 'test_render' })
+    const editor = runtime.renderSlot('dv.canvas.editor', { staged: [], node, state, operations: OPERATIONS, host }, { entryKey: 'test_render' })
     const send = await waitFor(() => {
       const button = editor.view.getByRole<HTMLButtonElement>('button', { name: 'Test render' })
       if (button.disabled) throw new Error('the call is not checked yet')
@@ -146,7 +146,9 @@ describe('the card body of a take', () => {
     state.components.proj.records = state.components.proj.records.map(entry => entry.id === 'g2' ? { ...entry, outputs: ['shot2.mp4'] } : entry)
     const nodes = nodesOf(canvas, state, OPERATIONS, 'en')
     const assets = Object.fromEntries(state.assets.map(entry => [entry.id, entry]))
-    const owner = (node: NodeView) => ({ node, assets, textScale: 1, host: recordingHost() })
+    const owner = (node: NodeView) => ({
+      node, state, session: null, selected: false, above: null, assets, textScale: 1, host: recordingHost(),
+    })
     const card = runtime.renderSlot('dv.canvas.card', owner(nodeAt(canvas, state, OPERATIONS, 'g1', 'g1')), { entryKey: 'test_take' })
     const media = () => [card.container.querySelector('img')?.getAttribute('src'), card.container.querySelector('video')?.getAttribute('src')]
     // A picture of known size fills the frame bare; an asset of unknown size and an empty take sit on the card surface.
@@ -172,7 +174,7 @@ describe('the card body of a take', () => {
     addNode(state, 'a9', 'test_low')
     const node = nodesOf(canvas, state, OPERATIONS, 'en').get('a9')
     if (node === undefined) throw new Error('no node a9')
-    const card = runtime.renderSlot('dv.canvas.card', { node, assets: {}, textScale: 1, host: recordingHost() }, { entryKey: 'test_low' })
+    const card = runtime.renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: {}, textScale: 1, host: recordingHost() }, { entryKey: 'test_low' })
     const frame = card.container.firstElementChild
     expect([node.sizing?.defaultSize, node.sizing?.kind === 'media' ? node.sizing.aspectRatio.ratio : null, frame instanceof HTMLElement ? frame.style.height : null])
       .toEqual([{ width: 208, height: 72 }, 26 / 9, '100%'])
@@ -257,13 +259,13 @@ describe('defineGenerationUi apply', () => {
     })
     await runtime.mount({ inject: [...rival.inject], apply: rival.apply })
     const keys = (name: 'dv.canvas.card' | 'dv.canvas.editor' | 'tool.call.toolview') =>
-      runtime.slots.entries(name).map(entry => entry.options.key).filter(key => key !== 'asset')
+      runtime.slots.entries(name).map(entry => entry.options.key).filter(key => key !== 'asset' && key !== 'blank')
     expect({
       types: canvas.nodeTypes.getSnapshot().map(type => type.type), actions: canvas.actions.getSnapshot().map(action => action.id),
       card: keys('dv.canvas.card'), editor: keys('dv.canvas.editor'), chat: keys('tool.call.toolview'),
       history: rows.getSnapshot().map(row => row.match),
     }).toEqual({
-      types: ['asset', 'test_take'], actions: ['@dv/ui-test-take:test_take:retry'],
+      types: ['asset', 'blank', 'test_take'], actions: ['@dv/ui-test-take:test_take:retry'],
       card: ['test_take'], editor: ['test_take'], chat: ['dv_shot_render', 'dv_clip_extend', 'dv_image_generate'],
       history: ['shot.render', 'clip.extend', 'image.generate'],
     })
@@ -292,7 +294,7 @@ describe('defineGenerationUi apply', () => {
       'tool.call.toolview': { kind: 'keyed', scope: 'session', inject: { hooks: { toolCallArgumentsPartial: () => () => '' } } },
     })
     const keyed = (name: 'dv.canvas.card' | 'dv.canvas.editor' | 'tool.call.toolview') =>
-      runtime.slots.entries(name).map(entry => entry.options.key).filter(key => key !== 'asset')
+      runtime.slots.entries(name).map(entry => entry.options.key).filter(key => key !== 'asset' && key !== 'blank')
     const registered = () => ({
       types: canvas.nodeTypes.getSnapshot().filter(type => type.id === '@dv/ui-test-take').map(type => type.type),
       actions: canvas.actions.getSnapshot().map(action => action.id).filter(id => id.startsWith('@dv/ui-test-take:')),
@@ -313,7 +315,7 @@ describe('defineGenerationUi apply', () => {
       media?.thumbnail(record({ id: 'r3', operation: 'shot.render', outputs: [] }), state),
     ]).toEqual(['shot1-last.png', 'shot1.mp4', null])
     const node = nodesOf(canvas, state, OPERATIONS, 'en').get('g1')!
-    const editor = runtime.renderSlot('dv.canvas.editor', { node, state, operations: OPERATIONS, host: recordingHost() }, { entryKey: 'test_take' })
+    const editor = runtime.renderSlot('dv.canvas.editor', { staged: [], node, state, operations: OPERATIONS, host: recordingHost() }, { entryKey: 'test_take' })
     expect(editor.view.getByRole('button', { name: 'Generate a new version' })).toBeTruthy()
 
     await kit.dispose()

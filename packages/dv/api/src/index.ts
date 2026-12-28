@@ -89,8 +89,11 @@ export default class DvApi extends Service {
   /** The transport-independent route handlers. */
   readonly api: ApiHandlers
 
-  constructor(ctx: Context, private readonly config: Config) {
+  private readonly config: Config
+
+  constructor(ctx: Context, config: Config) {
     super(ctx, 'dvApi')
+    this.config = Config(config)
     const services: ApiServices = { project: ctx.dvProject, assets: ctx.dvAssetPool }
     this.api = new ApiHandlers(services)
     ctx.inject(['connection'], (connected) => {
@@ -174,6 +177,8 @@ export default class DvApi extends Service {
     }
     serveEventStream(projectId, request, response, {
       subscribe: (id, listener) => this.ctx.dvProject.subscribe(id, listener),
+      // The model catalog is optional; a stream opened without it carries no `models` event.
+      subscribeModels: listener => this.ctx.get('dvModels')?.onChanged(listener) ?? (() => {}),
       keepaliveMs: this.config.keepaliveMs,
     })
   }

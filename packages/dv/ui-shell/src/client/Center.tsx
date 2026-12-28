@@ -13,12 +13,13 @@
  * @module @dv/ui-shell/Center
  */
 import type { ReactNode } from 'react'
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ConversationViewsProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { PropsRenderFactories, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { useText } from '@dv/ui-kit/locale.ts'
+import { dispatchWorkspaceEvent, DV_TRAJECTORY_FOCUS_EVENT } from '@dv/ui-kit/workspace-events.ts'
 import type {} from './contract/index.ts'
 import { useProjectState } from '@dv/ui-kit/useProject.ts'
 import type { WireProject, WireProjectSummary } from '@dv/ui-kit/types.ts'
@@ -30,7 +31,7 @@ import { SessionSwitcher } from './SessionSwitcher.tsx'
 import { useSlotTabs } from './slot-tabs.ts'
 import type { ShellLocation } from './store.ts'
 import {
-  applyingLocation, formatLocation, getShell, locationOf, NO_PROJECTS, noteInCenter, parseLocation, projectOfWorkspace,
+  applyingLocation, formatLocation, getShell, initialLocation, locationOf, NO_PROJECTS, noteInCenter, parseLocation, projectOfWorkspace,
   setShell, shellClient, showLocation, startUrlMirror, useShell,
 } from './store.ts'
 import css from './shell.module.css'
@@ -41,7 +42,7 @@ export interface ShellInjected {
 }
 
 /** Props of the center entry. */
-export type CenterProps = PropsRuntime<'main.conversation'> & PropsRenderFactories & PropsRenderSlots<'dv.explore' | 'dv.center.view'>
+export type CenterProps = PropsRuntime<'main.conversation'> & PropsRenderFactories & PropsRenderSlots<'dv.templates' | 'dv.center.view'>
   & ShellInjected
 
 /** The one client the shell's own reads share. */
@@ -64,9 +65,12 @@ function run(work: () => Promise<void>): void {
   work().catch((error: unknown) => { console.warn('ui-shell: navigation failed', error) })
 }
 
-/** The Chat view alone, for a Conversation occurrence that must not switch views. */
+/** Keep Chat visible and open inspected tool calls in the shell's Trajectory tab. */
 export function ChatOnlyView(props: ConversationViewsProps): ReactNode {
-  return <>{props.renderSlot('conversation.session', { view: 'chat' })}</>
+  return <>{props.renderSlot('conversation.session', {
+    view: 'chat',
+    inspectCall: (toolCall) => { dispatchWorkspaceEvent(DV_TRAJECTORY_FOCUS_EVENT, { session: props.sessionId, toolCall }) },
+  })}</>
 }
 
 /** No width handles for the shell's Conversation occurrences. */
@@ -126,7 +130,9 @@ export function CenterPanel(props: CenterProps): ReactNode {
     restored = true
     previousProject.current = sessionProject
     startUrlMirror()
-    applyLocation(shell, projects, parseLocation(window.location.hash), true)
+    const current = getShell()
+    const target = current.projectId !== initialLocation.projectId ? locationOf(current) : parseLocation(window.location.hash)
+    applyLocation(shell, projects, target, true)
   }, [projects, workspacesReady, sessionsReady, sessionId, sessionProject, shell, restoreTimedOut])
   useEffect(() => {
     const timer = setTimeout(() => { setRestoreTimedOut(true) }, DSH_RESTORE_WAIT_MS)
@@ -210,26 +216,8 @@ function EntryPage(props: CenterProps): ReactNode {
           slots: { views: ChatOnlyView, widthControls: NoWidthControls },
         })}
       </div>
-      {blank && <TemplateChips />}
+      {blank && <div className={css.templates}>{props.renderSlot('dv.templates', {})}</div>}
       {blank && <RecentProjects shell={shell} renderFactorySlot={renderFactorySlot} />}
-      {blank && <Explore renderSlot={props.renderSlot} />}
-    </div>
-  )
-}
-
-/** The 从模板开始 row: four template chips, inert until templates exist; `aria-disabled` keeps them focusable and described by the tag. */
-function TemplateChips(): ReactNode {
-  const t = useText()
-  const templates = [t('直播高光', 'Stream highlight'), t('产品发布会', 'Product launch'), t('角色短剧', 'Character drama'), t('音乐 MV', 'Music video')]
-  const soon = t('即将推出', 'Coming soon')
-  const soonId = useId()
-  return (
-    <div className={css.templates}>
-      <span className={css.templatesLabel}>{t('从模板开始', 'Start from a template')}</span>
-      <span id={soonId} className={css.soonTag}>{soon}</span>
-      {templates.map(name => (
-        <button key={name} type="button" className={css.templateChip} aria-disabled="true" aria-describedby={soonId} title={soon}>{name}</button>
-      ))}
     </div>
   )
 }
@@ -266,46 +254,6 @@ function RecentProjects({ shell, renderFactorySlot }: Pick<ShellInjected, 'shell
           />
         ))}
       </div>
-    </section>
-  )
-}
-
-/**
- * The 探索 section, expanded until 收起 folds it: a tab per `dv.explore` entry that other plugins register, such as MCP
- * tools, and the selected tab's body. The section is absent while no plugin registers an entry.
- * @param props - the center's slot props.
- * @returns the section, or nothing without entries.
- */
-function Explore({ renderSlot }: Pick<CenterProps, 'renderSlot'>): ReactNode {
-  const t = useText()
-  const tabs = useSlotTabs('dv.explore')
-  const [open, setOpen] = useState(true)
-  const [chosen, setChosen] = useState<string | null>(null)
-  if (tabs.length === 0) return null
-  const selected = tabs.find(tab => tab.id === chosen)?.id ?? tabs[0]?.id
-  return (
-    <section className={css.recent} aria-labelledby="dv-explore">
-      <div className={css.recentHeader}>
-        <h2 id="dv-explore" className={css.recentTitle}>{t('探索', 'Explore')}</h2>
-        <button type="button" className={css.textButton} aria-expanded={open} onClick={() => { setOpen(value => !value) }}>
-          {open ? t('收起', 'Show less') : t('展开', 'Show more')}
-        </button>
-      </div>
-      {open && (
-        <>
-          <div className={css.exploreTabs} role="tablist" aria-label={t('探索分类', 'Explore categories')}>
-            {tabs.map(tab => (
-              <button
-                key={tab.id} type="button" role="tab" className={css.exploreTab} aria-selected={tab.id === selected}
-                data-active={tab.id === selected ? '' : undefined} onClick={() => { setChosen(tab.id) }}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-          <div role="tabpanel">{selected !== undefined && renderSlot('dv.explore', {}, { only: selected })}</div>
-        </>
-      )}
     </section>
   )
 }

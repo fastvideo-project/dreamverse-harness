@@ -9,11 +9,14 @@
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { AssetId, SessionId } from '@dv/project/types'
 
-/** A conversation's explicit video-model default. */
-export interface VideoModelSelection { provider: string; model: string }
+/** A conversation's explicit model default for one modality. */
+export interface ModelSelection { provider: string; model: string }
 
-/** Conversation defaults derived from models.select records. */
-export interface ModelSelections { conversations: Record<SessionId, VideoModelSelection | null> }
+/**
+ * Conversation defaults derived from models.select records: per conversation, the chosen model of each modality. A
+ * modality without an entry is Auto: the operator chooses.
+ */
+export interface ModelSelections { conversations: Record<SessionId, Partial<Record<ModalityId, ModelSelection>>> }
 
 declare module '@dv/project/types' {
   interface ComponentStates {
@@ -22,19 +25,32 @@ declare module '@dv/project/types' {
   }
 }
 
+/** An explicit configured worker for a generation or model lifecycle operation. */
+export interface ModelExecutionTarget { worker: string }
+
 /** Provider-reported installation and GPU residency. */
 export interface ModelRuntimeState {
   installed: boolean
   loaded: boolean
   loading: boolean
   busy: boolean
+  /** Per-worker state when the provider schedules across workers; the fields above aggregate these rows. */
+  workers?: Array<{
+    id: string
+    label: string
+    available: boolean
+    installed: boolean
+    loaded: boolean
+    loading: boolean
+    busy: boolean
+  }>
 }
 
 /** Optional provider controls over an installed model's GPU residency. */
 export interface ModelRuntime {
-  status(signal?: AbortSignal): Promise<ModelRuntimeState>
-  load(signal?: AbortSignal): Promise<void>
-  unload(signal?: AbortSignal): Promise<void>
+  status(signal?: AbortSignal, target?: ModelExecutionTarget): Promise<ModelRuntimeState>
+  load(signal?: AbortSignal, target?: ModelExecutionTarget): Promise<void>
+  unload(signal?: AbortSignal, target?: ModelExecutionTarget): Promise<void>
 }
 
 /**
@@ -61,8 +77,9 @@ export type PrimitiveId = keyof PrimitiveTypes
 /**
  * The generation tasks, each mapped to the primitive it runs on. `t2v`: a video from the prompt alone; `ref2v`: a video
  * from reference media and the prompt, optionally from a first frame; `fl2v`: a video between first and last images.
- * `i2v`: a video beginning at one image; `l2v`: a video ending at one image. A plugin adds a task through declaration merging:
- * `declare module '@dv/models' { interface TaskMap { v2v: 'video' } }`.
+ * `i2v`: a video beginning at one image; `l2v`: a video ending at one image. `v2v`: the same video regenerated from one
+ * reference video, such as a draft upscaled to 2K. A plugin adds a task through declaration merging:
+ * `declare module '@dv/models' { interface TaskMap { a2v: 'video' } }`.
  */
 export interface TaskMap {
   t2v: 'video'
@@ -70,6 +87,7 @@ export interface TaskMap {
   fl2v: 'video'
   i2v: 'video'
   l2v: 'video'
+  v2v: 'video'
 }
 
 /** One generation task, such as `ref2v`. */
@@ -105,9 +123,9 @@ export interface RenderModelFacts {
   resolutions: string[]
   /** `[width, height]` by aspect ratio and then by resolution, for every supported pair. */
   frameSizes?: Record<string, Record<string, [number, number]>>
-  /** The shortest shot in whole seconds. */
+  /** The shortest shot in seconds. */
   minDurationSec: number
-  /** The longest shot in whole seconds. */
+  /** The longest shot in seconds. */
   maxDurationSec: number
   /** The model's frame count by shot duration in whole seconds, for every duration from the minimum to the maximum. */
   numFramesByDurationSec?: Record<string, number>
@@ -149,7 +167,13 @@ export type RenderStreamEvent =
   | { kind: 'last_frame'; png: Buffer }
   | { kind: 'video_start'; mime: string }
   | { kind: 'chunk'; bytes: Buffer }
-  | { kind: 'done'; timings: Record<string, number> }
+  | {
+    kind: 'done'
+    timings: Record<string, number>
+    /** Delivered video duration when the provider measures the completed recording. */
+    durationSec?: number
+    worker?: { id: string; label: string }
+  }
 
 /**
  * One catalog entry, which a provider plugin implements and registers: one model of the provider serving one task. A
@@ -166,6 +190,12 @@ export type RenderStreamEvent =
  *   rejects for any backend failure. Aborting `signal` cancels the render and rejects with its reason.
  */
 export type ModelEntry<T extends TaskId = TaskId> = ModelKey<T> & PrimitiveTypes[TaskMap[T]]['entry'] & {
+  /** The provider reserves independent workers safely for overlapping render calls. */
+  concurrentRenders?: boolean
+  /** Whether this provider honors explicit worker targets without fallback. */
+  workerRouting?: boolean
+  /** Who operates the server that runs the model. */
+  hosting: 'managed' | 'self-hosted'
   /** Creator-facing variant name; absent, use the model key. */
   displayName?: string
   /** Present when the provider supports native model loading and unloading. */
@@ -177,7 +207,7 @@ export type ModelEntry<T extends TaskId = TaskId> = ModelKey<T> & PrimitiveTypes
    * @returns the facts.
    * @throws Error when the backend cannot be reached.
    */
-  facts(): Promise<PrimitiveTypes[TaskMap[T]]['facts']>
+  facts(target?: ModelExecutionTarget): Promise<PrimitiveTypes[TaskMap[T]]['facts']>
   /**
    * Read the model's own description of the requests it accepts: the limits that the agent needs, such as durations,
    * aspect ratios and resolutions; the inputs it takes with their media types and counts; and the parameters it
@@ -192,14 +222,14 @@ export type ModelEntry<T extends TaskId = TaskId> = ModelKey<T> & PrimitiveTypes
    * @returns the problems, each one agent-facing sentence; empty when the model renders the request.
    * @throws Error when the backend cannot be reached.
    */
-  validateGenerationRequest(request: PrimitiveTypes[TaskMap[T]]['request']): Promise<string[]>
+  validateGenerationRequest(request: PrimitiveTypes[TaskMap[T]]['request'], target?: ModelExecutionTarget): Promise<string[]>
   /**
    * Render one request, such as one shot of a `video` entry.
    * @param request - the request of the task's primitive, such as a `RenderRequest`.
    * @param signal - cancels the render.
    * @returns the result of the task's primitive, such as the render stream of a `video` entry.
    */
-  render(request: PrimitiveTypes[TaskMap[T]]['request'], signal?: AbortSignal): PrimitiveTypes[TaskMap[T]]['result']
+  render(request: PrimitiveTypes[TaskMap[T]]['request'], signal?: AbortSignal, target?: ModelExecutionTarget): PrimitiveTypes[TaskMap[T]]['result']
   /**
    * The prompt skill of this model and task, when the model has its own prompt rules: the skill name, a description
    * that names the model and the task and no tool, and the skill body. While the entry is registered and the DSH skill
@@ -210,3 +240,17 @@ export type ModelEntry<T extends TaskId = TaskId> = ModelKey<T> & PrimitiveTypes
 
 /** A filter of `dvModels.list`: an entry matches when it equals every given field. */
 export type ModelFilter = Partial<Pick<ModelKey, 'modality' | 'task' | 'provider'>>
+
+/**
+ * What `GET` and `POST /api/dv/<provider>/account` answer, discriminated by `status`. `missing`: the host has no saved
+ * key. `rejected`: the provider refused the key. `unavailable`: the check could not reach a verdict, such as a network
+ * failure. `needs-setup`: the host lacks something a render needs, described for the user in `message`. `connected`:
+ * the provider accepted the key; a figure the provider does not report is null.
+ */
+export type AccountStatus =
+  | { status: 'missing' | 'rejected' | 'unavailable' }
+  | { status: 'needs-setup'; message: string }
+  | { status: 'connected'; balanceUsd: number | null; label: string | null; limitRemainingUsd: number | null }
+
+/** The figures of a `connected` {@link AccountStatus}, as a provider's account check returns them. */
+export type AccountDetails = Omit<Extract<AccountStatus, { status: 'connected' }>, 'status'>

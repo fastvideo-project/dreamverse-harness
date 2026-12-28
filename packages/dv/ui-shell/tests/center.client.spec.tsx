@@ -122,8 +122,11 @@ function ComposerStandIn({ phase, sessionId, useFactorySlot }: FactoryComponentP
   )
 }
 
-function ChatStandIn({ sessionId, view }: PropsRuntime<'conversation.session'> & { view?: string }): ReactNode {
-  return <p data-testid="chat">{`${sessionId}:${view ?? 'stored'}`}</p>
+function ChatStandIn({ sessionId, view, inspectCall }: PropsRuntime<'conversation.session'>): ReactNode {
+  return <>
+    <p data-testid="chat">{`${sessionId}:${view ?? 'stored'}`}</p>
+    <button onClick={() => { inspectCall?.('call-1') }}>Inspect</button>
+  </>
 }
 
 function CenterViewStandIn({ projectId, session, fields, request }: PropsRuntime<'dv.center.view'>): ReactNode {
@@ -217,7 +220,7 @@ async function mountCenter(options: MountOptions = {}): Promise<Bench> {
   await runtime.mount({ inject: [...assetPoolInject], apply: assetPoolApply })
   await runtime.mount({
     inject: ['slots'],
-    /** Register the stand-in composer, chat body and center, and the center view and explore entries. */
+    /** Register the stand-in composer, chat body and center, and the template and center view entries. */
     apply(ctx: Context) {
       ctx.effect(() => ctx.slots.registerFactory({
         name: 'conversation.content',
@@ -240,20 +243,18 @@ async function mountCenter(options: MountOptions = {}): Promise<Bench> {
       )), 'test: chat')
       ctx.effect(() => ctx.slots.register({
         name: 'main.conversation', priority: -1, inject: () => ({ shell: stand.shell }),
-        children: { 'dv.explore': { kind: 'list', scope: 'root' }, 'dv.center.view': { kind: 'list', scope: 'root' } },
+        children: { 'dv.templates': { kind: 'list', scope: 'root' }, 'dv.center.view': { kind: 'list', scope: 'root' } },
       }, CenterPanel), 'test: center')
       ctx.effect(() => ctx.slots.register({ name: 'shell.overlay', id: 'dv.shell.failure' }, ActionFailureToast), 'test: failure toast')
       if (options.entries !== false) {
+        ctx.effect(() => ctx.slots.inject('dv.templates', () => ctx.slots.register(
+          { name: 'dv.templates', id: 'third-party' }, () => <button type="button">plugin template</button>,
+        )), 'test: plugin templates')
         ctx.effect(() => ctx.slots.inject('dv.center.view', function* () {
           yield ctx.slots.register({ name: 'dv.center.view', id: 'canvas', order: 0, label: () => 'Canvas' }, CenterViewStandIn)
           yield ctx.slots.register({ name: 'dv.center.view', id: 'timeline', order: 1, label: () => 'Timeline' }, CenterViewStandIn)
         }), 'test: center views')
-        ctx.effect(() => ctx.slots.inject('dv.explore', function* () {
-          yield ctx.slots.register({ name: 'dv.explore', id: 'mcp', order: 0, label: () => 'MCP tools' }, () => <p>mcp body</p>)
-          yield ctx.slots.register({ name: 'dv.explore', id: 'skills', order: 1, label: () => 'Skills' }, () => <p>skills body</p>)
-        }), 'test: explore tabs')
       }
-      followSlotTabs(ctx, 'dv.explore')
       followSlotTabs(ctx, 'dv.center.view')
     },
   })
@@ -328,7 +329,7 @@ describe('the entry page', () => {
     await waitFor(() => { expect(screen.queryByRole('alert')).toBeNull() })
   })
 
-  it('greets a blank chat with the headline, the template chips, the recent projects and the explore tabs', async () => {
+  it('greets a blank chat with the headline, the template chips and the recent projects, and no explore section', async () => {
     const bench = await mountCenter({
       main: 's0',
       summaries: [
@@ -345,11 +346,8 @@ describe('the entry page', () => {
     expect(page.queryByTestId('width-handles')).toBeNull()
     expect(bench.stand.calls).toContain('restoreSidebar()')
 
-    const chips = page.getAllByRole('button', { name: /Stream highlight|Product launch|Character drama|Music video$/u })
-      .filter(chip => chip.title === 'Coming soon')
-    expect(chips.map(chip => [chip.textContent, chip.getAttribute('aria-disabled'), chip.getAttribute('aria-describedby') === page.getByText('Coming soon', { selector: 'span' }).id]))
-      .toEqual([['Stream highlight', 'true', true], ['Product launch', 'true', true], ['Character drama', 'true', true], ['Music video', 'true', true]])
-    expect(chips.every(chip => !(chip as HTMLButtonElement).disabled)).toBe(true)
+    expect(page.getByRole('button', { name: 'plugin template' })).toBeTruthy()
+    expect(page.queryByText('Coming soon')).toBeNull()
 
     const recent = within(page.getByRole('region', { name: 'Recent projects' }))
     const cards = (): string[] => recent.getAllByRole('button').map(button => button.textContent ?? '')
@@ -373,16 +371,8 @@ describe('the entry page', () => {
     fireEvent.click(recent.getAllByRole('button')[1] as HTMLElement)
     await waitFor(() => { expect(bench.stand.calls).toContain('openProject(p3)') })
 
-    const explore = within(page.getByRole('region', { name: 'Explore' }))
-    expect(explore.getAllByRole('tab').map(tab => [tab.textContent, tab.getAttribute('aria-selected')]))
-      .toEqual([['MCP tools', 'true'], ['Skills', 'false']])
-    expect(explore.getByRole('tabpanel').textContent).toBe('mcp body')
-    fireEvent.click(explore.getByRole('tab', { name: 'Skills' }))
-    expect(explore.getByRole('tabpanel').textContent).toBe('skills body')
-    fireEvent.click(explore.getByRole('button', { name: 'Show less' }))
-    expect(explore.queryByRole('tablist')).toBeNull()
-    fireEvent.click(explore.getByRole('button', { name: 'Show more' }))
-    expect(explore.getByRole('tabpanel').textContent).toBe('skills body')
+    expect(page.queryByRole('region', { name: 'Explore' })).toBeNull()
+    expect(page.queryByRole('tablist')).toBeNull()
   })
 
   it('keeps the greeting until the chat runs, has a turn, or has an active target, and then shows the chat alone', async () => {
@@ -420,11 +410,11 @@ describe('the entry page', () => {
     expect(bench.view.view.queryByRole('heading', { level: 1 })).not.toBeNull()
   })
 
-  it('has no recent projects or explore section without projects and entries', async () => {
+  it('has no recent projects without projects', async () => {
     const bench = await mountCenter({ main: 's0', entries: false, projects: [] })
-    expect(bench.view.view.queryByRole('region')).toBeNull()
+    expect(bench.view.view.queryByRole('region', { name: 'Recent projects' })).toBeNull()
     await bench.refreshProjects()
-    expect(bench.view.view.queryByRole('region')).toBeNull()
+    expect(bench.view.view.queryByRole('region', { name: 'Recent projects' })).toBeNull()
     expect(bench.view.view.getByRole('heading', { level: 1 })).toBeDefined()
   })
 
@@ -459,13 +449,21 @@ describe('the URL restore', () => {
     expect(bench.stand.calls).toContain('goHome()')
   })
 
-  it('waits for the DSH session and Workspace lists', async () => {
-    const bench = await mountCenter({ main: 's0', listsLoading: true })
+  it('waits for both lists and inspects the current chat when navigation supersedes the startup URL', async () => {
+    const bench = await mountCenter({ hash: '#project=p1&session=s1', main: 's0', listsLoading: true })
+    act(() => { bench.store.setShell({ projectId: null }) })
     await bench.refreshProjects()
     await bench.runtime.workspaces.update((draft) => { draft.phase = 'ready' })
     expect(bench.stand.calls.filter(call => call.startsWith('goHome'))).toEqual([])
     act(() => { bench.runtime.sessions.list.update((draft) => { draft.phase = 'ready' }) })
     await waitFor(() => { expect(bench.stand.calls).toContain('goHome()') })
+    const page = bench.view.view
+    const dispatch = vi.spyOn(window, 'dispatchEvent')
+    fireEvent.click(page.getByRole('button', { name: 'Inspect' }))
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'dv:trajectory-focus', detail: { session: 's0', toolCall: 'call-1' },
+    }))
+    expect(page.getByTestId('chat').textContent).toBe('s0:chat')
   })
 
   it('waits for DSH\'s startup session, and proceeds without one after the wait', async () => {

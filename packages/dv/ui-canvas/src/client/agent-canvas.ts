@@ -27,7 +27,8 @@ export interface MountedCanvas {
  */
 export function cardsOf(nodes: readonly CanvasNode[], boxOf: (node: CanvasNode) => NodePosition): CanvasCard[] {
   return nodes.map(node => ({
-    id: node.id, type: node.type, title: node.title, shown: node.record.id, versions: node.versions.length, ...boxOf(node),
+    id: node.id, type: node.type, title: node.title, shown: node.record.id, current: node.node.current, versions: node.versions.length,
+    ...boxOf(node),
     rendering: node.flags.rendering,
   }))
 }

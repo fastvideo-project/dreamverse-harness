@@ -20,6 +20,7 @@ const isNumber = (value: unknown): value is number => typeof value === 'number' 
 const isCard = (value: unknown): value is CanvasCard => isObject(value)
   && ['id', 'type', 'title', 'shown'].every(key => typeof value[key] === 'string')
   && ['versions', 'x', 'y', 'width', 'height'].every(key => isNumber(value[key])) && typeof value['rendering'] === 'boolean'
+  && (value['current'] === null || typeof value['current'] === 'string')
 
 /**
  * @param input - the data of a `read` frame, or the body of an answer to it.

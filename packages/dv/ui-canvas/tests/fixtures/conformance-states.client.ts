@@ -48,18 +48,18 @@ export function fixtureProject(): WireState {
       },
       canvas: {
         nodes: {
-          e1: { kind: 'test_ref', name: null, versions: ['e1'], position: { x: 0, y: 0, width: null, height: null } },
-          g1: { kind: 'shot', name: null, versions: ['g1', 'g3'], position: { x: 480, y: 0, width: null, height: null } },
-          g2: { kind: 'shot', name: null, versions: ['g2'], position: { x: 480, y: 200, width: null, height: null } },
+          e1: { kind: 'test_ref', name: null, versions: ['e1'], current: 'e1', shown: 'e1', position: { x: 0, y: 0, width: null, height: null } },
+          g1: { kind: 'shot', name: null, versions: ['g1', 'g3'], current: 'g1', shown: 'g3', position: { x: 480, y: 0, width: null, height: null } },
+          g2: { kind: 'shot', name: null, versions: ['g2'], current: 'g2', shown: 'g2', position: { x: 480, y: 200, width: null, height: null } },
         },
         order: ['e1', 'g1', 'g2'],
         assets: { 'shot1.mp4': 'g1', 'shot1-last.png': 'g1', 'shot2.mp4': 'g2', 'shot2-last.png': 'g2' },
       },
       timeline: {
         timelines: [{
-          id: 't1' as TimelineId, name: '', sounds: [], sound_track_names: [], video_muted: false, muted_sound_tracks: [], clips: [
-            { id: 'cl1' as ClipId, asset: 'shot1.mp4' as AssetId, source: null, in_sec: null, out_sec: null },
-            { id: 'cl2' as ClipId, asset: 'shot2.mp4' as AssetId, source: null, in_sec: 1, out_sec: 4 },
+          id: 't1' as TimelineId, name: '', sounds: [], sound_track_names: [], muted_sound_tracks: [], video_track_volumes: [], sound_track_volumes: [], muted_video_tracks: [], track_order: ['video', 'sound'], clips: [
+            { id: 'cl1' as ClipId, asset: 'shot1.mp4' as AssetId, source: null, in_sec: null, out_sec: null, start_sec: 0, track: 0 },
+            { id: 'cl2' as ClipId, asset: 'shot2.mp4' as AssetId, source: null, in_sec: 1, out_sec: 4, start_sec: 0, track: 0 },
           ],
         }],
       },

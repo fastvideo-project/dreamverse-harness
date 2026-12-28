@@ -90,7 +90,7 @@ function nodeOf(runtime: SlotTestRuntime, state: WireState, id: string): NodeVie
 const assetsOf = (state: WireState, node: NodeView): Record<string, Asset> =>
   Object.fromEntries(state.assets.filter(entry => node.assets.includes(entry.id)).map(entry => [entry.id, entry]))
 
-const cardHost = (): CardHost => ({ run: vi.fn<CardHost['run']>(), rerun: vi.fn<CardHost['rerun']>() })
+const cardHost = (): CardHost => ({ run: vi.fn<CardHost['run']>(), rerun: vi.fn<CardHost['rerun']>(), importInto: vi.fn<CardHost['importInto']>() })
 
 async function candidates(sources: readonly MentionSource[]) {
   return await sources[0]?.candidates({} as never, { query: '', signal: new AbortController().signal } as never) ?? []
@@ -115,16 +115,16 @@ describe('the character plugin', () => {
     const node = nodeOf(runtime, state, 'n1')
     if (node === undefined) throw new Error('no node n1')
     expect([node.type, node.title, node.assets]).toEqual(['character', '阿明', ['shot1-last.png', 'ref.png']])
-    const card = runtime.renderSlot('dv.canvas.card', { node, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'character' })
+    const card = runtime.renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'character' })
     expect([card.view.getByText('角色'), card.view.getByText('2 张参考图 · 第 2 版')]).toHaveLength(2)
     expect(runtime.ctx.dvCanvas.versionKinds.getSnapshot().map(kind => [kind.kind, kind.label(), kind.node(state, 'c1')])).toEqual([['character', '角色', 'n1']])
 
     const host = {
       run: vi.fn<EditorHost['run']>(), rerun: vi.fn<EditorHost['rerun']>(), pickAssets: vi.fn<EditorHost['pickAssets']>(), preview: vi.fn<EditorHost['preview']>(),
-      importFiles: vi.fn<EditorHost['importFiles']>(),
+      importFiles: vi.fn<EditorHost['importFiles']>(), importInto: vi.fn<EditorHost['importInto']>(),
       openNode: vi.fn<EditorHost['openNode']>(), close: vi.fn<EditorHost['close']>(),
     } satisfies EditorHost
-    const { view } = runtime.renderSlot('dv.canvas.editor', { node, state, operations: [], host }, { entryKey: 'character' })
+    const { view } = runtime.renderSlot('dv.canvas.editor', { staged: [], node, state, operations: [], host }, { entryKey: 'character' })
     fireEvent.click(view.getByRole('button', { name: '移除 ref.png' }))
     expect(host.run).toHaveBeenLastCalledWith({
       operation: 'character.update', params: { character: 'c1' }, inputs: [{ role: 'reference', ref: 'shot1-last.png' }], intent: '在画布上移除 阿明 的一个参考',
@@ -182,7 +182,7 @@ describe('the character plugin', () => {
     const state = nounState()
     const node = nodeOf(runtime, state, 'n1')
     if (node === undefined) throw new Error('no node n1')
-    const { container } = runtime.renderSlot('dv.canvas.card', { node, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'character' })
+    const { container } = runtime.renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'character' })
     expect(container.textContent).toContain('角色')
 
     await plugin.dispose()

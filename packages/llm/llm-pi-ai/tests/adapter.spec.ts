@@ -73,6 +73,323 @@ beforeEach(() => {
 })
 
 describe('PiAiAdapter provider routing', () => {
+  it('reports an exhausted estimated context budget as a context-window failure instead of silently requesting one token', async () => {
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await harness(server.url, {
+      api: 'openai-completions',
+      models: [{ id: 'budget-test', contextWindow: 8192, maxTokens: 128 }],
+    })
+    const messages = [createUserMessage({
+      content: [{ type: 'text', text: 'word '.repeat(10000) }],
+      source: { kind: 'model', provider: 'deepseek', model: 'budget-test' },
+    })]
+    const failed = await assemble(ctx, { model: 'budget-test', messages })
+    expect(failed.finish).toMatchObject({ kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE } })
+    if (failed.finish.kind !== 'error') throw new Error('expected an error finish')
+    expect(failed.finish.failure.message).toMatch(/8192-token context window.*compact the conversation/)
+    expect(server.requests).toHaveLength(0)
+
+    const explicit = await assemble(ctx, { model: 'budget-test', messages, maxTokens: 64 })
+    expect(explicit.finish).toMatchObject({ kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE } })
+    expect(server.requests).toHaveLength(0)
+
+    await assemble(ctx, { model: 'budget-test', messages, maxTokens: 1 })
+    expect(server.requests).toHaveLength(1)
+  })
+
+  it.each(['openai-responses', 'anthropic-messages'])('reports an exhausted estimated context budget on %s before sending', async (api) => {
+    const server = await mockServer([])
+    const ctx = await harness(server.url, {
+      api,
+      models: [{ id: 'budget-test', contextWindow: 8192, maxTokens: 128 }],
+    })
+    const failed = await assemble(ctx, {
+      model: 'budget-test',
+      messages: [createUserMessage({
+        content: [{ type: 'text', text: 'word '.repeat(10000) }],
+        source: { kind: 'model', provider: 'deepseek', model: 'budget-test' },
+      })],
+    })
+    expect(failed.finish).toMatchObject({ kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE } })
+    expect(server.requests).toHaveLength(0)
+  })
+
+  it.each([
+    ['chat-template', 'chatTemplateKwargs', 'chat_template_kwargs'],
+    ['baseten', 'chatTemplateArgs', 'chat_template_args'],
+  ] as const)('reserves answer room for the %s reasoning budget variable', async (thinkingFormat, field, wireField) => {
+    const server = await mockServer([{ events: textEvents }, { events: textEvents }])
+    const ctx = await harness(server.url, {
+      api: 'openai-completions',
+      compat: { thinkingFormat },
+      models: [
+        {
+          id: 'computed-budget',
+          reasoningEfforts: { high: 'high' },
+          compat: { [field]: { reasoning_budget: { $var: 'thinking.budget' } } },
+        },
+        {
+          id: 'static-budget',
+          reasoningEfforts: { high: 'high' },
+          compat: { [field]: { reasoning_budget: 64 } },
+        },
+      ],
+    })
+    const request = { reasoningEffort: ReasoningEffortId('high'), messages: [] }
+    const impossible = await assemble(ctx, { ...request, model: 'computed-budget', maxTokens: 1024 })
+    expect(impossible.finish).toMatchObject({ kind: 'error', failure: { code: 'INVALID_REQUEST' } })
+    expect(server.requests).toHaveLength(0)
+
+    await assemble(ctx, { ...request, model: 'computed-budget', maxTokens: 2048 })
+    expect(server.requests[0]).toMatchObject({ [wireField]: { reasoning_budget: 1024 } })
+
+    await assemble(ctx, { ...request, model: 'static-budget', maxTokens: 128 })
+    expect(server.requests[1]).toMatchObject({ [wireField]: { reasoning_budget: 64 } })
+  })
+
+  it.each([0, -1, 2.5, Number.MAX_SAFE_INTEGER + 1])('rejects invalid thinkingBudgets value %s at plugin load', async (high) => {
+    const server = await mockServer([])
+    await expect(harness(server.url, {
+      api: 'openai-completions',
+      compat: { thinkingTokenBudgetField: 'thinking_token_budget' },
+      thinkingBudgets: { high },
+      models: [{ id: 'budget-test', reasoningEfforts: { high: 'high' } }],
+    })).rejects.toThrow()
+    expect(server.requests).toHaveLength(0)
+  })
+
+  it.each([0, -5, 1.5, Number.NaN])('rejects non-positive or non-integer maxTokens %s before sending', async (maxTokens) => {
+    const server = await mockServer([])
+    const ctx = await harness(server.url, {
+      api: 'openai-completions',
+      models: [{ id: 'budget-test', contextWindow: 8192, maxTokens: 2048 }],
+    })
+    const result = await assemble(ctx, { model: 'budget-test', messages: [], maxTokens })
+    expect(result.finish.kind).toBe('error')
+    if (result.finish.kind !== 'error') throw new Error('expected an error finish')
+    expect(result.finish.failure.code).toBe('INVALID_REQUEST')
+    expect(result.finish.failure.message).toContain('positive integer')
+    expect(server.requests).toHaveLength(0)
+  })
+
+  it('rejects maxTokens=1 on active reasoning-budget routes while keeping it allowed when reasoning is off', async () => {
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await harness(server.url, {
+      api: 'openai-completions',
+      compat: { supportsThinkingTokenBudget: true },
+      models: [{ id: 'budget-test', contextWindow: 8192, maxTokens: 2048, reasoningEfforts: { off: null, high: 'high' } }],
+    })
+    const active = await assemble(ctx, {
+      model: 'budget-test',
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: [],
+      maxTokens: 1,
+    })
+    expect(active.finish.kind).toBe('error')
+    if (active.finish.kind !== 'error') throw new Error('expected an error finish')
+    expect(active.finish.failure.code).toBe('INVALID_REQUEST')
+    expect(active.finish.failure.message).toContain('Increase maxTokens')
+    expect(server.requests).toHaveLength(0)
+
+    await assemble(ctx, {
+      model: 'budget-test',
+      reasoningEffort: ReasoningEffortId('off'),
+      messages: [],
+      maxTokens: 1,
+    })
+    expect(server.requests).toHaveLength(1)
+  })
+
+  it('distinguishes reasoning-budget compat switches and reports context pressure leaving 2..1024 tokens', async () => {
+    const server = await mockServer([{ events: textEvents }, { events: textEvents }])
+    const ctx = await harness(server.url, {
+      api: 'openai-completions',
+      models: [
+        {
+          id: 'supports-flag',
+          contextWindow: 8192,
+          maxTokens: 2048,
+          reasoningEfforts: { high: 'high' },
+          compat: { supportsThinkingTokenBudget: true },
+        },
+        {
+          id: 'non-budget-vars',
+          contextWindow: 8192,
+          maxTokens: 2048,
+          reasoningEfforts: { high: 'high' },
+          compat: {
+            thinkingFormat: 'chat-template',
+            chatTemplateKwargs: { cleared: null, enable_thinking: { $var: 'thinking.enabled' } },
+          },
+        },
+        {
+          id: 'empty-template',
+          contextWindow: 8192,
+          maxTokens: 2048,
+          reasoningEfforts: { high: 'high' },
+          compat: { thinkingFormat: 'chat-template' },
+        },
+      ],
+    })
+    const tightMessages = [createUserMessage({
+      content: [{ type: 'text', text: 'word '.repeat(2800) }],
+      source: { kind: 'model', provider: 'deepseek', model: 'supports-flag' },
+    })]
+
+    const squeezed = await assemble(ctx, {
+      model: 'supports-flag',
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: tightMessages,
+    })
+    expect(squeezed.finish.kind).toBe('error')
+    if (squeezed.finish.kind !== 'error') throw new Error('expected an error finish')
+    expect(squeezed.finish.failure.code).toBe(CONTEXT_WINDOW_EXCEEDED_CODE)
+    expect(squeezed.finish.failure.message).toMatch(/only \d+ output tokens/)
+    expect(server.requests).toHaveLength(0)
+
+    await assemble(ctx, {
+      model: 'non-budget-vars',
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: tightMessages,
+    })
+    await assemble(ctx, {
+      model: 'empty-template',
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: tightMessages,
+    })
+    expect(server.requests).toHaveLength(2)
+  })
+
+  it('enforces shared-ceiling reasoning budgets on non-adaptive anthropic-messages and exempts adaptive models', async () => {
+    const server = await mockServer([
+      { status: 401, body: JSON.stringify({ error: { message: 'reached wire' } }) },
+    ])
+    const ctx = await harness(server.url, {
+      api: 'anthropic-messages',
+      models: [
+        { id: 'claude-budget-default', contextWindow: 8192, maxTokens: 4096, reasoningEfforts: { high: 'high' } },
+        {
+          id: 'claude-budget-small',
+          contextWindow: 8192,
+          maxTokens: 1024,
+          reasoningEfforts: { high: 'high' },
+          compat: { forceAdaptiveThinking: false },
+        },
+        {
+          id: 'claude-adaptive',
+          contextWindow: 8192,
+          maxTokens: 1024,
+          reasoningEfforts: { high: 'high' },
+          compat: { forceAdaptiveThinking: true },
+        },
+      ],
+    })
+    const tightMessages = [createUserMessage({
+      content: [{ type: 'text', text: 'word '.repeat(2800) }],
+      source: { kind: 'model', provider: 'deepseek', model: 'claude-budget-default' },
+    })]
+
+    const squeezed = await assemble(ctx, {
+      model: 'claude-budget-default',
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: tightMessages,
+    })
+    expect(squeezed.finish.kind).toBe('error')
+    if (squeezed.finish.kind !== 'error') throw new Error('expected an error finish')
+    expect(squeezed.finish.failure.code).toBe(CONTEXT_WINDOW_EXCEEDED_CODE)
+    expect(squeezed.finish.failure.message).toMatch(/only \d+ output tokens/)
+
+    const intrinsic = await assemble(ctx, {
+      model: 'claude-budget-small',
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: [],
+    })
+    expect(intrinsic.finish.kind).toBe('error')
+    if (intrinsic.finish.kind !== 'error') throw new Error('expected an error finish')
+    expect(intrinsic.finish.failure.code).toBe('INVALID_REQUEST')
+    expect(intrinsic.finish.failure.message).toContain('Increase maxTokens')
+    expect(server.requests).toHaveLength(0)
+
+    await assemble(ctx, {
+      model: 'claude-adaptive',
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: tightMessages,
+    })
+    expect(server.requests).toHaveLength(1)
+  })
+
+  it('enforces shared-ceiling reasoning budgets on non-adaptive Bedrock Claude and exempts adaptive and non-Claude models', async () => {
+    vi.stubEnv('AWS_BEDROCK_FORCE_HTTP1', '1')
+    vi.stubEnv('AWS_BEDROCK_SKIP_AUTH', '1')
+    const server = await mockServer([
+      { status: 401, body: JSON.stringify({ message: 'reached wire' }) },
+      { status: 401, body: JSON.stringify({ message: 'reached wire' }) },
+    ])
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        'amazon-bedrock': {
+          apiKeyEnv: 'PI_TEST_KEY',
+          baseURL: server.url,
+          models: [
+            { id: 'anthropic.claude-sonnet-4-5-20250929-v1:0', contextWindow: 8192, maxTokens: 4096 },
+            {
+              id: 'arn:aws:bedrock:us-east-1:123:application-inference-profile/sonnet',
+              name: 'Claude Sonnet 4.5',
+              contextWindow: 8192,
+              maxTokens: 1024,
+              reasoningEfforts: { high: 'high' },
+            },
+            { id: 'anthropic.claude-opus-4-6-v1', contextWindow: 8192, maxTokens: 1024 },
+            { id: 'amazon.nova-2-lite-v1:0', contextWindow: 8192, maxTokens: 1024 },
+          ],
+        },
+      },
+    })
+    const tightMessages = [createUserMessage({
+      content: [{ type: 'text', text: 'word '.repeat(2800) }],
+      source: { kind: 'model', provider: 'amazon-bedrock', model: 'anthropic.claude-sonnet-4-5-20250929-v1:0' },
+    })]
+
+    const squeezed = await assemble(ctx, {
+      provider: 'amazon-bedrock',
+      model: 'anthropic.claude-sonnet-4-5-20250929-v1:0',
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: tightMessages,
+    })
+    expect(squeezed.finish.kind).toBe('error')
+    if (squeezed.finish.kind !== 'error') throw new Error('expected an error finish')
+    expect(squeezed.finish.failure.code).toBe(CONTEXT_WINDOW_EXCEEDED_CODE)
+    expect(squeezed.finish.failure.message).toMatch(/only \d+ output tokens/)
+
+    const intrinsic = await assemble(ctx, {
+      provider: 'amazon-bedrock',
+      model: 'arn:aws:bedrock:us-east-1:123:application-inference-profile/sonnet',
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: [],
+    })
+    expect(intrinsic.finish.kind).toBe('error')
+    if (intrinsic.finish.kind !== 'error') throw new Error('expected an error finish')
+    expect(intrinsic.finish.failure.code).toBe('INVALID_REQUEST')
+    expect(intrinsic.finish.failure.message).toContain('Increase maxTokens')
+    expect(server.requests).toHaveLength(0)
+
+    await assemble(ctx, {
+      provider: 'amazon-bedrock',
+      model: 'anthropic.claude-opus-4-6-v1',
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: tightMessages,
+    })
+    await assemble(ctx, {
+      provider: 'amazon-bedrock',
+      model: 'amazon.nova-2-lite-v1:0',
+      reasoningEffort: ReasoningEffortId('high'),
+      messages: tightMessages,
+    })
+    expect(server.requests).toHaveLength(2)
+  })
+
   it('resolves a catalog model dynamically and uses a private endpoint', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(server.url)

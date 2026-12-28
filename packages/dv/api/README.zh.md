@@ -44,7 +44,7 @@ kind: "package-reference"
 | `/api/dv/projects` | GET | 无 | `WireProject[]`（`{id, title, created_at, path}`），最新在前；`id` 是项目文件夹的 DSH Workspace 的 ID，`path` 是该文件夹 |
 | `/api/dv/projects` | POST | `{title, surface}`，或 `{folder, session}` | 从视图新建的项目，位于 DreamVerse 文件夹中以其标题命名的新文件夹；或对话会话 `session` 在其文件夹 `folder` 中的项目，以文件夹名为标题，其 `proj.create` 记录的界面为 `chat`（已是项目的文件夹保持不变）：`ProjectInfo` `{id, title, created_at, path}` |
 | `/api/dv/projects/untitled` | POST | `{name}` | `{path}`：在 `@dv/project` 的 DreamVerse 文件夹中新建的空文件夹（`newProjectFolder`），供还没有项目的对话使用 |
-| `/api/dv/projects/summary` | GET | 可选 `project`、可选 `timeline` | `WireProjectSummary[]`（`{project, cover, edited_at}`），每个项目一条，或只有指定的项目：`cover` 是 `timeline` 指定的时间线（带 `project` 且该项目有这条时间线时）上第一个有素材的片段，否则是第一条时间线上的，形式为视频或图片的 `{asset, mime}`（素材 ID 及其 MIME 类型）；没有这样的片段时，是已完成记录的第一张图片产出的 `{asset, mime}`，否则为 null；`edited_at` 是最后一条记录的时间。每条从项目的当前状态读取。列出所有项目时，读不出状态的项目得到空条目（`cover` 和 `edited_at` 为 null），服务器在控制台输出警告；带 `project` 时，该项目的错误就是响应 |
+| `/api/dv/projects/summary` | GET | 可选 `project`、可选 `timeline` | `WireProjectSummary[]`（`{project, cover, edited_at}`），每个项目一条，或只有指定的项目：`cover` 是 `timeline` 指定的时间线（带 `project` 且该项目有这条时间线时）上最早开始的有素材的片段（同时开始的片段中取编号最小的视频轨上的），否则是第一条时间线上的，形式为视频或图片的 `{asset, mime}`（素材 ID 及其 MIME 类型）；没有这样的片段时，是已完成记录的第一张图片产出的 `{asset, mime}`，否则为 null；`edited_at` 是最后一条记录的时间。每条从项目的当前状态读取。列出所有项目时，读不出状态的项目得到空条目（`cover` 和 `edited_at` 为 null），服务器在控制台输出警告；带 `project` 时，该项目的错误就是响应 |
 | `/api/dv/projects/rename` | POST | `{project, title}` | `{title}`，重名时追加 ` 2`、` 3`…… 使其唯一 |
 | `/api/dv/projects/delete` | POST | `{project}` | `{ok}`；`dvProject.removeProject` 注销项目的 Workspace 并保留其文件夹 |
 | `/api/dv/state` | GET | `project` | `WireState`：`{project, head, tip, components, assets}`：当前位置（`head`）、历史列表的最后一步（`tip`）、当前状态中与 Project 算出的一致的每个组件状态切片，以及 `ProjectAsset` 条目：当前状态中的每个素材，加上项目任何 `asset.import` 记录产出的每个素材，包括被丢弃的记录（当前位置之后的步骤或被丢弃的步骤生成的素材不列出），每个条目带本项目自己的导入 `name` 和 `created_at`，以及 `made_by`（当前状态中创建它的记录的操作，否则为 `asset.import`，否则为 null） |
@@ -53,12 +53,12 @@ kind: "package-reference"
 | `/api/dv/operation` | POST | `OperationRequest` `{project, operation, inputs?, params?, intent?, surface, session?, based_on?, supersedes?}`；`inputs` = `[{role, ref}]`，`ref` 是引用文本 | `ProjectRecord`，已完成或 `pending` |
 | `/api/dv/operation/check` | POST | 与 `/api/dv/operation` 相同的 `OperationRequest` | `OperationCheck` `{problems}`：`dvProject.check`，不写任何内容。`problems` 存放 `/api/dv/operation` 此刻拒绝这次调用时用的句子，调用可以运行时为空。未知操作和无法解析的输入文本也算问题。 |
 | `/api/dv/models` | GET | — | [`@dv/models`](../models/README.zh.md) 中每个模型一个条目，与 `dv_models_get` 返回的相同：`dvModels.catalog()`；模型目录未挂载时为 `[]` |
-| `/api/dv/assets/import` | POST | 原始文件作为请求体；查询参数 `project`、`name`、`mime`、`surface`（`canvas \| asset_pool`，其他值回 `400` `invalid_params`）、`session?` | `{asset, record}`：`AssetId` 和 `asset.import` 记录；从画布导入时带 `place: true` 运行，因此素材也会放到画布上 |
+| `/api/dv/assets/import` | POST | 原始文件作为请求体；查询参数 `project`、`name`、`mime`、`surface`（`canvas \| asset_pool`，其他值回 `400` `invalid_params`）、`session?`、`based_on?`（一条记录；导入成为显示该记录的画布节点的下一个版本，例如 `asset.placeholder` 的空节点，它以 `400` `invalid_params` 拒绝其他媒体类型的文件） | `{asset, record}`：`AssetId` 和 `asset.import` 记录；从画布导入时带 `place: true` 运行，因此素材也会放到画布上 |
 | `/api/dv/undo` | POST | `{project, to?}`：把当前位置往回移一步，或移到历史列表中的步骤 `to`，可在当前位置之前或之后；不写记录 | `{tip, at}`：最后一步和当前位置 |
 | `/api/dv/redo` | POST | `{project}`：把当前位置往前移一步；不写记录 | `{tip, at}` |
 | `/api/dv/stale/accept` | POST | `{project, record, session?, surface}` | `proj.stale_accept` 记录 |
 | `/api/dv/history` | POST | `{project, actor?, component?, operation?, kind?, status?, session?, turn?, tool_call?, records?, before?, limit?}`；`records` 是数组；`limit` 取 1 到 200，默认 50 | `WireHistory` `{entries, assets}`：`dvProject.listHistory` 的条目 `{record, place}`，即历史列表中的步骤（最新的在前），`place` 是相对当前位置的 `before`、`current` 或 `after`，以及条目提到的每个素材；这是只读请求，不写记录 |
-| `/dv/events?project=<id>` | GET | — | `text/event-stream`：先 `ready`，再是 `record`、`update` 和 `line` 事件，每个事件带一个 `ProjectEvent`；每次写入和每次移动之后都有一个 `line` 事件 `{kind: 'line', tip, at}` |
+| `/dv/events?project=<id>` | GET | — | `text/event-stream`：先 `ready`，再是 `record`、`update` 和 `line` 事件，每个事件带一个 `ProjectEvent`；每次写入和每次移动之后都有一个 `line` 事件 `{kind: 'line', tip, at}`；模型目录每次变化之后都有一个数据为 `{}` 的 `models` 事件 |
 
 `surface` 是 `canvas`、`timeline` 或 `asset_pool`；其他值都按 `canvas` 处理，素材导入除外：它只接受 `canvas` 或 `asset_pool`。一次运行以人的身份调用 `dvProject.run`，作为项目当前位置之后的一步，请求所属的对话记为记录的 `session`；当某个输入指向尚未完成的记录时改为排队。每条路由（包括事件流）的每个错误都以 JSON 体 `{error, code, ...details}` 回答：`error` 是消息文本，`code` 是下表中的一个错误码；`details` 携带拒绝的附加字段。
 
@@ -80,7 +80,7 @@ kind: "package-reference"
 <details>
 <summary>实现内部——点击展开</summary>
 
-`DvApi` 在 `dvProject` 和 `dvAssetPool` 之上构造一个 `ApiHandlers`；操作列表和一次运行的操作来自 `dvProject.listOperations()`，运行的 `inputs` 由 `dvProject.parseInputs` 解析，工作区路由列出 `dvProject.listProjects()`。任务路由在每次请求时用 `ctx.get` 读取可选的 `dvModels`。在 `ctx.inject(['connection'])` 里它用 `connection.fetch.register` 注册各条 Fetch 路由，包括素材导入、工作区和项目管理路由在内的每条路由都经过 `src/api.ts` 中同一个 `answer` 包装，把 `ApiRequestError` 或 `ProjectError` 映射成它的状态码和错误码，其他错误映射成 500 `internal_error`；同一文件中的 `requireProject` 检查每条路由指定的项目。`/dv/events` 写出同样的错误体。在 `ctx.inject(['webServer'])` 里它注册 `/dv/events` 前缀路由，通过 `requestRejection` 询问 Connection 请求是否带有效 cookie，再把响应交给 `serveEventStream`；后者订阅 `dvProject.subscribe(projectId)`，每次变化写一帧 `event:`/`data:`，直到请求关闭。`toWireState` 原样发送 `ProjectState` 及其 `components`，再加上素材列表：已创建的素材、整个历史中每条记录的输出和已解析输入、每个角色、场景和风格版本的参考图，以及每个时间线片段的并集。
+`DvApi` 在 `dvProject` 和 `dvAssetPool` 之上构造一个 `ApiHandlers`；操作列表和一次运行的操作来自 `dvProject.listOperations()`，运行的 `inputs` 由 `dvProject.parseInputs` 解析，工作区路由列出 `dvProject.listProjects()`。任务路由在每次请求时用 `ctx.get` 读取可选的 `dvModels`。在 `ctx.inject(['connection'])` 里它用 `connection.fetch.register` 注册各条 Fetch 路由，包括素材导入、工作区和项目管理路由在内的每条路由都经过 `src/api.ts` 中同一个 `answer` 包装，把 `ApiRequestError` 或 `ProjectError` 映射成它的状态码和错误码，其他错误映射成 500 `internal_error`；同一文件中的 `requireProject` 检查每条路由指定的项目。`/dv/events` 写出同样的错误体。在 `ctx.inject(['webServer'])` 里它注册 `/dv/events` 前缀路由，通过 `requestRejection` 询问 Connection 请求是否带有效 cookie，再把响应交给 `serveEventStream`；后者订阅 `dvProject.subscribe(projectId)`，并订阅流打开时用 `ctx.get` 读取的 `dvModels.onChanged`，每次变化写一帧 `event:`/`data:`，直到请求关闭。`toWireState` 原样发送 `ProjectState` 及其 `components`，再加上素材列表：已创建的素材、整个历史中每条记录的输出和已解析输入、每个角色、场景和风格版本的参考图，以及每条时间线所有视频轨上的片段和声音的素材的并集。
 
 | 文件 | 内容 |
 | --- | --- |

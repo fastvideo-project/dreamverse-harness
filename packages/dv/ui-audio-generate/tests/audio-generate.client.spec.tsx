@@ -47,7 +47,7 @@ describe('@dv/ui-audio-generate', () => {
     const type = canvas.nodeTypes.getSnapshot().find(entry => entry.id === '@dv/ui-audio-generate')
     const record = { id: 'a1', operation: 'audio.generate', outputs: [] } as never
     const entry = type?.entry({
-      id: 'a1', node: { kind: 'audio', name: null, versions: ['a1'], position: { x: 0, y: 0, width: null, height: null } },
+      id: 'a1', node: { kind: 'audio', name: null, versions: ['a1'], current: 'a1', shown: 'a1', position: { x: 0, y: 0, width: null, height: null } },
       record, state: { assets: [] } as never, operations: [], language: 'zh',
     })
     expect({

@@ -29,8 +29,70 @@ export interface NodeType {
   color: string
   /** The words that the canvas draws over the body of a running node and inside the frame of a failed node. */
   status?: NodeStatusText
+  /**
+   * Whether a click on a selected node of this type opens its editor, so a first click selects the node and a second one
+   * opens it at any pace; a double click opens it as it opens any node. Absent means false.
+   */
+  opensOnClick?: boolean
   /** The parts of one node that vary by type, from the node and one of its versions; a pending version has no outputs. */
   entry(node: NodeInput): TypeEntry
+  /**
+   * What a double click on a node of this type does in place of opening the floating editor, such as showing the
+   * timeline view of a timeline node; absent opens the editor. The floating editor of such a type is a small panel
+   * with the node's name alone, which opens to rename the node where the caption is too small to type in.
+   */
+  open?(node: NodeView): void
+  /**
+   * The write that renames the item that a node of this type shows, such as `timeline.rename` for a timeline node,
+   * for a type whose title is that item's name. The canvas sends it in place of `canvas.node_rename`, which the host
+   * refuses for a kind whose maker names a rename operation; absent names the node itself.
+   * @param node - the node.
+   * @param name - the trimmed name from the name field; it can be empty.
+   * @returns the request, or null for a name that changes nothing.
+   */
+  rename?(node: NodeView, name: string): CanvasRequest | null
+  /**
+   * Whether the editor's version strip marks the current version and offers 设为当前版本 / Set as current version, for
+   * a type whose maker sets `chooseCurrent` in `@dv/canvas`, such as a generation kind; absent offers neither.
+   */
+  choosesCurrent?: boolean
+  /**
+   * The operation whose next call a link into a node of this type adds an input to, such as `shot.render` for a video
+   * take: the canvas offers the roles of the operation's declared inputs that the linked node can fill, and the node's
+   * editor body receives the staged inputs in `EditorOwner.staged`. Absent, or undefined for one node, takes no links.
+   * @param node - the node.
+   * @param operations - the declared operations.
+   * @returns the operation name.
+   */
+  linkOperation?(node: NodeView, operations: readonly WireOperation[]): string | undefined
+  /**
+   * The writes that a link into a node of this type can run at once, such as adding the linked video to the end of a
+   * timeline; the canvas lists them in the link's menu above the roles of `linkOperation` and runs a picked one as a
+   * canvas write. Absent, or empty for one source, offers none.
+   * @param node - the node under the link.
+   * @param source - what the linked node offers.
+   * @param state - the project state.
+   * @returns the writes, top first.
+   */
+  linkActions?(node: NodeView, source: LinkSource, state: WireState): LinkAction[]
+}
+
+/**
+ * What a node offers through a link: each asset or version it can give, with its media type (`version` for a version
+ * of a reference kind, `<id>@<version>`), in the node's order; an empty node offers nothing yet and names the media type
+ * that fills it in `empty`.
+ */
+export interface LinkSource {
+  offers: ReadonlyArray<{ ref: string; media: string }>
+  empty: string | null
+}
+
+/** A write that a link into a node runs at once when the user picks it. */
+export interface LinkAction {
+  /** Unique within the node type's actions. */
+  id: string
+  label(): string
+  request: CanvasRequest
 }
 
 /** What a type supplies for one node at one version. */
@@ -43,10 +105,21 @@ export interface TypeEntry {
   assets?: readonly string[]
   /** One of `assets` that stands for the node in small views; default `assets[0]`. */
   preview?: string
+  /**
+   * For an empty node that a file or a take of one media type fills, such as a blank image node, that media type: a link
+   * from the node fits the roles of that type and waits for the node to be filled before it adds an input.
+   */
+  emptyMedia?: string
   /** The node's sizing, for the default size of a node without a stored size and the limits of a resize. */
   sizing: NodeSizing
   /** The kernel reference that this node stands for in a prompt, when it is not its record. */
   ref?: { kind: string; id: string }
+  /**
+   * What the node uses without owning it, such as the clips and sounds of a timeline: assets, and records whose outputs
+   * it waits for. The canvas draws an edge from the node of each to this node, and while this node is selected it
+   * outlines those nodes.
+   */
+  uses?: { assets: readonly string[]; records: readonly string[] }
 }
 
 /** The status words of a type's nodes in the interface language. */
@@ -133,10 +206,15 @@ export interface NodeHost {
   openNode(nodeId: string): void
   /** Close the editor and clear the selection. */
   close(): void
+  /**
+   * Import a local file as a canvas import whose record is `based_on` record `basedOn`, so it becomes the next version
+   * of the node that shows that record, such as an empty asset node. The canvas shows the error of a refused import.
+   */
+  importInto(basedOn: string, file: File): void
 }
 
 /** What the canvas lends a card body: the writes of the node host. */
-export type CardHost = Pick<NodeHost, 'run' | 'rerun'>
+export type CardHost = Pick<NodeHost, 'run' | 'rerun' | 'importInto'>
 
 /**
  * What the canvas lends an editor body: the node host with the editor's asset picker and file import, and a rerun that
@@ -169,6 +247,32 @@ export interface RecordsInUse {
 }
 
 /**
+ * One section of the canvas's 添加 / Add menu: what a plugin can put on the canvas, such as the project's timelines.
+ * Registry `dvCanvas.addMenu`, keyed by `id`.
+ */
+export interface AddMenuSection {
+  /** The registering package; a refused key names it. */
+  id: string
+  /** Sections show in ascending order. */
+  order: number
+  /** The section heading in the interface language. */
+  label(): string
+  /** The items of one project state, top first; an empty list shows the section with the canvas's empty words. */
+  items(state: WireState): AddMenuItem[]
+}
+
+/** One item of an {@link AddMenuSection}. */
+export interface AddMenuItem {
+  /** Unique within its section. */
+  key: string
+  label: string
+  /** The node that already shows the item, which the canvas selects and centers instead of writing; null for none. */
+  node: string | null
+  /** The write that puts the item on the canvas; the canvas selects and centers the node of its record once it appears. */
+  request: CanvasRequest
+}
+
+/**
  * One command on a node, drawn by the canvas in the editor header and inside the frame of a node whose newest version failed.
  * `shows` alone decides where it applies, and it narrows the node that `run` receives to `N`.
  */
@@ -183,6 +287,27 @@ export interface NodeAction<N extends NodeView = NodeView> {
   run(node: N, host: NodeHost): void
 }
 
+/**
+ * One node entry of the canvas's right-click menu, under Upload: a write that makes a blank node, which the user fills
+ * afterwards. The canvas runs the write as a canvas write and moves the new node to the point of the right click.
+ * Registry `dvCanvas.creators`, keyed by `id`; the menu lists the entries by `order`.
+ */
+export interface NodeCreator {
+  /** Unique, such as '@dv/ui-text-node:text'; the owner is the part before ':'. */
+  id: string
+  label(): string
+  order: number
+  /** The write whose record makes the node: the ID of the record is the ID of the node. */
+  request(state: WireState): CanvasRequest
+  /**
+   * The `NodeType.linkOperation` of the node that the write makes, so a link dropped on empty canvas can create the node
+   * linked; absent, or undefined for the declared operations, keeps the entry out of that menu.
+   * @param operations - the declared operations.
+   * @returns the operation name.
+   */
+  linkOperation?(operations: readonly WireOperation[]): string | undefined
+}
+
 /** The registries of the canvas, provided by `@dv/ui-canvas` as `ctx.dvCanvas`. */
 export interface DvCanvas {
   /** Keyed by `type`. */
@@ -193,22 +318,47 @@ export interface DvCanvas {
   versionKinds: Registry<VersionKind>
   /** Keyed by `id`. */
   actions: Registry<NodeAction>
+  /** Keyed by `id`. */
+  creators: Registry<NodeCreator>
+  addMenu: Registry<AddMenuSection>
 }
 
 /**
  * Owner props of a card body, which owns the inside of the node's frame and paints its own fill: a card-like body
- * paints `CARD_SURFACE` of `@dv/ui-kit/frame.ts`, and a body that shows a picture paints only the picture. The canvas
- * draws the caption above the frame (`title`, unseen dot, stale tag, `meta`), the frame outline and selection ring,
- * the status words over the body, the failed words with the actions that show on them in place of the body, and the
- * badges.
+ * paints `CARD_SURFACE` of `@dv/ui-kit/frame.ts`, and a body that shows a picture paints only the picture. A press on a
+ * control of the body (a button, an input, a select, a text area, a link, a slider, a menu, a dialog, or an element
+ * marked `data-node-interactive`) selects the node without moving it and leaves the gesture to the body; a press
+ * anywhere else in the body moves the node as on its caption. The canvas ignores a key from inside an element marked
+ * `data-node-keys` and a key or right click whose default the body prevented; any other right click on the node opens
+ * the node's menu. The canvas draws the caption above the frame (`title`, unseen dot, stale tag, `meta`), the frame
+ * outline and selection ring, the status words over the body, the failed words with the actions that show on them in
+ * place of the body, and the badges.
  */
 export interface CardOwner {
   node: NodeView
+  /** The project state the canvas draws, for a body that shows more than the node's assets. */
+  state: WireState
+  /** The chat session the canvas sits beside, for a body that writes on its own; null for none. */
+  session: string | null
+  /** Whether the node is selected and its editor is closed; a video body plays while it is. */
+  selected: boolean
+  /**
+   * While the node is selected, an empty element above its caption, as wide as its frame and in canvas units, into which
+   * the body may render with a portal, such as a timeline's video; null otherwise.
+   */
+  above: HTMLElement | null
   /** The wire asset of each of the node's assets, so the body can draw them through `dv.media`. */
   assets: Readonly<Record<string, Asset>>
   /** The text enlargement at low zoom, so a body's text matches the caption's. */
   textScale: number
   host: CardHost
+}
+
+/** One input that a link staged for a node's next call: a role of its `NodeType.linkOperation` and a reference text. */
+export interface StagedInput {
+  role: string
+  /** An asset ID, or `<id>@<version>` for a version of a reference kind. */
+  ref: string
 }
 
 /** Owner props of an editor body; the canvas draws the editor shell around it. */
@@ -217,6 +367,12 @@ export interface EditorOwner<N extends NodeView = NodeView> {
   state: WireState
   operations: readonly WireOperation[]
   host: EditorHost
+  /**
+   * The inputs that links into the node staged for its next call, in staging order; empty for a version other than the
+   * newest. A body that composes the call adds them to it. The canvas drops them once a new version joins the node or
+   * the user removes the link.
+   */
+  staged: readonly StagedInput[]
 }
 
 /** Owner props of the asset pool panel inside the canvas's picker. */

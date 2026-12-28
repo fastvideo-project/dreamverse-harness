@@ -26,9 +26,10 @@ import { GenerationCard } from './GenerationCard.tsx'
 import type { GenerationCardInjected, StatusWords } from './GenerationCard.tsx'
 import { labelSources } from './loaded.ts'
 import { TakeEditor } from './TakeEditor.tsx'
-import type { TakeEditorInjected } from './TakeEditor.tsx'
+import type { TakeEditorInjected, TakeSection } from './TakeEditor.tsx'
 
 export type { StatusWords } from './GenerationCard.tsx'
+export type { TakeSection, TakeSectionProps } from './TakeEditor.tsx'
 
 /** The declaration of one generation primitive's UI. */
 export interface GenerationUiSpec {
@@ -62,10 +63,12 @@ export interface GenerationUiSpec {
    * take's outputs, in output order.
    */
   preview?(outputs: readonly MediaAsset[]): string | undefined
+  /** A section under the composer of the kind's take editors, such as the verification of a shot's video; default none. */
+  editorSection?: TakeSection
 }
 
 /** The parameter bar that a generation kind declares; the kit adds the operation, the owner and the running words. */
-export interface GenerationBar extends Pick<ParamBar, 'chips' | 'candidates'> {
+export interface GenerationBar extends Pick<ParamBar, 'chips' | 'hidden' | 'candidates'> {
   readonly copy?: Pick<PromptCopy, 'placeholder' | 'send'>
 }
 
@@ -77,16 +80,16 @@ const frame: CSSProperties = { display: 'flex', width: '100%', height: '100%', o
 /**
  * The card body of a take: its shown asset (its preview, else its first output) through `dv.media`, filling the frame
  * the canvas sizes. A picture of known size fills the frame bare; any other asset, such as an audio waveform, and a take
- * without outputs sit on the card surface.
- * @param props - the node, its assets, and the Factory renderer.
+ * without outputs sit on the card surface. A video plays while the node is selected with its editor closed.
+ * @param props - the node, its assets, whether it is selected, and the Factory renderer.
  * @returns the element.
  */
-function TakeCard({ node, assets, renderFactorySlot }: PropsRuntime<'dv.canvas.card'> & PropsRenderFactories): ReactNode {
+function TakeCard({ node, assets, selected, renderFactorySlot }: PropsRuntime<'dv.canvas.card'> & PropsRenderFactories): ReactNode {
   const shown = assets[node.preview ?? node.assets[0] ?? '']
   const bare = shown !== undefined && shown.width !== null && shown.height !== null
   return (
     <div style={{ ...bare ? {} : CARD_SURFACE, ...frame }}>
-      {shown === undefined ? null : renderFactorySlot('dv.media', { asset: shown, purpose: 'card' })}
+      {shown === undefined ? null : renderFactorySlot('dv.media', { asset: shown, purpose: 'card', play: selected })}
     </div>
   )
 }
@@ -116,7 +119,9 @@ export function defineGenerationUi(spec: GenerationUiSpec): UiPlugin {
   const nodeType: NodeType = {
     id: spec.id, type: spec.type, label: () => pickText(...spec.label), color: spec.color,
     status: { running: () => pickText(...spec.status.running), failed: () => pickText(...spec.status.failed) },
-    entry,
+    entry, choosesCurrent: true,
+    // A link stages an input for the take's next version, which reruns its own operation.
+    linkOperation: ({ record }) => operations.has(record.operation) ? record.operation : undefined,
   }
   const retry: NodeAction = {
     id: `${spec.id}:${spec.type}:retry`,
@@ -142,7 +147,9 @@ export function defineGenerationUi(spec: GenerationUiSpec): UiPlugin {
     inject: [],
     apply: (ctx) => {
       const labels = labelSources(new DvClient())
-      const editor: TakeEditorInjected = { hooks: { taskLabels: labels.hooks.taskLabels } }
+      const editor: TakeEditorInjected = {
+        hooks: { taskLabels: labels.hooks.taskLabels }, ...spec.editorSection === undefined ? {} : { section: spec.editorSection },
+      }
       // The canvas parts of the kind share one scope with the node type first, so a refused type leaves none of them.
       ctx.inject(['dvCanvas', 'slots'], (scope) => {
         scope.effect(() => scope.dvCanvas.nodeTypes.register(nodeType), `${spec.id}: node type`)

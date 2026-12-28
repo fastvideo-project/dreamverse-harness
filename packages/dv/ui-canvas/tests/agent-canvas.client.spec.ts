@@ -9,7 +9,7 @@ import type { CanvasCard, CanvasDrawn } from '../src/types.ts'
 
 /** A drawn card of 208 × 100 at (x, y). */
 function card(id: string, x: number, y: number): CanvasCard {
-  return { id, type: 'text', title: id, shown: id, versions: 1, x, y, width: 208, height: 100, rendering: false }
+  return { id, type: 'text', title: id, shown: id, current: id, versions: 1, x, y, width: 208, height: 100, rendering: false }
 }
 
 const CARDS = [card('a', 0, 0), card('b', 240, 0), card('c', 0, 200)]
@@ -41,13 +41,14 @@ function scripted() {
 }
 
 describe('cardsOf', () => {
-  it('lists each node with its type, shown version, version count, drawn box, and rendering flag', () => {
+  it('lists each node with its type, shown version, current version, version count, drawn box, and rendering flag', () => {
     const { nodes } = buildCanvasGraph(fixtureState(), OPERATIONS, 'en', { nodeTypes: [], recordsInUse: [], versionKinds: [] })
     const shots = nodes.filter(node => node.type === 'shot')
     const boxOf = (current: CanvasNode) => current.id === 'g1' ? { x: 10, y: 20, width: 312, height: 150 } : { x: 5, y: 6, width: 208, height: 117 }
     expect(cardsOf(shots, boxOf)).toEqual([
-      { id: 'g1', type: 'shot', title: 'shot.render', shown: 'g3', versions: 2, x: 10, y: 20, width: 312, height: 150, rendering: true },
-      { id: 'g2', type: 'shot', title: 'shot.render', shown: 'g2', versions: 1, x: 5, y: 6, width: 208, height: 117, rendering: false },
+      // g1 shows its newest version g3 while it renders; its current version is g1.
+      { id: 'g1', type: 'shot', title: 'shot.render', shown: 'g3', current: 'g1', versions: 2, x: 10, y: 20, width: 312, height: 150, rendering: true },
+      { id: 'g2', type: 'shot', title: 'shot.render', shown: 'g2', current: 'g2', versions: 1, x: 5, y: 6, width: 208, height: 117, rendering: false },
     ])
   })
 })

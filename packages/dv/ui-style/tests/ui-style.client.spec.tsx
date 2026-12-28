@@ -90,7 +90,7 @@ function nodeOf(runtime: SlotTestRuntime, state: WireState, id: string): NodeVie
 const assetsOf = (state: WireState, node: NodeView): Record<string, Asset> =>
   Object.fromEntries(state.assets.filter(entry => node.assets.includes(entry.id)).map(entry => [entry.id, entry]))
 
-const cardHost = (): CardHost => ({ run: vi.fn<CardHost['run']>(), rerun: vi.fn<CardHost['rerun']>() })
+const cardHost = (): CardHost => ({ run: vi.fn<CardHost['run']>(), rerun: vi.fn<CardHost['rerun']>(), importInto: vi.fn<CardHost['importInto']>() })
 
 async function candidates(sources: readonly MentionSource[]) {
   return await sources[0]?.candidates({} as never, { query: '', signal: new AbortController().signal } as never) ?? []
@@ -115,16 +115,16 @@ describe('the style plugin', () => {
     const node = nodeOf(runtime, state, 'n1')
     if (node === undefined) throw new Error('no node n1')
     expect([node.type, node.title, node.assets]).toEqual(['style', '胶片', ['shot1-last.png', 'ref.png']])
-    const card = runtime.renderSlot('dv.canvas.card', { node, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'style' })
+    const card = runtime.renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'style' })
     expect([card.view.getByText('风格'), card.view.getByText('2 张参考图 · 第 2 版')]).toHaveLength(2)
     expect(runtime.ctx.dvCanvas.versionKinds.getSnapshot().map(kind => [kind.kind, kind.label(), kind.node(state, 's1')])).toEqual([['style', '风格', 'n1']])
 
     const host = {
       run: vi.fn<EditorHost['run']>(), rerun: vi.fn<EditorHost['rerun']>(), pickAssets: vi.fn<EditorHost['pickAssets']>(), preview: vi.fn<EditorHost['preview']>(),
-      importFiles: vi.fn<EditorHost['importFiles']>(),
+      importFiles: vi.fn<EditorHost['importFiles']>(), importInto: vi.fn<EditorHost['importInto']>(),
       openNode: vi.fn<EditorHost['openNode']>(), close: vi.fn<EditorHost['close']>(),
     } satisfies EditorHost
-    const { view } = runtime.renderSlot('dv.canvas.editor', { node, state, operations: [], host }, { entryKey: 'style' })
+    const { view } = runtime.renderSlot('dv.canvas.editor', { staged: [], node, state, operations: [], host }, { entryKey: 'style' })
     fireEvent.click(view.getByRole('button', { name: '移除 ref.png' }))
     expect(host.run).toHaveBeenLastCalledWith({
       operation: 'style.update', params: { style: 's1' }, inputs: [{ role: 'reference', ref: 'shot1-last.png' }], intent: '在画布上移除 胶片 的一个参考',
@@ -182,7 +182,7 @@ describe('the style plugin', () => {
     const state = nounState()
     const node = nodeOf(runtime, state, 'n1')
     if (node === undefined) throw new Error('no node n1')
-    const { container } = runtime.renderSlot('dv.canvas.card', { node, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'style' })
+    const { container } = runtime.renderSlot('dv.canvas.card', { node, state, session: null, selected: false, above: null, assets: assetsOf(state, node), textScale: 1, host: cardHost() }, { entryKey: 'style' })
     expect(container.textContent).toContain('风格')
 
     await plugin.dispose()

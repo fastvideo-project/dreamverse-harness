@@ -15,18 +15,11 @@
   margin-bottom: 24px;
 }
 
-/* The 探索 / Explore tab: an introduction line above the cards, in the recent-projects column. */
-.shelf {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
 .title {
   margin: 0 0 8px;
   font-size: 20px;
   line-height: 28px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .intro,
@@ -44,12 +37,23 @@
   background: transparent;
   color: var(--dv-accent-text);
   font: inherit;
+  font-size: 13px;
   cursor: pointer;
+}
+
+.pluginGroup {
+  margin-top: 20px;
+}
+
+.pluginTitle {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
   gap: 16px;
   margin: 0;
   padding: 0;
@@ -92,12 +96,12 @@
 .foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   margin-top: 4px;
 }
 
 .command {
+  margin-right: auto;
   overflow: hidden;
   color: var(--dv-text-2);
   font-family: var(--dv-font-mono);
@@ -140,3 +144,145 @@
     transition: none;
   }
 }
+
+.confirmDelete {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dv-line);
+}
+
+.confirmActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.deleteError {
+  margin: 0;
+  color: var(--dv-danger);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.tabs { display: flex; gap: 4px; }
+.tab {
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--dv-radius-md);
+  background: transparent;
+  color: var(--dv-text-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.tab[aria-pressed='true'] { background: var(--dv-accent-soft); color: var(--dv-accent-text); }
+.search {
+  flex: 1;
+  min-width: 160px;
+  padding: 8px 12px;
+  border: 1px solid var(--dv-line);
+  border-radius: var(--dv-radius-md);
+  background: var(--dv-surface-2);
+  color: var(--dv-text);
+  font: inherit;
+  font-size: 13px;
+}
+.upload {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 20px;
+  padding: 16px;
+  border: 1px dashed var(--dv-line);
+  border-radius: var(--dv-radius-md);
+  background: var(--dv-surface-2);
+}
+.uploadLabel { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 13px; }
+.filename { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dv-text-2); }
+.uploadLabel button:disabled { cursor: wait; opacity: 0.6; }
+
+/* Highlighted error banner directly below the Choose file controls. */
+.uploadAlert {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--dv-danger);
+  border-radius: var(--dv-radius-md);
+  background: var(--dv-danger-soft);
+  color: var(--dv-text);
+  font-size: 13px;
+  line-height: 20px;
+}
+.uploadAlertTitle {
+  color: var(--dv-danger);
+  font-weight: 600;
+}
+.uploadAlertReason {
+  margin: 0;
+  color: var(--dv-danger);
+}
+.uploadAlertHint {
+  margin: 0;
+  color: var(--dv-text);
+}
+.uploadAlertExample {
+  margin-top: 2px;
+  color: var(--dv-text);
+  font-size: 13px;
+}
+.uploadAlertExample summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.uploadAlertExampleLabel {
+  margin: 8px 0 4px;
+  color: var(--dv-text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+.uploadAlertExample pre {
+  margin: 0;
+  overflow-x: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--dv-line);
+  border-radius: var(--dv-radius-md);
+  background: var(--dv-surface-1);
+  color: var(--dv-text);
+  font-family: var(--dv-font-mono);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.format { color: var(--dv-text-2); font-size: 13px; }
+.format summary { cursor: pointer; }
+.format pre { overflow-x: auto; padding: 12px; background: var(--dv-surface-3); border-radius: var(--dv-radius-md); }
+.tab:focus-visible,
+.search:focus-visible,
+.uploadLabel input:focus-visible { outline: 2px solid var(--dv-accent); outline-offset: 2px; }
+.tab:disabled { cursor: wait; }
+
+.launcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--dv-radius-md);
+  background: transparent;
+  color: var(--dv-text-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.launcher:hover { background: var(--dv-surface-3); }
+.launcher:focus-visible { outline: 2px solid var(--dv-accent); outline-offset: 2px; }
